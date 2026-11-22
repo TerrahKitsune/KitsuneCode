@@ -8,6 +8,7 @@ using KitsuneCode.Core.Logging;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Core.Agent;
 
@@ -57,6 +58,9 @@ public sealed class AgentSession : IDisposable
     public IReadOnlyList<Message> Messages => _messages;
     public IReadOnlyList<ToolDefinition> OfferedTools => _tools.Definitions;
     public UsageRecord? LastUsage { get; private set; }
+    /// <summary>"Always allow" answers and the repeat guard, for the life of this session.</summary>
+    public SessionPermissions Permissions { get; } = new();
+    public FileReadTracker FilesRead { get; } = new();
 
     AgentSession(SessionServices services, SessionInfo info, IRunEventSink sink, List<Message> messages)
     {
@@ -145,22 +149,31 @@ public sealed class AgentSession : IDisposable
 
     // ---- the loop
 
-    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false)
+    /// <summary>
+    /// Runs one turn: the prompt, then model calls and tool calls until the model stops, a limit is hit, the run is
+    /// cancelled or the provider fails. <paramref name="limits"/> overrides the agent's own limits field by field.
+    /// </summary>
+    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null)
     {
         var watch = Stopwatch.StartNew();
         var totals = new Totals();
+        var effective = EffectiveLimits(limits);
+        using var wallClock = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (effective.MaxWallTime is { } maxWallTime) wallClock.CancelAfter(maxWallTime);
+        var token = wallClock.Token;
         string finish = "stop";
         try
         {
             AddUserMessage(prompt, synthetic);
             while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
+                if (totals.Steps >= effective.MaxSteps) throw new LimitReachedException("maxSteps");
                 totals.Steps++;
-                var reply = await CallModelAsync(totals, cancellationToken);
+                var reply = await CallModelAsync(totals, token);
                 finish = reply.Finish ?? "stop";
                 if (!reply.ToolCalls.Any()) break;
-                await RunToolsAsync(reply, totals, cancellationToken);
+                await RunToolsAsync(reply, totals, effective.MaxToolCalls, token);
             }
             return Done(finish, ExitCode.Ok);
         }
@@ -168,11 +181,26 @@ public sealed class AgentSession : IDisposable
         {
             return Done("cancelled", ExitCode.Cancelled);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return Limit("maxWallTime");
+        }
+        catch (LimitReachedException e)
+        {
+            return Limit(e.Limit);
+        }
         catch (ProviderException e)
         {
             Log.Write($"provider error ({e.Kind})", e);
             _sink.Emit(new RunError(e.Message, false));
             return Done("error", ExitCode.Failure);
+        }
+
+        RunResult Limit(string limit)
+        {
+            Log.Write($"run limit {limit} reached");
+            _sink.Emit(new LimitHit(limit));
+            return Done("limit", ExitCode.Limit);
         }
 
         RunResult Done(string reason, int exit)
@@ -269,39 +297,72 @@ public sealed class AgentSession : IDisposable
         _sink.Emit(new UsageReported(usage));
     }
 
-    async Task RunToolsAsync(Message reply, Totals totals, CancellationToken cancellationToken)
+    async Task RunToolsAsync(Message reply, Totals totals, int? maxToolCalls, CancellationToken cancellationToken)
     {
-        foreach (var call in reply.ToolCalls)
+        var calls = reply.ToolCalls.ToList();
+        for (int i = 0; i < calls.Count; i++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            totals.ToolCalls++;
-            call.StartedAt = DateTimeOffset.UtcNow;
-            _sink.Emit(new ToolStarted(call.CallId, call.Tool, call.Input));
-            var watch = Stopwatch.StartNew();
-            ToolResult result;
-            if (call.RawInput is not null)
+            var call = calls[i];
+            try
             {
-                result = ToolResult.Error($"The arguments for {call.Tool} were not valid JSON: {call.RawInput}");
+                cancellationToken.ThrowIfCancellationRequested();
+                if (totals.ToolCalls >= maxToolCalls) throw new LimitReachedException("maxToolCalls");
+                totals.ToolCalls++;
+                call.StartedAt = DateTimeOffset.UtcNow;
+                _sink.Emit(new ToolStarted(call.CallId, call.Tool, call.Input));
+                var watch = Stopwatch.StartNew();
+                var result = await RunToolAsync(call, cancellationToken);
+                Finish(call, result, watch.ElapsedMilliseconds);
             }
-            else
+            catch (Exception e) when (e is OperationCanceledException or LimitReachedException)
             {
-                var context = new ToolContext { SessionId = Id, WorkingFolder = WorkingFolder, SessionLogDir = LogDir, CallId = call.CallId };
-                try
-                {
-                    result = await _tools.RunAsync(call.Tool, call.Input, context, cancellationToken);
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    Log.Write($"tool {call.Tool} threw", e);
-                    result = ToolResult.Error($"{call.Tool} failed: {e.Message}");
-                }
+                // Every call of the reply needs a result, or the next request is malformed.
+                string why = e is LimitReachedException limit ? $"the run limit {limit.Limit} was reached" : "the run was stopped";
+                foreach (var unfinished in calls.Skip(i))
+                    Finish(unfinished, ToolResult.Error($"Not completed: {why}."), unfinished.StartedAt is { } at ? (long)(DateTimeOffset.UtcNow - at).TotalMilliseconds : 0);
+                throw;
             }
-            call.Ms = watch.ElapsedMilliseconds;
+        }
+
+        void Finish(ToolCallPart call, ToolResult result, long ms)
+        {
+            call.Ms = ms;
             call.Output = result.Output;
+            call.Truncated = result.Truncated;
+            call.FullOutputPath = result.FullOutputPath;
             call.Status = result.Denied ? ToolStatus.Denied : result.IsError ? ToolStatus.Error : ToolStatus.Ok;
             _services.Store.UpdateMessage(reply);
-            _sink.Emit(new ToolFinished(call.CallId, call.Tool, call.Status.ToString().ToLowerInvariant(), call.Output, call.Truncated, call.Ms.Value));
+            if (call.StartedAt is not null)
+                _sink.Emit(new ToolFinished(call.CallId, call.Tool, call.Status.ToString().ToLowerInvariant(), call.Output, call.Truncated, ms));
         }
+    }
+
+    async Task<ToolResult> RunToolAsync(ToolCallPart call, CancellationToken cancellationToken)
+    {
+        if (call.RawInput is not null)
+            return ToolResult.Error($"The arguments for {call.Tool} were not valid JSON: {call.RawInput}");
+        var context = new ToolContext { SessionId = Id, WorkingFolder = WorkingFolder, SessionLogDir = LogDir, CallId = call.CallId };
+        try
+        {
+            return await _tools.RunAsync(call.Tool, call.Input, context, cancellationToken);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Log.Write($"tool {call.Tool} threw", e);
+            return ToolResult.Error($"{call.Tool} failed: {e.Message}");
+        }
+    }
+
+    RunLimits EffectiveLimits(RunLimits? overrides) => new()
+    {
+        MaxWallTime = overrides?.MaxWallTime ?? Agent.Config.Limits.MaxWallTime,
+        MaxToolCalls = overrides?.MaxToolCalls ?? Agent.Config.Limits.MaxToolCalls,
+        MaxSteps = overrides?.MaxSteps ?? Agent.Config.Limits.MaxSteps,
+    };
+
+    sealed class LimitReachedException(string limit) : Exception($"Run limit {limit} reached.")
+    {
+        public string Limit { get; } = limit;
     }
 
     /// <summary>Builds the assistant message of one call from streamed provider events, saving it as it grows.</summary>

@@ -1,0 +1,169 @@
+using System.Text.Json;
+using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.BuiltIn;
+
+namespace KitsuneCode.Tests.Tools;
+
+public class FileToolTests : IDisposable
+{
+    readonly TempDir _dir = new();
+    readonly FileReadTracker _tracker = new();
+
+    public void Dispose() => _dir.Dispose();
+
+    ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
+
+    static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
+
+    Task<ToolResult> Run(ITool tool, object args) => tool.ExecuteAsync(Args(args), Context, CancellationToken.None);
+
+    [Fact]
+    public async Task Read_numbers_lines_and_pages()
+    {
+        _dir.File("a.txt", string.Join("\r\n", Enumerable.Range(1, 10).Select(i => $"line {i}")) + "\r\n");
+        var read = new ReadTool(_tracker, 51200);
+
+        var all = await Run(read, new { filePath = "a.txt" });
+        Assert.StartsWith("1: line 1\n2: line 2\n", all.Output);
+        Assert.EndsWith("(End of file - total 10 lines)", all.Output);
+
+        var page = await Run(read, new { filePath = _dir.Combine("a.txt"), offset = 4, limit = 3 });
+        Assert.Equal("4: line 4\n5: line 5\n6: line 6\n\n(Showing lines 4-6 of 10. Use offset=7 to read more.)", page.Output);
+
+        Assert.True((await Run(read, new { filePath = "a.txt", offset = 11 })).IsError);
+        Assert.StartsWith("File not found", (await Run(read, new { filePath = "missing.txt" })).Output);
+    }
+
+    [Fact]
+    public async Task Read_caps_long_lines_bytes_and_refuses_binary()
+    {
+        _dir.File("long.txt", new string('x', 2500) + "\nshort\n");
+        var read = new ReadTool(_tracker, 51200);
+        Assert.StartsWith("1: " + new string('x', 2000) + "...\n2: short", (await Run(read, new { filePath = "long.txt" })).Output);
+
+        _dir.File("many.txt", string.Join("\n", Enumerable.Range(1, 100).Select(_ => new string('y', 100))));
+        var capped = await Run(new ReadTool(_tracker, 1000), new { filePath = "many.txt" });
+        Assert.Contains("Use offset=10 to read more", capped.Output);
+
+        File.WriteAllBytes(_dir.Combine("bin.dat"), [1, 2, 0, 3]);
+        Assert.StartsWith("Cannot read binary file", (await Run(read, new { filePath = "bin.dat" })).Output);
+    }
+
+    [Fact]
+    public async Task Read_lists_a_directory()
+    {
+        _dir.File("sub/x.txt", "x");
+        _dir.File("b.txt", "b");
+        var listing = await Run(new ReadTool(_tracker, 51200), new { filePath = _dir.Path });
+        Assert.Equal("b.txt\nsub/", listing.Output);
+    }
+
+    [Fact]
+    public async Task Edit_requires_a_unique_match_unless_replaceAll()
+    {
+        string path = _dir.File("e.cs", "var a = 1;\nvar b = a;\n");
+        var edit = new EditTool(_tracker);
+
+        Assert.StartsWith("You must read", (await Run(edit, new { filePath = path, oldString = "a", newString = "c" })).Output);
+        await Run(new ReadTool(_tracker, 51200), new { filePath = path });
+
+        Assert.Equal("oldString not found in content", (await Run(edit, new { filePath = path, oldString = "zzz", newString = "y" })).Output);
+        Assert.StartsWith("Found multiple matches", (await Run(edit, new { filePath = path, oldString = "a", newString = "c" })).Output);
+
+        var once = await Run(edit, new { filePath = path, oldString = "var b", newString = "var bb" });
+        Assert.False(once.IsError);
+        var all = await Run(edit, new { filePath = path, oldString = " a", newString = " x", replaceAll = true });
+        Assert.Contains("replaced 2 occurrences", all.Output);
+        Assert.Equal("var x = 1;\nvar bb = x;\n", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task Edit_keeps_crlf_and_notices_outside_changes()
+    {
+        string path = _dir.File("w.txt", "one\r\ntwo\r\nthree\r\n");
+        await Run(new ReadTool(_tracker, 51200), new { filePath = path });
+        var edit = new EditTool(_tracker);
+        Assert.False((await Run(edit, new { filePath = path, oldString = "one\ntwo", newString = "1\n2" })).IsError);
+        Assert.Equal("1\r\n2\r\nthree\r\n", File.ReadAllText(path));
+
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(5));
+        Assert.Contains("has changed since it was last read", (await Run(edit, new { filePath = path, oldString = "three", newString = "3" })).Output);
+    }
+
+    [Fact]
+    public async Task Edit_with_empty_oldString_creates_a_file()
+    {
+        var result = await Run(new EditTool(_tracker), new { filePath = "new/n.txt", oldString = "", newString = "hello" });
+        Assert.False(result.IsError);
+        Assert.Equal("hello", File.ReadAllText(_dir.Combine("new", "n.txt")));
+    }
+
+    [Fact]
+    public async Task Write_creates_and_overwrites_only_after_read()
+    {
+        var write = new WriteTool(_tracker);
+        Assert.StartsWith("Created", (await Run(write, new { filePath = "w/x.txt", content = "1" })).Output);
+        Assert.StartsWith("Wrote", (await Run(write, new { filePath = "w/x.txt", content = "2" })).Output); // it wrote it, so it knows it
+        _dir.File("other.txt", "keep");
+        Assert.True((await Run(write, new { filePath = "other.txt", content = "lost" })).IsError);
+        Assert.Equal("keep", File.ReadAllText(_dir.Combine("other.txt")));
+    }
+
+    [Fact]
+    public async Task Missing_arguments_are_reported()
+    {
+        await Assert.ThrowsAsync<ToolArgumentException>(() => Run(new WriteTool(_tracker), new { filePath = "x" }));
+    }
+
+    [Fact]
+    public async Task List_shows_a_tree_and_skips_ignored_folders()
+    {
+        _dir.File("src/app.cs", "");
+        _dir.File("src/sub/deep.cs", "");
+        _dir.File("bin/out.dll", "");
+        _dir.File("readme.md", "");
+        _dir.File("skip/me.txt", "");
+        var listing = await Run(new ListTool(), new { ignore = new[] { "skip/" } });
+        Assert.Equal($"{_dir.Path}\\\n  src/\n    sub/\n      deep.cs\n    app.cs\n  readme.md", listing.Output);
+    }
+
+    [Fact]
+    public async Task Glob_matches_at_any_depth_and_with_folders()
+    {
+        _dir.File("a.cs", "");
+        _dir.File("src/b.cs", "");
+        _dir.File("src/c.txt", "");
+        var any = (await Run(new GlobTool(), new { pattern = "*.cs" })).Output.Split('\n').Select(Path.GetFileName).Order();
+        Assert.Equal(["a.cs", "b.cs"], any);
+        Assert.Equal(_dir.Combine("src", "c.txt"), (await Run(new GlobTool(), new { pattern = "src/*.{txt,md}" })).Output);
+        Assert.Equal("No files found", (await Run(new GlobTool(), new { pattern = "**/*.py" })).Output);
+    }
+
+    [Fact]
+    public async Task Grep_finds_lines_and_filters_by_include()
+    {
+        _dir.File("a.cs", "class A\n{\n  void Log() {}\n}\n");
+        _dir.File("b.txt", "Log here\n");
+        var result = await Run(new GrepTool(), new { pattern = @"void\s+Log", include = "*.cs" });
+        Assert.Equal($"Found 1 matches\n\n{_dir.Combine("a.cs")}:\n  Line 3:   void Log() {{}}", result.Output);
+        Assert.StartsWith("Invalid regex", (await Run(new GrepTool(), new { pattern = "(" })).Output);
+    }
+
+    [Theory]
+    [InlineData("*.cs", "src/a/b.cs", true)]
+    [InlineData("src/*.cs", "src/a/b.cs", false)]
+    [InlineData("src/**/*.cs", "src/b.cs", true)]
+    [InlineData("**/test?.{js,ts}", "x/y/test1.ts", true)]
+    [InlineData("[ab].txt", "c.txt", false)]
+    [InlineData("*.CS", "x.cs", true)]
+    public void Globs(string pattern, string path, bool match) => Assert.Equal(match, ToolPaths.Glob(pattern).IsMatch(path));
+
+    [Fact]
+    public void Paths_resolve_relative_and_git_bash_forms()
+    {
+        Assert.Equal(_dir.Combine("x", "y.txt"), ToolPaths.Resolve("x/y.txt", _dir.Path));
+        Assert.Equal(@"C:\Users\a.txt", ToolPaths.Resolve("/c/Users/a.txt", _dir.Path));
+        Assert.True(ToolPaths.IsInside(_dir.Combine("x"), _dir.Path.ToUpperInvariant()));
+        Assert.False(ToolPaths.IsInside(_dir.Path + "-other", _dir.Path));
+    }
+}

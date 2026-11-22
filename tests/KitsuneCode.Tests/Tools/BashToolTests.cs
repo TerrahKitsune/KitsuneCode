@@ -1,0 +1,112 @@
+using System.Diagnostics;
+using System.Text.Json;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Setup;
+using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.BuiltIn;
+
+namespace KitsuneCode.Tests.Tools;
+
+public class BashToolTests : IDisposable
+{
+    readonly TempDir _dir = new();
+    static readonly ShellConfig GitBash = ShellDetector.Detect();
+    static readonly ShellConfig PowerShell = new() { Kind = ShellKind.PowerShell, Path = ShellDetector.PowerShellPath };
+
+    public void Dispose() => _dir.Dispose();
+
+    ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
+
+    Task<ToolResult> Run(ShellConfig shell, object args, string[]? envRemove = null) => Cancellable(shell, args, CancellationToken.None, envRemove);
+
+    Task<ToolResult> Cancellable(ShellConfig shell, object args, CancellationToken cancellationToken, string[]? envRemove = null) =>
+        new BashTool(shell, envRemove ?? [], new OutputLimits()).ExecuteAsync(JsonSerializer.SerializeToElement(args), Context, cancellationToken);
+
+    [Fact]
+    public async Task Git_bash_runs_in_the_working_folder_with_utf8_and_coreutils()
+    {
+        var result = await Run(GitBash, new { command = "pwd -W; echo 'héllo ✓'; echo err >&2; ls | wc -l" });
+        Assert.False(result.IsError);
+        var lines = result.Output.Split('\n');
+        Assert.Equal(_dir.Path.Replace('\\', '/'), lines[0], ignoreCase: true);
+        Assert.Equal("héllo ✓", lines[1]);
+        Assert.Contains("err", lines);
+    }
+
+    [Fact]
+    public async Task Exit_codes_and_workdir()
+    {
+        Directory.CreateDirectory(_dir.Combine("sub"));
+        var result = await Run(GitBash, new { command = "basename \"$PWD\"; exit 4", workdir = "sub" });
+        Assert.Equal("sub\n\n(Exit code 4)", result.Output);
+        Assert.False(result.IsError);
+    }
+
+    [Fact]
+    public async Task PowerShell_takes_quotes_and_semicolons()
+    {
+        var result = await Run(PowerShell, new { command = "Write-Output \"a b\"; Write-Output 'c \"d\"'; (Get-Location).Path" });
+        Assert.Equal($"a b\nc \"d\"\n{_dir.Path}", result.Output);
+    }
+
+    [Fact]
+    public async Task Removed_environment_variables_are_not_inherited()
+    {
+        Environment.SetEnvironmentVariable("KC_TEST_REMOVE_ME", "present");
+        try
+        {
+            var result = await Run(GitBash, new { command = "echo \"[$KC_TEST_REMOVE_ME]\"" }, envRemove: ["KC_TEST_REMOVE_ME"]);
+            Assert.Equal("[]", result.Output);
+        }
+        finally { Environment.SetEnvironmentVariable("KC_TEST_REMOVE_ME", null); }
+    }
+
+    [Fact]
+    public async Task Timeout_kills_the_command_and_its_children()
+    {
+        string marker = "kc-timeout-" + Guid.NewGuid().ToString("N")[..8];
+        var result = await Run(GitBash, new { command = $"echo started; sleep 300 & sleep 301; echo {marker}", timeout = 3000 });
+        Assert.True(result.IsError);
+        Assert.StartsWith("started", result.Output);
+        Assert.Contains("timed out after 3000 ms", result.Output);
+        await AssertNoSleepersAsync();
+    }
+
+    [Fact]
+    public async Task Cancelling_kills_the_command_and_its_children()
+    {
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Cancellable(GitBash, new { command = "sleep 302 & sleep 303" }, cancel.Token));
+        await AssertNoSleepersAsync();
+    }
+
+    // Children of this test process that are Git's sleep.exe with the test durations.
+    static async Task AssertNoSleepersAsync()
+    {
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+        var sleepers = Process.GetProcessesByName("sleep")
+            .Where(p => { try { return p.MainModule?.FileName.Contains(@"\Git\", StringComparison.OrdinalIgnoreCase) == true; } catch { return false; } })
+            .Where(p => CommandLine(p.Id) is { } line && (line.EndsWith(" 300") || line.EndsWith(" 301") || line.EndsWith(" 302") || line.EndsWith(" 303")))
+            .ToList();
+        Assert.Empty(sleepers);
+    }
+
+    static string? CommandLine(int pid)
+    {
+        var start = new ProcessStartInfo("powershell.exe", ["-NoProfile", "-Command", $"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"])
+        { RedirectStandardOutput = true, CreateNoWindow = true };
+        using var process = Process.Start(start)!;
+        string output = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        return output.Length == 0 ? null : output.Trim('"');
+    }
+
+    [Fact]
+    public void The_description_names_the_shell()
+    {
+        Assert.Contains("Git Bash", new BashTool(GitBash, [], new OutputLimits()).Description);
+        var ps = new BashTool(PowerShell, [], new OutputLimits()).Description;
+        Assert.Contains("Windows PowerShell 5.1", ps);
+        Assert.Contains("There is no `&&`", ps);
+    }
+}

@@ -1,0 +1,116 @@
+using System.Text.Json;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Tools.BuiltIn;
+
+namespace KitsuneCode.Core.Tools;
+
+/// <summary>
+/// An agent's tools with its permissions applied: only listed tools are offered; each call passes the repeat guard,
+/// the tool's allow/ask/deny (bash patterns included) and <c>externalPaths</c>; results are cut to the output limits.
+/// </summary>
+public sealed class GatedToolBox : ToolBox
+{
+    readonly AgentConfig _agent;
+    readonly SessionPermissions _session;
+    readonly IPermissionPrompt _prompt;
+    readonly Dictionary<string, ITool> _offered;
+
+    public GatedToolBox(AgentConfig agent, IEnumerable<ITool> available, SessionPermissions session, IPermissionPrompt prompt)
+        : this(agent, [.. available.Where(t => PermissionRules.For(agent.Tools, t.Name) is not null)], session, prompt) { }
+
+    GatedToolBox(AgentConfig agent, List<ITool> offered, SessionPermissions session, IPermissionPrompt prompt) : base(offered)
+    {
+        _agent = agent;
+        _session = session;
+        _prompt = prompt;
+        _offered = offered.ToDictionary(t => t.Name);
+    }
+
+    public override async Task<ToolResult> RunAsync(string tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
+    {
+        if (!_offered.TryGetValue(tool, out var implementation))
+            return await base.RunAsync(tool, input, context, cancellationToken);
+
+        if (_agent.RepeatLimit > 0 && _session.CountRepeat(tool, input) >= _agent.RepeatLimit)
+            return ToolResult.Deny($"Denied: this {tool} call is identical to the previous {_agent.RepeatLimit} in a row. It will not give a different result; try another approach.");
+
+        ToolResult? refusal;
+        try { refusal = await CheckPermissionAsync(implementation, input, context, cancellationToken); }
+        catch (ToolArgumentException e) { return ToolResult.Error(e.Message); }
+        if (refusal is not null) return refusal;
+
+        ToolResult result;
+        try { result = await implementation.ExecuteAsync(input, context, cancellationToken); }
+        catch (ToolArgumentException e) { return ToolResult.Error(e.Message); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return ToolResult.Error($"{tool} failed: {e.Message}");
+        }
+        return implementation is ReadTool ? result : OutputTruncator.Apply(result, _agent.Output, context.SessionLogDir, context.CallId);
+    }
+
+    async Task<ToolResult?> CheckPermissionAsync(ITool tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
+    {
+        var rule = PermissionRules.For(_agent.Tools, tool.Name)!;
+        string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
+        var permission = PermissionRules.Decide(rule, command);
+        string reason = command is null ? tool.Name : $"bash: {command}";
+
+        var outside = tool is IPathTool paths
+            ? paths.Paths(input, context.WorkingFolder)
+                .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder) && !ToolPaths.IsInside(p, context.SessionLogDir)).ToList()
+            : [];
+        if (outside.Count > 0)
+        {
+            permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);
+            reason += $" (outside the working folder: {string.Join(", ", outside)})";
+        }
+
+        if (permission == Permission.Allow) return null;
+        if (permission == Permission.Deny) return ToolResult.Deny($"Permission denied: the agent's configuration does not allow {reason}.");
+
+        string key = command is null ? $"{tool.Name}|{string.Join("|", outside)}" : $"bash|{command}";
+        if (_session.IsAlwaysAllowed(key)) return null;
+        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason), cancellationToken))
+        {
+            case PermissionAnswer.AlwaysAllow:
+                _session.AlwaysAllow(key);
+                return null;
+            case PermissionAnswer.AllowOnce:
+                return null;
+            default:
+                return ToolResult.Deny(_prompt is DenyingPermissionPrompt
+                    ? $"Permission denied: {reason} needs the user's approval, which a headless run can't ask for."
+                    : $"Permission denied: the user declined {reason}.");
+        }
+    }
+}
+
+/// <summary>The built-in tools, built for one agent.</summary>
+public static class BuiltInTools
+{
+    public static readonly string[] Names = ["read", "write", "edit", "list", "glob", "grep", "bash"];
+
+    public static IReadOnlyList<ITool> Create(AgentConfig agent, ShellConfig shell, FileReadTracker tracker) =>
+    [
+        new ReadTool(tracker, agent.Output.MaxBytes),
+        new WriteTool(tracker),
+        new EditTool(tracker),
+        new ListTool(),
+        new GlobTool(),
+        new GrepTool(),
+        new BashTool(shell, agent.EnvRemove, agent.Output),
+    ];
+
+    /// <summary>The agent's shell: its own <c>shell</c> setting over <c>config.json</c>'s, filling a missing path.</summary>
+    public static ShellConfig ResolveShell(AgentConfig agent, AppConfig app, Func<ShellConfig> detect)
+    {
+        var configured = app.Shell ?? detect();
+        if (agent.Shell is not { } own) return configured;
+        if (own.Path is not null) return own;
+        if (own.Kind == configured.Kind && configured.Path is not null) return new ShellConfig { Kind = own.Kind, Path = configured.Path };
+        if (own.Kind == ShellKind.PowerShell) return new ShellConfig { Kind = ShellKind.PowerShell, Path = Setup.ShellDetector.PowerShellPath };
+        var detected = detect();
+        return detected.Kind == ShellKind.Bash ? detected : throw new ConfigException(agent.Name, "shell", "kind is bash but Git Bash was not found");
+    }
+}

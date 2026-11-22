@@ -15,7 +15,7 @@ namespace KitsuneCode.Cli.Headless;
 /// </summary>
 static class RunCommand
 {
-    public const string Usage = "Usage: kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] < prompt.txt";
+    public const string Usage = "Usage: kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] < prompt.txt";
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
     {
@@ -54,13 +54,7 @@ static class RunCommand
         var sink = new JsonLinesSink(stdout, stderr);
         using var store = new SqliteSessionStore(paths.Database);
         using var http = ProviderFactory.CreateHttpClient();
-        var services = new SessionServices
-        {
-            Config = config,
-            Store = store,
-            Providers = new ProviderFactory(config.App, http),
-            Tools = (_, _) => new ToolBox([]),
-        };
+        var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt());
 
         AgentSession session;
         try
@@ -76,7 +70,7 @@ static class RunCommand
         using (session)
         {
             sink.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
-            var result = await session.RunAsync(prompt, cancel.Token);
+            var result = await session.RunAsync(prompt, cancel.Token, limits: options.Limits);
             await stdout.FlushAsync();
             return result.ExitCode;
         }
@@ -105,6 +99,7 @@ sealed class RunOptions
     /// <summary>A session id, <see cref="Latest"/> for <c>--continue</c>, or null for a new session.</summary>
     public string? Resume { get; private set; }
     public string Cwd { get; private set; } = Directory.GetCurrentDirectory();
+    public RunLimits Limits { get; } = new();
 
     public static RunOptions Parse(string[] args)
     {
@@ -125,11 +120,19 @@ sealed class RunOptions
                     options.Resume = Latest;
                     break;
                 case "--cwd": options.Cwd = Path.GetFullPath(Value()); break;
+                case "--max-wall-time":
+                    options.Limits.MaxWallTime = Duration.TryParse(Value(), out var wall) ? wall : throw new UsageException("--max-wall-time takes a duration such as 45m, 90s or 2h.");
+                    break;
+                case "--max-tool-calls": options.Limits.MaxToolCalls = Count(Value(), "--max-tool-calls"); break;
+                case "--max-steps": options.Limits.MaxSteps = Count(Value(), "--max-steps"); break;
                 default: throw new UsageException($"unknown argument {args[i]}.");
             }
         }
         return options;
     }
+
+    static int Count(string text, string flag) =>
+        int.TryParse(text, out int n) && n > 0 ? n : throw new UsageException($"{flag} takes a positive whole number.");
 }
 
 sealed class UsageException(string message) : Exception(message);
