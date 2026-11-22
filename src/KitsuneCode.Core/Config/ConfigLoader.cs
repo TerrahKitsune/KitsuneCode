@@ -103,6 +103,10 @@ public static class ConfigLoader
                 throw new ConfigException(file, $"models.{name}.provider", $"unknown provider '{model.Provider}'");
             if (string.IsNullOrWhiteSpace(model.Id))
                 throw new ConfigException(file, $"models.{name}.id", "is required");
+            if (model.ReasoningLevels?.Budgets is { } budgets)
+                foreach (var (level, budget) in budgets)
+                    if (budget < 1024 || budget >= model.MaxOutputTokens)
+                        throw new ConfigException(file, $"models.{name}.reasoningLevels.{level}", $"a thinking budget must be at least 1024 and below maxOutputTokens ({model.MaxOutputTokens})");
             if (model.ReasoningEffort is { } effort && model.ReasoningLevels is { } levels && !levels.Names.Contains(effort))
                 throw new ConfigException(file, $"models.{name}.reasoningEffort", $"'{effort}' is not one of reasoningLevels ({string.Join(", ", levels.Names)})");
         }

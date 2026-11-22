@@ -49,7 +49,8 @@ public static class FirstRunSetup
             // An Anthropic provider and model look like this:
             //   "anthropic": { "type": "anthropic", "apiKey": "{env:ANTHROPIC_API_KEY}" }
             //   "sonnet": { "provider": "anthropic", "id": "claude-sonnet-5-5", "contextWindow": 200000, "maxOutputTokens": 32000,
-            //               "reasoningLevels": { "low": 2048, "high": 16000 }, "reasoningEffort": "low" }
+            //               "reasoningLevels": ["low", "medium", "high", "xhigh", "max"], "reasoningEffort": "medium" }
+            //   (older models such as Haiku 4.5 take level → thinking budget instead: { "low": 2048, "high": 16000 })
             {
               "providers": {
                 "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" }

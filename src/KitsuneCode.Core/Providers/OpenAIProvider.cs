@@ -255,8 +255,8 @@ public sealed class ProviderFactory(AppConfig config, HttpClient http) : IProvid
             var providerConfig = config.Providers[providerName];
             provider = providerConfig.Type switch
             {
-                ProviderType.OpenAI => new OpenAIProvider(providerName, providerConfig, http),
-                _ => throw new ProviderException(ProviderErrorKind.Config, $"Provider type {providerConfig.Type} is not supported yet."),
+                ProviderType.Anthropic => new AnthropicProvider(providerName, providerConfig, http),
+                _ => new OpenAIProvider(providerName, providerConfig, http),
             };
             _providers[providerName] = provider;
             return provider;

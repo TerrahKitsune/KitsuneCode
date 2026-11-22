@@ -1,0 +1,275 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Conversation;
+
+namespace KitsuneCode.Core.Providers;
+
+/// <summary>
+/// Anthropic Messages API on plain <c>HttpClient</c>: SSE streaming, tool use, thinking blocks (signatures and redacted
+/// blocks sent back unchanged to the same model), effort, prompt caching on the tools, system prompt and the latest
+/// message, and 429/529 honouring <c>retry-after</c>.
+/// </summary>
+public sealed class AnthropicProvider(string name, ProviderConfig config, HttpClient http) : IChatProvider
+{
+    public const string ApiVersion = "2026-10-21";
+    const string DefaultBaseUrl = "https://api.anthropic.com/v1";
+
+    readonly string _baseUrl = (config.BaseUrl ?? DefaultBaseUrl).TrimEnd('/');
+
+    public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/messages")
+        {
+            Content = new StringContent(BuildBody(request).ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        message.Headers.Add("anthropic-version", ApiVersion);
+        if (config.ApiKey is { } key)
+        {
+            string value;
+            try { value = key.Resolve(); }
+            catch (SecretException e) { throw new ProviderException(ProviderErrorKind.Config, $"Provider {name}: {e.Message}"); }
+            message.Headers.Add("x-api-key", value);
+        }
+
+        HttpResponseMessage response;
+        try { response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken); }
+        catch (HttpRequestException e) when (!cancellationToken.IsCancellationRequested) { throw ConnectionFailure(e); }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode) throw await HttpFailure(response, cancellationToken);
+            Stream body;
+            try { body = await response.Content.ReadAsStreamAsync(cancellationToken); }
+            catch (HttpRequestException e) when (!cancellationToken.IsCancellationRequested) { throw ConnectionFailure(e); }
+
+            var events = Sse.ReadAsync(body, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            long input = 0, cacheRead = 0, cacheWrite = 0, output = 0;
+            string? stop = null;
+            bool stopped = false;
+            try
+            {
+                while (true)
+                {
+                    try
+                    {
+                        if (!await events.MoveNextAsync()) break;
+                    }
+                    catch (Exception e) when (e is IOException or HttpRequestException && !cancellationToken.IsCancellationRequested)
+                    {
+                        throw new ProviderException(ProviderErrorKind.StreamDropped, $"The stream from {name} dropped before the reply finished.", inner: e);
+                    }
+                    var data = JsonNode.Parse(events.Current.Data)!;
+                    switch ((string?)data["type"])
+                    {
+                        case "message_start":
+                            var usage = data["message"]?["usage"];
+                            input = (long?)usage?["input_tokens"] ?? 0;
+                            cacheRead = (long?)usage?["cache_read_input_tokens"] ?? 0;
+                            cacheWrite = (long?)usage?["cache_creation_input_tokens"] ?? 0;
+                            output = (long?)usage?["output_tokens"] ?? 0;
+                            break;
+                        case "content_block_start":
+                            if (BlockStart((int)data["index"]!, data["content_block"]!) is { } started) yield return started;
+                            break;
+                        case "content_block_delta":
+                            if (Delta((int)data["index"]!, data["delta"]!) is { } delta) yield return delta;
+                            break;
+                        case "message_delta":
+                            stop = (string?)data["delta"]?["stop_reason"] ?? stop;
+                            output = (long?)data["usage"]?["output_tokens"] ?? output;
+                            break;
+                        case "message_stop":
+                            stopped = true;
+                            break;
+                        case "error":
+                            throw StreamError(data["error"]);
+                    }
+                    if (stopped) break;
+                }
+            }
+            finally
+            {
+                await events.DisposeAsync();
+            }
+            if (!stopped)
+                throw new ProviderException(ProviderErrorKind.StreamDropped, $"The stream from {name} ended before the reply finished.");
+            yield return new CallFinished(NormalizeFinish(stop), new ProviderUsage(input + cacheRead + cacheWrite, cacheRead, output, null, cacheWrite, null));
+        }
+    }
+
+    static ProviderEvent? BlockStart(int index, JsonNode block) => (string?)block["type"] switch
+    {
+        "tool_use" => new ToolCallBegun(index, (string)block["id"]!, (string)block["name"]!),
+        "redacted_thinking" => new ReasoningRedacted((string)block["data"]!),
+        "thinking" when ((string?)block["thinking"])?.Length > 0 => new ReasoningChunk((string)block["thinking"]!),
+        "text" when ((string?)block["text"])?.Length > 0 => new TextChunk((string)block["text"]!),
+        _ => null,
+    };
+
+    static ProviderEvent? Delta(int index, JsonNode delta) => (string?)delta["type"] switch
+    {
+        "text_delta" => new TextChunk((string)delta["text"]!),
+        "thinking_delta" => new ReasoningChunk((string)delta["thinking"]!),
+        "signature_delta" => new ReasoningSigned((string)delta["signature"]!),
+        "input_json_delta" when ((string?)delta["partial_json"])?.Length > 0 => new ToolCallArguments(index, (string)delta["partial_json"]!),
+        _ => null,
+    };
+
+    static string NormalizeFinish(string? stop) => stop switch
+    {
+        "tool_use" => "tool_calls",
+        "max_tokens" => "length",
+        _ => "stop",
+    };
+
+    JsonObject BuildBody(ChatRequest request)
+    {
+        var body = new JsonObject
+        {
+            ["model"] = request.Model.Id,
+            ["max_tokens"] = request.Config.MaxOutputTokens,
+            ["stream"] = true,
+            ["system"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = request.SystemPrompt, ["cache_control"] = Ephemeral() }),
+            ["messages"] = Messages(request),
+        };
+        if (request.Tools.Count > 0)
+        {
+            var tools = new JsonArray([.. request.Tools.Select(t => (JsonNode)new JsonObject
+            {
+                ["name"] = t.Name, ["description"] = t.Description, ["input_schema"] = JsonNode.Parse(t.Parameters.GetRawText()),
+            })]);
+            tools[^1]!["cache_control"] = Ephemeral();
+            body["tools"] = tools;
+        }
+        if (request.Config.ReasoningLevels is { Budgets: { } budgets })
+        {
+            if (request.ReasoningEffort is { } level && budgets.TryGetValue(level, out int budget))
+                body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = budget };
+        }
+        else if (request.Config.ReasoningLevels is not null)
+        {
+            body["thinking"] = new JsonObject { ["type"] = "adaptive", ["display"] = "summarized" };
+            if (request.ReasoningEffort is { } effort) body["output_config"] = new JsonObject { ["effort"] = effort };
+        }
+        return body;
+    }
+
+    static JsonObject Ephemeral() => new() { ["type"] = "ephemeral" };
+
+    /// <summary>
+    /// The history as Anthropic messages: tool results go back as <c>tool_result</c> blocks in the next user message,
+    /// consecutive user turns are merged, and signed or redacted thinking blocks go back unchanged even after a switch
+    /// between Anthropic models (the API drops the ones the current model can't read).
+    /// </summary>
+    static JsonArray Messages(ChatRequest request)
+    {
+        var messages = new JsonArray();
+        JsonArray? pendingUser = null;
+
+        JsonArray UserContent()
+        {
+            if (pendingUser is null)
+            {
+                pendingUser = [];
+                messages.Add(new JsonObject { ["role"] = "user", ["content"] = pendingUser });
+            }
+            return pendingUser;
+        }
+
+        foreach (var m in request.Messages)
+        {
+            if (m.Role == Role.User)
+            {
+                UserContent().Add(new JsonObject { ["type"] = "text", ["text"] = m.Text.Length > 0 ? m.Text : "(empty)" });
+                continue;
+            }
+            pendingUser = null;
+                var content = new JsonArray();
+            foreach (var part in m.Parts)
+            {
+                switch (part)
+                {
+                    case ReasoningPart { Redacted: { } data }:
+                        content.Add(new JsonObject { ["type"] = "redacted_thinking", ["data"] = data });
+                        break;
+                    case ReasoningPart { Signature: { } signature } r:
+                        content.Add(new JsonObject { ["type"] = "thinking", ["thinking"] = r.Text, ["signature"] = signature });
+                        break;
+                    case TextPart { Text.Length: > 0 } t:
+                        content.Add(new JsonObject { ["type"] = "text", ["text"] = t.Text });
+                        break;
+                    case ToolCallPart c:
+                        content.Add(new JsonObject
+                        {
+                            ["type"] = "tool_use", ["id"] = c.CallId, ["name"] = c.Tool,
+                            ["input"] = c.Input.ValueKind == JsonValueKind.Object ? JsonNode.Parse(c.Input.GetRawText()) : new JsonObject(),
+                        });
+                        break;
+                }
+            }
+            if (content.Count == 0) content.Add(new JsonObject { ["type"] = "text", ["text"] = "(empty reply)" });
+            messages.Add(new JsonObject { ["role"] = "assistant", ["content"] = content });
+            foreach (var c in m.ToolCalls)
+                UserContent().Add(new JsonObject
+                {
+                    ["type"] = "tool_result", ["tool_use_id"] = c.CallId, ["content"] = c.Output,
+                    ["is_error"] = c.Status != ToolStatus.Ok,
+                });
+        }
+        // Cache the conversation so far: a breakpoint on the last block of the last message.
+        if (messages.LastOrDefault()?["content"] is JsonArray { Count: > 0 } last) last[^1]!["cache_control"] = Ephemeral();
+        return messages;
+    }
+
+    ProviderException ConnectionFailure(HttpRequestException e) =>
+        e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused } || e.HttpRequestError == HttpRequestError.ConnectionError
+            ? new ProviderException(ProviderErrorKind.Connection, $"No server at {_baseUrl}.", inner: e)
+            : new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} failed: {e.Message}", inner: e);
+
+    async Task<ProviderException> HttpFailure(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+        int status = (int)response.StatusCode;
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            return new ProviderException(ProviderErrorKind.Auth, $"API key rejected for provider {name}.");
+        string detail = ErrorMessage(body) ?? $"HTTP {status}";
+        var retryAfter = RetryAfter(response);
+        if (status == 429) return new ProviderException(ProviderErrorKind.RateLimited, $"{name} is rate limiting: {detail}", retryAfter);
+        if (status == 529) return new ProviderException(ProviderErrorKind.Server, $"{name} is overloaded: {detail}", retryAfter);
+        if (status >= 500) return new ProviderException(ProviderErrorKind.Server, $"{name} failed with HTTP {status}: {detail}", retryAfter);
+        if (IsContextOverflow(detail)) return new ProviderException(ProviderErrorKind.ContextOverflow, detail);
+        return new ProviderException(ProviderErrorKind.BadRequest, detail);
+    }
+
+    ProviderException StreamError(JsonNode? error)
+    {
+        string type = (string?)error?["type"] ?? "error";
+        string detail = (string?)error?["message"] ?? type;
+        return type switch
+        {
+            "overloaded_error" => new ProviderException(ProviderErrorKind.Server, $"{name} is overloaded: {detail}"),
+            "rate_limit_error" => new ProviderException(ProviderErrorKind.RateLimited, $"{name} is rate limiting: {detail}"),
+            "api_error" => new ProviderException(ProviderErrorKind.Server, $"{name} reported an error mid-stream: {detail}"),
+            _ when IsContextOverflow(detail) => new ProviderException(ProviderErrorKind.ContextOverflow, detail),
+            _ => new ProviderException(ProviderErrorKind.BadRequest, detail),
+        };
+    }
+
+    static bool IsContextOverflow(string message) =>
+        message.Contains("prompt is too long", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("context window", StringComparison.OrdinalIgnoreCase);
+
+    static string? ErrorMessage(string body)
+    {
+        try { return (string?)JsonNode.Parse(body)?["error"]?["message"] ?? (body.Length > 0 ? body : null); }
+        catch (JsonException) { return body.Length > 0 ? body : null; }
+    }
+
+    static TimeSpan? RetryAfter(HttpResponseMessage response) =>
+        response.Headers.RetryAfter is { } r ? r.Delta ?? (r.Date is { } d ? d - DateTimeOffset.UtcNow : null) : null;
+}

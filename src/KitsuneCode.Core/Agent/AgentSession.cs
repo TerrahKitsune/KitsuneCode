@@ -377,7 +377,9 @@ public sealed partial class AgentSession : IDisposable
         var marker = LastCompaction;
         if (marker is null) return [.. _messages.Where(m => m.State == MessageState.Complete)];
         var compaction = marker.Parts.OfType<CompactionPart>().Single();
-        return [SummaryMessage(compaction), .. _messages.Where(m => m.State == MessageState.Complete && m.Seq >= compaction.KeepFromSeq && !IsCompaction(m))];
+        return [SummaryMessage(compaction), .. _messages
+            .Where(m => m.State == MessageState.Complete && m.Seq >= compaction.KeepFromSeq && !IsCompaction(m))
+            .Select(m => m.Seq < marker.Seq ? WithoutSignedReasoning(m) : m)];
     }
 
     async Task<Message> CallModelAsync(Totals totals, CancellationToken cancellationToken)

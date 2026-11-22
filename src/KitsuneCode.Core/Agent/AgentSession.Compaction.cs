@@ -60,6 +60,21 @@ public sealed partial class AgentSession
 
     static bool IsCompaction(Message m) => m.Parts.Any(p => p is CompactionPart);
 
+    /// <summary>
+    /// A kept message from before a compaction, without its signed or redacted (Anthropic) thinking: the rebuilt
+    /// history no longer matches what those blocks were produced in, and the API's history check rejects them.
+    /// </summary>
+    static Message WithoutSignedReasoning(Message m)
+    {
+        if (!m.Parts.Any(p => p is ReasoningPart { Signature: not null } or ReasoningPart { Redacted: not null })) return m;
+        return new Message
+        {
+            Id = m.Id, SessionId = m.SessionId, Seq = m.Seq, Role = m.Role, AgentHash = m.AgentHash, Model = m.Model,
+            CreatedAt = m.CreatedAt, CompletedAt = m.CompletedAt, State = m.State, Synthetic = m.Synthetic, Finish = m.Finish, Error = m.Error,
+            Parts = [.. m.Parts.Where(p => p is not ReasoningPart { Signature: not null } and not ReasoningPart { Redacted: not null })],
+        };
+    }
+
     static Message SummaryMessage(CompactionPart compaction) => new()
     {
         SessionId = "", Role = Role.User, AgentHash = "", Model = new ModelRef("", "", ""), Synthetic = true,
