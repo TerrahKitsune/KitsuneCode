@@ -319,5 +319,28 @@ sealed partial class ChatWindow : Window
         _transcript.Changed();
         SetWorking(true, "Working…");
         _host.Controller!.Execute(new SendMessage(text));
+        Watch(_host.Controller.CurrentRun!);
+    }
+
+    /// <summary>
+    /// Clears the working state when a run ends without its own done event (a compaction, a fault), and disarms Esc so
+    /// a warning never carries into the next run.
+    /// </summary>
+    void Watch(Task<RunResult> run, bool needsState = false)
+    {
+        _ = run.ContinueWith(finished => _app.Invoke(() =>
+        {
+            _escArmedUntil = DateTime.MinValue;
+            if (finished.IsFaulted)
+            {
+                SetWorking(false, "Failed");
+                Notice($"The run failed: {finished.Exception!.GetBaseException().Message}", error: true);
+            }
+            else if (needsState)
+            {
+                SetWorking(false, finished.Result.Finish == "cancelled" ? "Cancelled" : "Ready");
+            }
+            UpdateInfo();
+        }), TaskScheduler.Default);
     }
 }

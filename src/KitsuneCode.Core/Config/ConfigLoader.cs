@@ -103,6 +103,12 @@ public static class ConfigLoader
                 throw new ConfigException(file, $"models.{name}.provider", $"unknown provider '{model.Provider}'");
             if (string.IsNullOrWhiteSpace(model.Id))
                 throw new ConfigException(file, $"models.{name}.id", "is required");
+            if (model.ContextWindow <= 0)
+                throw new ConfigException(file, $"models.{name}.contextWindow", "must be above 0");
+            if (model.MaxOutputTokens <= 0)
+                throw new ConfigException(file, $"models.{name}.maxOutputTokens", "must be above 0");
+            if (model.CompactAt is <= 0 or > 1)
+                throw new ConfigException(file, $"models.{name}.compactAt", "must be a share of the context window, above 0 and at most 1");
             if (model.ReasoningLevels?.Budgets is { } budgets)
                 foreach (var (level, budget) in budgets)
                     if (budget < 1024 || budget >= model.MaxOutputTokens)
@@ -145,5 +151,13 @@ public static class ConfigLoader
         }
         if (agent.Compaction.At is <= 0 or > 1)
             throw new ConfigException(file, "compaction.at", "must be a share of the context window, above 0 and at most 1");
+        if (agent.Compaction.Prompt is not null && agent.Compaction.PromptFile is not null)
+            throw new ConfigException(file, "compaction.promptFile", "give either compaction.prompt or compaction.promptFile, not both");
+        if (agent.Limits.MaxSteps is <= 0)
+            throw new ConfigException(file, "limits.maxSteps", "must be above 0");
+        if (agent.Limits.MaxToolCalls is <= 0)
+            throw new ConfigException(file, "limits.maxToolCalls", "must be above 0");
+        if (agent.Limits.MaxWallTime is { } wall && wall <= TimeSpan.Zero)
+            throw new ConfigException(file, "limits.maxWallTime", "must be above 0");
     }
 }

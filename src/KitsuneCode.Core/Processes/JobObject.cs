@@ -31,10 +31,10 @@ public sealed partial class JobObject : IDisposable
         _session = job;
     }
 
-    public static JobObject CreateKillOnClose() => Create(killOnClose: true);
+    static JobObject CreateKillOnClose() => Create(killOnClose: true);
 
     /// <summary>A job to group processes for <see cref="Terminate"/>; closing it leaves them running unless <paramref name="killOnClose"/>.</summary>
-    public static JobObject Create(bool killOnClose)
+    internal static JobObject Create(bool killOnClose)
     {
         var handle = CreateJobObjectW(IntPtr.Zero, null);
         if (handle.IsInvalid) throw new InvalidOperationException($"CreateJobObject failed (error {Marshal.GetLastPInvokeError()}).");

@@ -29,6 +29,13 @@ public class ChatWindowTests
     /// <summary>Runs the window and <paramref name="script"/> (off the UI thread) against it, then stops the app.</summary>
     static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script)
     {
+        string processFolder = Directory.GetCurrentDirectory();
+        try { DriveIn(h, script); }
+        finally { Directory.SetCurrentDirectory(processFolder); }
+    }
+
+    static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script)
+    {
         using IApplication app = Application.Create();
         app.Init(null);
         var sink = new UiSink(app);

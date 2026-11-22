@@ -115,7 +115,7 @@ public class AnthropicProviderTests
     }
 
     [Fact]
-    public async Task History_sends_signed_thinking_to_the_same_model_only_and_tool_results_as_user_blocks()
+    public async Task History_sends_signed_thinking_drops_unsigned_reasoning_and_sends_tool_results_as_user_blocks()
     {
         var other = new ModelRef("local", "llama", "local");
         var call = new ToolCallPart { CallId = "toolu_1", Tool = "read", Input = JsonDocument.Parse("""{"filePath":"x"}""").RootElement, Output = "file text", Status = ToolStatus.Ok };
@@ -153,6 +153,33 @@ public class AnthropicProviderTests
         Assert.Null(body["tools"]![0]!["cache_control"]);
         Assert.NotNull(body["system"]![0]!["cache_control"]);
         Assert.NotNull(results[2]!["cache_control"]);
+    }
+
+    [Fact]
+    public async Task Whitespace_only_text_blocks_are_not_sent()
+    {
+        var history = new List<Message>
+        {
+            User("first"),
+            new() { SessionId = "s", Role = Role.Assistant, AgentHash = "a", Model = Opus, Parts = { new ReasoningPart { Text = "t", Signature = "SIG" }, new TextPart { Text = "\n\n  " } } },
+            User(" "),
+        };
+        var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
+        await Collect(http, Request(history));
+        var messages = JsonNode.Parse(http.Bodies[0])!["messages"]!.AsArray();
+        Assert.Equal(["thinking"], messages[1]!["content"]!.AsArray().Select(b => (string?)b!["type"]));
+        Assert.Equal("(empty)", (string?)messages[2]!["content"]![0]!["text"]);
+    }
+
+    [Fact]
+    public async Task A_signature_after_redacted_thinking_opens_no_new_block_on_the_redacted_one()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Reply(new ReasoningRedacted("RED"), new ReasoningSigned("SIG"), new TextChunk("a"), new CallFinished("stop", new ProviderUsage(1, 0, 1, null, null, null)));
+        using var session = h.NewSession();
+        await session.RunAsync("q", CancellationToken.None);
+        var reasoning = h.Store.Messages(session.Id)[^1].Parts.OfType<ReasoningPart>().ToList();
+        Assert.Equal(("RED", null), (reasoning[0].Redacted, reasoning[0].Signature));
     }
 
     [Fact]

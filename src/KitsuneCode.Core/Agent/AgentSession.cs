@@ -81,7 +81,7 @@ public sealed partial class AgentSession : IDisposable
         _messages = messages;
         Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
         LastUsage = services.Store.Usage(info.Id).LastOrDefault();
-        Mcp = new McpServers(services.Config.Mcp, info.Folder, services.Elicitation, Log);
+        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, services.Elicitation, Log);
     }
 
     /// <summary>Starts a new session in <paramref name="folder"/>.</summary>
@@ -110,9 +110,17 @@ public sealed partial class AgentSession : IDisposable
         var info = services.Store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
         var session = new AgentSession(services, info, sink, [.. services.Store.Messages(sessionId)]);
         session.Claim();
-        session.MarkInterrupted();
-        session.Select(agent ?? info.LastAgent ?? services.Config.App.Defaults.Agent, model ?? info.LastModel, info.ReasoningEffort);
-        session.InitContextEstimate();
+        try
+        {
+            session.MarkInterrupted();
+            session.Select(agent ?? info.LastAgent ?? services.Config.App.Defaults.Agent, model ?? info.LastModel, info.ReasoningEffort);
+            session.InitContextEstimate();
+        }
+        catch
+        {
+            services.Store.Release(info.Id, services.ProcessId);
+            throw;
+        }
         return session;
     }
 
@@ -191,7 +199,7 @@ public sealed partial class AgentSession : IDisposable
         Model = new ModelRef(model, modelConfig.Provider, modelConfig.Id);
         ReasoningEffort = effort;
         _tools = _services.Tools(Agent, this);
-        Hooks = new HookRunner(agentConfig, Log);
+        Hooks = new HookRunner(agentConfig, Log, () => WorkingFolder);
         RefreshEnvironment();
         _services.Store.SaveAgentSnapshot(Id, Agent.Snapshot);
         Info.LastAgent = Agent.Name;
@@ -221,8 +229,10 @@ public sealed partial class AgentSession : IDisposable
             _sink.Emit(new RunError($"The session's folder {WorkingFolder} no longer exists. Move the session to another folder before running it (kc sessions move {Id} <folder>).", false));
             return Done("error", ExitCode.Failure);
         }
+        _autoCompactionPaused = false;
         try
         {
+            if (_starting is { } starting) await starting.WaitAsync(token);
             await _tools.PrepareAsync(token);
             AddUserMessage(prompt, synthetic);
             while (true)
@@ -230,13 +240,13 @@ public sealed partial class AgentSession : IDisposable
                 token.ThrowIfCancellationRequested();
                 if (totals.Steps >= effective.MaxSteps) throw new LimitReachedException("maxSteps");
                 totals.Steps++;
-                await CompactIfNeededAsync(token);
+                await CompactIfNeededAsync(totals, token);
                 Message reply;
                 try { reply = await CallModelAsync(totals, token); }
                 catch (ProviderException e) when (e.Kind == ProviderErrorKind.ContextOverflow)
                 {
                     Log.Write("context overflow; compacting and retrying once", e);
-                    if (!await CompactAsync("overflow", token)) throw;
+                    if (!await CompactAsync("overflow", token, totals)) throw;
                     totals.Steps++;
                     reply = await CallModelAsync(totals, token);
                 }
@@ -273,6 +283,12 @@ public sealed partial class AgentSession : IDisposable
         {
             Log.Write($"provider error ({e.Kind})", e);
             _sink.Emit(new RunError(e.Message, false));
+            return Done("error", ExitCode.Failure);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Log.Write("run failed", e);
+            _sink.Emit(new RunError($"The run failed: {e.Message}", false));
             return Done("error", ExitCode.Failure);
         }
 
@@ -323,7 +339,17 @@ public sealed partial class AgentSession : IDisposable
     /// Runs the SessionStart hooks (source <c>startup</c>, <c>resume</c> or <c>compact</c>). Their context replaces any
     /// earlier one and is sent after the system prompt from the next call on.
     /// </summary>
-    public async Task StartAsync(string source, CancellationToken cancellationToken)
+    public Task StartAsync(string source, CancellationToken cancellationToken)
+    {
+        // A run waits for this, so a message sent right after opening sees the hooks' context in either front end.
+        var starting = StartCoreAsync(source, cancellationToken);
+        _starting = starting.ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return starting;
+    }
+
+    Task? _starting;
+
+    async Task StartCoreAsync(string source, CancellationToken cancellationToken)
     {
         if (!Hooks.Has("SessionStart")) return;
         var input = HookInput("SessionStart");
@@ -402,9 +428,13 @@ public sealed partial class AgentSession : IDisposable
         var marker = LastCompaction;
         if (marker is null) return [.. _messages.Where(m => m.State == MessageState.Complete)];
         var compaction = marker.Parts.OfType<CompactionPart>().Single();
+        // The turn that was running when the compaction happened keeps its thinking: its tool_use needs it.
+        var before = _messages.Where(m => m.State == MessageState.Complete && m.Seq < marker.Seq && !IsCompaction(m)).ToList();
+        bool midTurn = before.LastOrDefault() is { Role: Role.Assistant } last && last.Parts.OfType<ToolCallPart>().Any();
+        int keepThinkingFrom = midTurn ? before.Where(m => m.Role == Role.User).Select(m => m.Seq).DefaultIfEmpty(0).Max() : marker.Seq;
         return [SummaryMessage(compaction), .. _messages
             .Where(m => m.State == MessageState.Complete && m.Seq >= compaction.KeepFromSeq && !IsCompaction(m))
-            .Select(m => m.Seq < marker.Seq ? WithoutSignedReasoning(m) : m)];
+            .Select(m => m.Seq < keepThinkingFrom ? WithoutSignedReasoning(m) : m)];
     }
 
     async Task<Message> CallModelAsync(Totals totals, CancellationToken cancellationToken)
@@ -446,6 +476,11 @@ public sealed partial class AgentSession : IDisposable
             catch (OperationCanceledException)
             {
                 reply.Abandon(MessageState.Incomplete, "cancelled");
+                throw;
+            }
+            catch (Exception e)
+            {
+                reply.Abandon(MessageState.Incomplete, e.Message);
                 throw;
             }
         }
@@ -581,7 +616,7 @@ public sealed partial class AgentSession : IDisposable
                     session._sink.Emit(new ReasoningDelta(r.Text));
                     break;
                 case ReasoningSigned s:
-                    if (parts.LastOrDefault() is ReasoningPart { Signature: null } signed) signed.Signature = s.Signature;
+                    if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } signed) signed.Signature = s.Signature;
                     else parts.Add(new ReasoningPart { Signature = s.Signature });
                     break;
                 case ReasoningRedacted redacted:

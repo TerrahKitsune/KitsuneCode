@@ -71,6 +71,19 @@ public class SqliteSessionStoreTests
     }
 
     [Fact]
+    public void Last_used_never_goes_backwards()
+    {
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        var later = new DateTimeOffset(2026, 11, 22, 12, 0, 0, TimeSpan.Zero);
+        var session = new SessionInfo { Id = "a", Folder = dir.Path, LastUsedAt = later };
+        store.CreateSession(session);
+        session.LastUsedAt = later.AddHours(-1); // a second process that opened the session earlier saves last
+        store.UpdateSession(session);
+        Assert.Equal(later, store.GetSession("a")!.LastUsedAt);
+    }
+
+    [Fact]
     public void Sessions_belong_to_their_folder_case_insensitively()
     {
         using var dir = new TempDir();

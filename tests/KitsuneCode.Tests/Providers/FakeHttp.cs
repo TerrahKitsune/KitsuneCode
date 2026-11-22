@@ -10,9 +10,14 @@ sealed class FakeHttp : HttpMessageHandler
     public List<string> Bodies { get; } = [];
     public List<HttpRequestMessage> Requests { get; } = [];
 
-    public FakeHttp Respond(HttpStatusCode status, string body, string mediaType = "application/json")
+    public FakeHttp Respond(HttpStatusCode status, string body, string mediaType = "application/json", Action<HttpResponseMessage>? configure = null)
     {
-        _responses.Enqueue(() => new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, mediaType) });
+        _responses.Enqueue(() =>
+        {
+            var response = new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, mediaType) };
+            configure?.Invoke(response);
+            return response;
+        });
         return this;
     }
 

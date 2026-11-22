@@ -47,7 +47,7 @@ public sealed class SessionPermissions
 }
 
 /// <summary>How an agent's <c>tools</c> map applies to tool names and bash commands.</summary>
-public static class PermissionRules
+public static partial class PermissionRules
 {
     /// <summary>The entry for a tool: its exact name, else the most specific wildcard. Null means not listed.</summary>
     public static ToolPermission? For(IReadOnlyDictionary<string, ToolPermission> tools, string tool)
@@ -57,21 +57,44 @@ public static class PermissionRules
             .OrderByDescending(t => t.Key.Length).Select(t => t.Value).FirstOrDefault();
     }
 
-    /// <summary>A permission for one call: deny patterns win, then allow, then ask, else the default.</summary>
-    public static Permission Decide(ToolPermission permission, string? command)
+    /// <summary>
+    /// A permission for one call. A shell command is split into the commands it chains (<c>;</c>, <c>&amp;</c>,
+    /// <c>&amp;&amp;</c>, <c>||</c>, <c>|</c>, newlines, backticks, <c>$(…)</c>) and each part is decided on its own (deny
+    /// patterns win, then allow, then ask, else the default); the call gets the strictest answer, so it is allowed
+    /// only when every part is and denied when any part is. PowerShell matches ignore case.
+    /// </summary>
+    public static Permission Decide(ToolPermission permission, string? command, bool ignoreCase = false)
     {
-        if (command is not null)
-        {
-            if (permission.Deny.Any(p => Wildcard(p).IsMatch(command))) return Permission.Deny;
-            if (permission.Allow.Any(p => Wildcard(p).IsMatch(command))) return Permission.Allow;
-            if (permission.Ask.Any(p => Wildcard(p).IsMatch(command))) return Permission.Ask;
-        }
+        if (command is null) return permission.Default;
+        var segments = CommandSegments(command);
+        if (segments.Count == 0) return permission.Default;
+        return segments.Select(s => DecideSegment(permission, s, ignoreCase)).Aggregate(Stricter);
+    }
+
+    static Permission DecideSegment(ToolPermission permission, string segment, bool ignoreCase)
+    {
+        if (permission.Deny.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Deny;
+        if (permission.Allow.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Allow;
+        if (permission.Ask.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Ask;
         return permission.Default;
     }
+
+    /// <summary>
+    /// The commands a command line chains. Quotes are not honoured, so a quoted separator splits too: that can only
+    /// make the answer stricter.
+    /// </summary>
+    public static IReadOnlyList<string> CommandSegments(string command) =>
+        [.. SeparatorPattern().Split(command)
+            .Select(s => s.Trim().TrimStart('(', '{').TrimEnd(')', '}').Trim())
+            .Where(s => s.Length > 0)];
 
     public static Permission Stricter(Permission a, Permission b) => (Permission)Math.Max((int)a, (int)b);
 
     /// <summary><c>*</c> matches any run of characters; everything else literally.</summary>
-    public static Regex Wildcard(string pattern) =>
-        new("^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$", RegexOptions.Singleline | RegexOptions.CultureInvariant);
+    public static Regex Wildcard(string pattern, bool ignoreCase = false) =>
+        new("^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$",
+            RegexOptions.Singleline | RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None));
+
+    [GeneratedRegex(@"\$\(|&&|\|\||[;&|`\r\n]")]
+    private static partial Regex SeparatorPattern();
 }

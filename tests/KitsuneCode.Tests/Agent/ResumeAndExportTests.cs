@@ -65,6 +65,21 @@ public class ResumeAndExportTests
     }
 
     [Fact]
+    public void Export_times_do_not_follow_the_current_culture()
+    {
+        using var h = new SessionHarness();
+        h.Store.CreateSession(new Core.Storage.SessionInfo { Id = "s1", Folder = h.Folder, CreatedAt = new DateTimeOffset(2026, 11, 22, 9, 5, 7, TimeSpan.Zero) });
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("fi-FI");
+            var export = SessionExporter.Export(h.Store, "s1");
+            Assert.Equal("2026-11-22T09:05:07.000Z", (string?)export["session"]!["createdAt"]);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+    }
+
+    [Fact]
     public void Resume_marks_a_reply_that_died_mid_call_and_fills_unfinished_tool_calls()
     {
         using var h = new SessionHarness();

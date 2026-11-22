@@ -57,17 +57,32 @@ public class SecretRefTests
     }
 
     [Fact]
-    public void Resolved_value_never_reaches_logs_or_config_errors()
+    public async Task Resolved_value_never_reaches_logs_events_the_store_or_config_errors()
     {
         using var dir = new TempDir();
         string file = dir.File("key.txt", Value);
         var secret = SecretRef.Parse($"{{file:{file}}}");
         _ = secret.Resolve();
 
-        var log = new FileLog(dir.Combine("logs", "session.log"));
-        log.Write($"provider llama apiKey={secret}");
-        log.Write("request failed", new SecretException($"rejected {secret}"));
-        Assert.DoesNotContain(Value, System.IO.File.ReadAllText(log.Path));
+        // A run whose provider rejects the resolved key: the error event, the session log and the store stay clean.
+        using var h = new Agent.SessionHarness(paths => System.IO.File.WriteAllText(paths.ConfigFile, $$"""
+            { "providers": { "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9/v1", "apiKey": "{file:{{file.Replace('\\', '/')}}}" } },
+              "models": { "local": { "provider": "llama", "id": "local" } }, "defaults": { "model": "local" } }
+            """));
+        var http = new Providers.FakeHttp().Respond(System.Net.HttpStatusCode.Unauthorized, """{"error":{"message":"bad key"}}""");
+        var services = h.Services();
+        var real = new Core.Agent.SessionServices { Config = services.Config, Store = services.Store, Tools = services.Tools, Providers = new Core.Providers.ProviderFactory(services.Config.App, http.Client()) };
+        using (var session = Core.Agent.AgentSession.Create(real, h.Sink, h.Folder, null, null))
+        {
+            await session.RunAsync("hi", TestContext.Current.CancellationToken);
+            Assert.Equal($"Bearer {Value}", http.Requests[0].Headers.Authorization!.ToString());
+        }
+        Assert.Equal("API key rejected for provider llama.", h.Sink.Of<Core.Events.RunError>().Single().Message);
+        foreach (var path in Directory.EnumerateFiles(h.Dir, "*", SearchOption.AllDirectories).Where(p => !p.EndsWith("key.txt")))
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            Assert.DoesNotContain(Value, new StreamReader(stream).ReadToEnd());
+        }
 
         dir.File("config.json", $$"""{ "providers": { "x": { "type": "anthropic", "apiKey": "{{Value}}" } } }""");
         var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));

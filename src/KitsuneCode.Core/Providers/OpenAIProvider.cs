@@ -69,15 +69,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
                     }
                     string data = events.Current.Data;
                     if (data == "[DONE]") { done = true; break; }
-                    var chunk = JsonNode.Parse(data)!;
-                    if (chunk["error"] is { } error) throw StreamError(error);
-                    if (chunk["usage"] is { } u && u.GetValueKind() == JsonValueKind.Object) usage = u;
-                    if (chunk["timings"] is { } t && t.GetValueKind() == JsonValueKind.Object) timings = t;
-                    if (chunk["choices"] is not JsonArray { Count: > 0 } choices) continue;
-                    var choice = choices[0]!;
-                    if (choice["delta"] is JsonObject delta)
-                        foreach (var e in DeltaEvents(delta, splitter)) yield return e;
-                    if (choice["finish_reason"] is { } f && f.GetValueKind() == JsonValueKind.String) finish = (string)f!;
+                    foreach (var e in ReadChunk(data, splitter, ref finish, ref usage, ref timings)) yield return e;
                 }
             }
             finally
@@ -90,6 +82,27 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             if (finish is null && !done)
                 throw new ProviderException(ProviderErrorKind.StreamDropped, $"The stream from {name} ended before the reply finished.");
             yield return new CallFinished(NormalizeFinish(finish), ReadUsage(usage, timings));
+        }
+    }
+
+    /// <summary>One <c>data:</c> chunk's events. A chunk that can't be read is a retryable provider error.</summary>
+    List<ProviderEvent> ReadChunk(string data, ThinkTagSplitter? splitter, ref string? finish, ref JsonNode? usage, ref JsonNode? timings)
+    {
+        try
+        {
+            var chunk = JsonNode.Parse(data)!;
+            if (chunk["error"] is { } error) throw StreamError(error);
+            if (chunk["usage"] is { } u && u.GetValueKind() == JsonValueKind.Object) usage = u;
+            if (chunk["timings"] is { } t && t.GetValueKind() == JsonValueKind.Object) timings = t;
+            if (chunk["choices"] is not JsonArray { Count: > 0 } choices) return [];
+            var choice = choices[0]!;
+            List<ProviderEvent> events = choice["delta"] is JsonObject delta ? [.. DeltaEvents(delta, splitter)] : [];
+            if (choice["finish_reason"] is { } f && f.GetValueKind() == JsonValueKind.String) finish = (string)f!;
+            return events;
+        }
+        catch (Exception e) when (e is not ProviderException)
+        {
+            throw new ProviderException(ProviderErrorKind.Server, $"{name} sent a stream chunk that can't be read ({e.Message}).", inner: e);
         }
     }
 
@@ -214,7 +227,9 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
 
     async Task<ProviderException> HttpFailure(HttpResponseMessage response, CancellationToken cancellationToken)
     {
-        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+        string body;
+        try { body = await response.Content.ReadAsStringAsync(cancellationToken); }
+        catch (Exception e) when (e is IOException or HttpRequestException) { body = ""; }
         int status = (int)response.StatusCode;
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             return new ProviderException(ProviderErrorKind.Auth, $"API key rejected for provider {name}.");
@@ -247,8 +262,11 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         || body.Contains("context_length_exceeded", StringComparison.OrdinalIgnoreCase)
         || body.Contains("exceeds the available context size", StringComparison.OrdinalIgnoreCase);
 
-    static TimeSpan? RetryAfter(HttpResponseMessage response) =>
-        response.Headers.RetryAfter is { } r ? r.Delta ?? (r.Date is { } d ? d - DateTimeOffset.UtcNow : null) : null;
+    static TimeSpan? RetryAfter(HttpResponseMessage response)
+    {
+        var wait = response.Headers.RetryAfter is { } r ? r.Delta ?? (r.Date is { } d ? d - DateTimeOffset.UtcNow : null) : null;
+        return wait is { } w && w < TimeSpan.Zero ? TimeSpan.Zero : wait;
+    }
 }
 
 /// <summary>Creates the provider adapter for a configured model.</summary>

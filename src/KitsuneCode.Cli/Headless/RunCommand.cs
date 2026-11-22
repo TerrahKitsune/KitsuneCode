@@ -71,7 +71,8 @@ static class RunCommand
         using (session)
         {
             sink.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
-            await session.StartAsync(options.Resume is not null ? "resume" : "startup", cancel.Token);
+            // The run waits for SessionStart itself, so a Ctrl+C during the hooks ends as a cancelled run (130).
+            _ = session.StartAsync(options.Resume is not null ? "resume" : "startup", cancel.Token);
             var result = await session.RunAsync(prompt, cancel.Token, limits: options.Limits);
             await stdout.FlushAsync();
             return result.ExitCode;

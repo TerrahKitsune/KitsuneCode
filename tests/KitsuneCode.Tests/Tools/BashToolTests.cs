@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Processes;
 using KitsuneCode.Core.Setup;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
@@ -80,6 +81,37 @@ public class BashToolTests : IDisposable
         await AssertNoSleepersAsync();
     }
 
+    [Fact]
+    public async Task A_background_child_holding_the_pipe_does_not_block_the_result()
+    {
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            var result = await Run(GitBash, new { command = "echo hi; sleep 304 &" });
+            Assert.False(result.IsError);
+            Assert.StartsWith("hi", result.Output);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
+        }
+        finally
+        {
+            foreach (var p in Process.GetProcessesByName("sleep").Where(p => CommandLine(p.Id)?.EndsWith(" 304") == true)) p.Kill();
+        }
+    }
+
+    [Fact]
+    public async Task Huge_output_stays_bounded_in_memory_and_is_spilled_whole()
+    {
+        string spill = _dir.Combine("spill.txt");
+        var result = await ShellRunner.RunAsync(GitBash, "seq 1 400000", _dir.Path, TimeSpan.FromMinutes(1), [], CancellationToken.None, spill);
+        Assert.True(result.Output.Length < 1_000_000, $"kept {result.Output.Length} characters");
+        Assert.StartsWith("1\n2\n", result.Output);
+        Assert.EndsWith("400000\n", result.Output);
+        Assert.Contains("the whole output is in " + spill, result.Output);
+        var lines = File.ReadAllLines(spill);
+        Assert.Equal(400000, lines.Length);
+        Assert.Equal("400000", lines[^1]);
+    }
+
     // Children of this test process that are Git's sleep.exe with the test durations.
     static async Task AssertNoSleepersAsync()
     {
@@ -91,7 +123,7 @@ public class BashToolTests : IDisposable
         Assert.Empty(sleepers);
     }
 
-    static string? CommandLine(int pid)
+    internal static string? CommandLine(int pid)
     {
         var start = new ProcessStartInfo("powershell.exe", ["-NoProfile", "-Command", $"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"])
         { RedirectStandardOutput = true, CreateNoWindow = true };

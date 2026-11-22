@@ -178,6 +178,25 @@ public class OpenAIProviderTests
     }
 
     [Fact]
+    public async Task A_chunk_that_cannot_be_read_is_a_retryable_provider_error()
+    {
+        var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Sse("data: {\"choices\": [\n\n"), Request()));
+        Assert.Equal(ProviderErrorKind.Server, error.Kind);
+        Assert.True(error.Retryable);
+        Assert.Contains("can't be read", error.Message);
+    }
+
+    [Fact]
+    public async Task A_retry_after_date_in_the_past_waits_zero()
+    {
+        var http = new FakeHttp().Respond(HttpStatusCode.TooManyRequests, "slow down", configure: r =>
+            r.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(DateTimeOffset.UtcNow.AddMinutes(-5)));
+        var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(http, Request()));
+        Assert.Equal(ProviderErrorKind.RateLimited, error.Kind);
+        Assert.Equal(TimeSpan.Zero, error.RetryAfter);
+    }
+
+    [Fact]
     public async Task A_stream_that_stops_early_is_a_retryable_drop()
     {
         string partial = string.Join("\n", File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", "llama", "reasoning-text.sse")).Take(20));

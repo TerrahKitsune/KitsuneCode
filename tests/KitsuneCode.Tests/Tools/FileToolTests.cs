@@ -165,5 +165,45 @@ public class FileToolTests : IDisposable
         Assert.Equal(@"C:\Users\a.txt", ToolPaths.Resolve("/c/Users/a.txt", _dir.Path));
         Assert.True(ToolPaths.IsInside(_dir.Combine("x"), _dir.Path.ToUpperInvariant()));
         Assert.False(ToolPaths.IsInside(_dir.Path + "-other", _dir.Path));
+        string root = Path.GetPathRoot(_dir.Path)!;
+        Assert.True(ToolPaths.IsInside(_dir.Path, root));
+        Assert.True(ToolPaths.IsInside(root, root));
+    }
+
+    [Theory]
+    [InlineData("../../evil", ".._.._evil")]
+    [InlineData(@"..\x", ".._x")]
+    [InlineData("..", "_")]
+    [InlineData("a/b:c", "a_b_c")]
+    [InlineData("toolu_01AbC", "toolu_01AbC")]
+    public void Provider_ids_become_one_safe_file_name(string id, string expected) => Assert.Equal(expected, ToolPaths.SafeFileName(id));
+
+    [Fact]
+    public async Task Edit_and_write_keep_the_files_encoding()
+    {
+        var utf16 = new System.Text.UnicodeEncoding(false, true);
+        string wide = _dir.Combine("wide.txt");
+        File.WriteAllText(wide, "één\r\ntwo\r\n", utf16);
+        string bom = _dir.Combine("bom.txt");
+        File.WriteAllText(bom, "one\n", new System.Text.UTF8Encoding(true));
+        foreach (var path in new[] { wide, bom }) await Run(new ReadTool(_tracker, 51200), new { filePath = path });
+
+        Assert.False((await Run(new EditTool(_tracker), new { filePath = wide, oldString = "two", newString = "twee" })).IsError);
+        Assert.Equal([0xFF, 0xFE], File.ReadAllBytes(wide)[..2]);
+        Assert.Equal("één\r\ntwee\r\n", File.ReadAllText(wide, utf16));
+
+        Assert.False((await Run(new WriteTool(_tracker), new { filePath = bom, content = "two\n" })).IsError);
+        Assert.Equal([0xEF, 0xBB, 0xBF, (byte)'t'], File.ReadAllBytes(bom)[..4]);
+    }
+
+    [Fact]
+    public async Task Edit_refuses_a_file_that_is_not_utf8()
+    {
+        string path = _dir.Combine("ansi.txt");
+        File.WriteAllBytes(path, [(byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)'\n']); // "café" in Windows-1252
+        await Run(new ReadTool(_tracker, 51200), new { filePath = path });
+        var result = await Run(new EditTool(_tracker), new { filePath = path, oldString = "caf", newString = "bar" });
+        Assert.True(result.IsError);
+        Assert.Equal([(byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)'\n'], File.ReadAllBytes(path));
     }
 }

@@ -30,8 +30,11 @@ public sealed class FixedElicitationAnswer(string action) : IElicitationHandler
 /// connected for the session; stdio servers are children of this process and so live in the session's job.
 /// Tools are named <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.
 /// </summary>
-public sealed class McpServers(McpConfig config, string workingFolder, IElicitationHandler elicitation, FileLog log) : IAsyncDisposable
+public sealed class McpServers(McpConfig config, Func<string> workingFolder, IElicitationHandler elicitation, FileLog log) : IAsyncDisposable
 {
+    public McpServers(McpConfig config, string workingFolder, IElicitationHandler elicitation, FileLog log)
+        : this(config, () => workingFolder, elicitation, log) { }
+
     readonly Dictionary<string, Server> _servers = config.Servers.ToDictionary(s => s.Key, s => new Server(s.Key, s.Value));
 
     public IReadOnlyList<McpServerStatus> Status() =>
@@ -90,6 +93,13 @@ public sealed class McpServers(McpConfig config, string workingFolder, IElicitat
             log.Write($"mcp {server.Name}: failed", e);
             await server.DisposeClientAsync();
         }
+        catch (OperationCanceledException)
+        {
+            // Cancelled by the user: the next run tries again.
+            server.State = McpServerState.NotStarted;
+            await server.DisposeClientAsync();
+            throw;
+        }
     }
 
     IClientTransport Transport(Server server, IReadOnlyCollection<string> envRemove)
@@ -108,7 +118,7 @@ public sealed class McpServers(McpConfig config, string workingFolder, IElicitat
             Name = server.Name,
             Command = KitsunePaths.Expand(c.Command!),
             Arguments = [.. c.Args.Select(KitsunePaths.Expand)],
-            WorkingDirectory = workingFolder,
+            WorkingDirectory = workingFolder(),
             EnvironmentVariables = env,
             StandardErrorLines = line => log.Write($"mcp {server.Name} stderr: {line}"),
         });

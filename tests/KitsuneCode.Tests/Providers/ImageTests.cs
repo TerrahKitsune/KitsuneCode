@@ -90,6 +90,22 @@ public class ImageTests
     }
 
     [Fact]
+    public async Task Anthropic_gets_a_note_instead_of_an_image_type_it_does_not_take()
+    {
+        using var dir = new TempDir();
+        var image = ToolImage.Save(Png, "image/bmp", dir.Path, "call-1", 1);
+        var call = new ToolCallPart { CallId = "call-1", Tool = "shot", Input = JsonDocument.Parse("{}").RootElement, Output = image.Placeholder, Status = ToolStatus.Ok, Images = [image] };
+        List<Message> history = [
+            new() { SessionId = "s", Role = Role.User, AgentHash = "a", Model = Opus, Parts = { new TextPart { Text = "look" } } },
+            new() { SessionId = "s", Role = Role.Assistant, AgentHash = "a", Model = Opus, Parts = { call } },
+        ];
+        var result = (await AnthropicBody(history, vision: true))["messages"]![2]!["content"]![0]!["content"]!.AsArray();
+        var block = Assert.Single(result);
+        Assert.Equal("text", (string?)block!["type"]);
+        Assert.Contains("image/bmp, a type this model doesn't take", (string?)block["text"]);
+    }
+
+    [Fact]
     public async Task Images_over_5_MB_get_the_placeholder_and_a_note()
     {
         using var dir = new TempDir();

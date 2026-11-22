@@ -19,8 +19,6 @@ static partial class SchemaMigrator
         tx.Commit();
     }
 
-    public static int LatestVersion => Scripts().Max(s => s.Version);
-
     static IEnumerable<(int Version, string Sql)> Scripts()
     {
         var assembly = typeof(SchemaMigrator).Assembly;

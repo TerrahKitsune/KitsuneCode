@@ -21,7 +21,7 @@ public static partial class ShellRunner
     public static string DisplayName(ShellKind kind) => kind == ShellKind.Bash ? "Git Bash" : "Windows PowerShell 5.1";
 
     public static async Task<ShellResult> RunAsync(ShellConfig shell, string command, string workingFolder, TimeSpan timeout,
-        IReadOnlyCollection<string> envRemove, CancellationToken cancellationToken)
+        IReadOnlyCollection<string> envRemove, CancellationToken cancellationToken, string? spillPath = null)
     {
         var start = new ProcessStartInfo(shell.Path ?? throw new InvalidOperationException("No shell path is configured."))
         {
@@ -53,7 +53,7 @@ public static partial class ShellRunner
         var encoding = shell.Kind == ShellKind.Bash
             ? new UTF8Encoding(false)
             : Encoding.GetEncoding((int)GetOEMCP());
-        var output = new InterleavedOutput();
+        using var output = new InterleavedOutput(spillPath);
         using var stopReading = new CancellationTokenSource();
         var readers = Task.WhenAll(
             Pump(process.StandardOutput.BaseStream, encoding, output, stopReading.Token),
@@ -105,10 +105,66 @@ public static partial class ShellRunner
     [System.Runtime.InteropServices.LibraryImport("kernel32.dll")]
     private static partial uint GetOEMCP();
 
-    sealed class InterleavedOutput
+    /// <summary>
+    /// The output in arrival order, bounded in memory: past <see cref="MemoryLimit"/> characters it keeps the head and
+    /// a rolling tail, and writes everything to <paramref name="spillPath"/> when one is given.
+    /// </summary>
+    sealed class InterleavedOutput(string? spillPath) : IDisposable
     {
-        readonly StringBuilder _text = new();
-        public void Append(ReadOnlySpan<char> chars) { lock (_text) _text.Append(chars); }
-        public override string ToString() { lock (_text) return _text.ToString().Replace("\r\n", "\n"); }
+        public const int MemoryLimit = 1_000_000;
+        const int Keep = MemoryLimit / 4;
+
+        readonly StringBuilder _head = new();
+        readonly StringBuilder _tail = new();
+        long _dropped;
+        StreamWriter? _spill;
+
+        public void Append(ReadOnlySpan<char> chars)
+        {
+            lock (_head)
+            {
+                _spill?.Write(chars);
+                if (_spill is null && _head.Length + chars.Length <= MemoryLimit && _tail.Length == 0)
+                {
+                    _head.Append(chars);
+                    return;
+                }
+                if (_spill is null && spillPath is not null)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(spillPath)!);
+                    _spill = new StreamWriter(spillPath, false, new UTF8Encoding(false));
+                    _spill.Write(_head.ToString());
+                    _spill.Write(chars);
+                }
+                if (_head.Length > Keep)
+                {
+                    _tail.Append(_head, Keep, _head.Length - Keep);
+                    _head.Length = Keep;
+                }
+                _tail.Append(chars);
+                if (_tail.Length > Keep * 2)
+                {
+                    int cut = _tail.Length - Keep;
+                    _dropped += cut;
+                    _tail.Remove(0, cut);
+                }
+            }
+        }
+
+        public override string ToString()
+        {
+            lock (_head)
+            {
+                _spill?.Flush();
+                if (_dropped == 0) return (_head.ToString() + _tail).Replace("\r\n", "\n");
+                string where = spillPath is null ? "" : $"; the whole output is in {spillPath}";
+                return $"{_head}\n\n… {_dropped} characters not kept{where} …\n\n{_tail}".Replace("\r\n", "\n");
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_head) _spill?.Dispose();
+        }
     }
 }

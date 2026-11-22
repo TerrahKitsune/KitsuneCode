@@ -110,24 +110,37 @@ public sealed partial class AgentSession
         _ => 0,
     });
 
-    async Task CompactIfNeededAsync(CancellationToken cancellationToken)
+    /// <summary>Set when automatic compaction couldn't help in this run, so it isn't retried on every step.</summary>
+    bool _autoCompactionPaused;
+
+    void Skip(string trigger, string why)
     {
-        if (ContextEstimate < CompactAt * ModelConfig.ContextWindow) return;
-        await CompactAsync("auto", cancellationToken);
+        if (trigger == "auto") _autoCompactionPaused = true;
+        Notify(why);
+    }
+
+    async Task CompactIfNeededAsync(Totals totals, CancellationToken cancellationToken)
+    {
+        if (_autoCompactionPaused || ContextEstimate < CompactAt * ModelConfig.ContextWindow) return;
+        await CompactAsync("auto", cancellationToken, totals);
     }
 
     /// <summary>
-    /// Compacts now (<paramref name="trigger"/>: auto, manual or overflow). Returns false when there is nothing earlier
-    /// than the kept turns to summarize.
+    /// Compacts now (<paramref name="trigger"/>: auto, manual or overflow). Returns false when there is nothing new to
+    /// summarize before the kept turns, or the model gave no summary; the history is then left as it is.
     /// </summary>
-    public async Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken)
+    public Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken) => CompactAsync(trigger, cancellationToken, null);
+
+    async Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken, Totals? totals)
     {
         var context = Context();
         int keepFrom = KeptTurnsStart(context, Math.Max(1, Agent.Config.Compaction.KeepTurns));
         if (keepFrom <= 0) keepFrom = KeptTurnsStart(context, 1);
-        if (keepFrom <= 0)
+        // Only worth a model call when the kept turns start later than the last compaction's did.
+        int? previousStart = LastCompaction?.Parts.OfType<CompactionPart>().Single().KeepFromSeq;
+        if (keepFrom <= 0 || context[keepFrom].Seq <= previousStart)
         {
-            Notify("Nothing to compact yet: the conversation is a single turn.");
+            Skip(trigger, "Nothing to compact yet: everything before the turn in progress is already summarized, or it is the only turn.");
             return false;
         }
 
@@ -140,6 +153,23 @@ public sealed partial class AgentSession
         });
         var request = new ChatRequest(Model, ModelConfig, SystemPrompt, toSummarize, _tools.Definitions, EffectiveEffort);
         var (summary, reasoning, finished, timer) = await SummarizeAsync(request, cancellationToken);
+        var usage = new UsageRecord
+        {
+            SessionId = Id, Model = Model, AgentHash = Agent.Snapshot.Hash,
+            PromptTokens = finished.Usage.Prompt, CachedTokens = finished.Usage.Cached, OutputTokens = finished.Usage.Output,
+            ReasoningTokens = finished.Usage.Reasoning, CacheWriteTokens = finished.Usage.CacheWrite, Finish = finished.Finish,
+            DurationMs = timer.ElapsedMs, TimeToFirstTokenMs = timer.FirstTokenMs, Timings = finished.Usage.Timings,
+        };
+        totals?.Add(usage);
+        _sink.Emit(new UsageReported(usage));
+        if (summary.Length == 0 || finished.Finish == "tool_calls")
+        {
+            _services.Store.AddUsage(usage);
+            Skip(trigger, finished.Finish == "tool_calls"
+                ? "Compaction failed: the model called a tool instead of writing the summary. The history is kept as it is."
+                : "Compaction failed: the model wrote an empty summary. The history is kept as it is.");
+            return false;
+        }
 
         var marker = new Message
         {
@@ -152,10 +182,10 @@ public sealed partial class AgentSession
         _messages.Add(marker);
         _services.Store.AddUsage(new UsageRecord
         {
-            SessionId = Id, MessageId = marker.Id, Model = Model, AgentHash = Agent.Snapshot.Hash,
-            PromptTokens = finished.Usage.Prompt, CachedTokens = finished.Usage.Cached, OutputTokens = finished.Usage.Output,
-            ReasoningTokens = finished.Usage.Reasoning, CacheWriteTokens = finished.Usage.CacheWrite, Finish = finished.Finish,
-            DurationMs = timer.ElapsedMs, TimeToFirstTokenMs = timer.FirstTokenMs, Timings = finished.Usage.Timings,
+            SessionId = usage.SessionId, MessageId = marker.Id, Model = usage.Model, AgentHash = usage.AgentHash,
+            PromptTokens = usage.PromptTokens, CachedTokens = usage.CachedTokens, OutputTokens = usage.OutputTokens,
+            ReasoningTokens = usage.ReasoningTokens, CacheWriteTokens = usage.CacheWriteTokens, Finish = usage.Finish,
+            DurationMs = usage.DurationMs, TimeToFirstTokenMs = usage.TimeToFirstTokenMs, Timings = usage.Timings,
         });
         Log.Write($"compacted ({trigger}): {context.Count} messages → summary of {summary.Length} chars + {context.Count - keepFrom} kept");
         _sink.Emit(new CompactionHappened(trigger, summary));

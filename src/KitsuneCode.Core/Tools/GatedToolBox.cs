@@ -49,7 +49,7 @@ public sealed class GatedToolBox(
         return implementation is ReadTool ? result : OutputTruncator.Apply(result, _agent.Output, context.SessionLogDir, context.CallId);
     }
 
-    // Skill folders are readable like the session log folder, by the tools that only read.
+    // The session log folder and skill folders are readable, not writable, outside the working folder.
     static bool ReadsOnly(ITool tool) => tool is ReadTool or GlobTool or GrepTool or ListTool;
 
     async Task<ToolResult?> CheckPermissionAsync(ITool tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
@@ -57,13 +57,13 @@ public sealed class GatedToolBox(
         if (tool is Skills.IImplicitTool) return null;
         var rule = PermissionRules.For(_agent.Tools, tool.Name)!;
         string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
-        var permission = PermissionRules.Decide(rule, command);
+        var permission = PermissionRules.Decide(rule, command, ignoreCase: tool is BashTool { Shell: ShellKind.PowerShell });
         string reason = command is null ? tool.Name : $"bash: {command}";
 
         var outside = tool is IPathTool paths
             ? paths.Paths(input, context.WorkingFolder)
-                .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder) && !ToolPaths.IsInside(p, context.SessionLogDir)
-                    && !(ReadsOnly(tool) && _readableFolders.Any(f => ToolPaths.IsInside(p, f)))).ToList()
+                .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder)
+                    && !(ReadsOnly(tool) && (ToolPaths.IsInside(p, context.SessionLogDir) || _readableFolders.Any(f => ToolPaths.IsInside(p, f))))).ToList()
             : [];
         if (outside.Count > 0)
         {

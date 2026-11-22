@@ -121,6 +121,17 @@ public class AgentLoopTests
     }
 
     [Fact]
+    public async Task An_unexpected_exception_ends_the_run_with_an_error()
+    {
+        using var h = new SessionHarness(); // nothing scripted: the provider throws InvalidOperationException
+        using var session = h.NewSession();
+        var result = await session.RunAsync("hi", CancellationToken.None);
+        Assert.Equal(("error", 1), (result.Finish, result.ExitCode));
+        Assert.StartsWith("The run failed: ", h.Sink.Of<RunError>().Single().Message);
+        Assert.Equal("error", h.Sink.Of<RunDone>().Single().Finish);
+    }
+
+    [Fact]
     public async Task Cancelling_marks_the_reply_and_exits_130()
     {
         using var h = new SessionHarness();

@@ -73,6 +73,9 @@ public class ConfigLoaderTests
     [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "contextWindow": "big" } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.contextWindow")]
     [InlineData("""{ "defaults": { "model": "ghost" } }""", "defaults.model")]
     [InlineData("""{ "retriez": 3 }""", "retriez")]
+    [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "contextWindow": 0 } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.contextWindow")]
+    [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "maxOutputTokens": -1 } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.maxOutputTokens")]
+    [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "compactAt": 1.5 } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.compactAt")]
     public void Config_errors_name_the_file_and_field(string json, string field)
     {
         using var dir = new TempDir();
@@ -89,6 +92,10 @@ public class ConfigLoaderTests
     [InlineData("""{ "name": "a", "tools": { "read": "maybe" } }""", "tools.read")]
     [InlineData("""{ "name": "a", "hooks": { "OnTuesday": [] } }""", "hooks.OnTuesday")]
     [InlineData("""{ "name": "a", "model": "ghost" }""", "model")]
+    [InlineData("""{ "name": "a", "compaction": { "prompt": "x", "promptFile": "y.md" } }""", "compaction.promptFile")]
+    [InlineData("""{ "name": "a", "limits": { "maxSteps": 0 } }""", "limits.maxSteps")]
+    [InlineData("""{ "name": "a", "limits": { "maxToolCalls": -2 } }""", "limits.maxToolCalls")]
+    [InlineData("""{ "name": "a", "limits": { "maxWallTime": "0m" } }""", "limits.maxWallTime")]
     public void Agent_errors_name_the_file_and_field(string json, string field)
     {
         using var dir = new TempDir();
@@ -117,4 +124,11 @@ public class ConfigLoaderTests
         Assert.True(Duration.TryParse(text, out var value));
         Assert.Equal(TimeSpan.FromSeconds(seconds), value);
     }
+
+    [Theory]
+    [InlineData("0m")]
+    [InlineData("0h0s")]
+    [InlineData("99999999999h")]
+    [InlineData("100001s")]
+    public void Zero_and_overflowing_durations_are_refused(string text) => Assert.False(Duration.TryParse(text, out _));
 }

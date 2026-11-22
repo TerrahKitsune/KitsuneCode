@@ -17,16 +17,26 @@ static class FullScreen
         bool resumeLatest = false;
         for (int i = 0; i < args.Length; i++)
         {
-            string? Value() => i + 1 < args.Length ? args[++i] : null;
-            switch (args[i])
+            string arg = args[i];
+            string? value = null;
+            if (arg is "--session" or "--agent" or "--model" or "--driver")
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--"))
+                {
+                    Console.Error.WriteLine($"kc: {arg} needs a value.\n{Usage}");
+                    return ExitCode.Usage;
+                }
+                value = args[++i];
+            }
+            switch (arg)
             {
                 case "--continue": resumeLatest = true; break;
-                case "--session": session = Value(); break;
-                case "--agent": agent = Value(); break;
-                case "--model": model = Value(); break;
-                case "--driver": driver = Value(); break;
+                case "--session": session = value; break;
+                case "--agent": agent = value; break;
+                case "--model": model = value; break;
+                case "--driver": driver = value; break;
                 default:
-                    Console.Error.WriteLine($"kc: unknown argument {args[i]}.\n{Usage}");
+                    Console.Error.WriteLine($"kc: unknown argument {arg}.\n{Usage}");
                     return ExitCode.Usage;
             }
         }

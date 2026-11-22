@@ -41,7 +41,7 @@ public sealed class SqliteSessionStore : ISessionStore
     {
         lock (_gate)
             Exec("""
-                UPDATE sessions SET folder = $folder, folder_key = $key, title = $title, last_used_at = $used,
+                UPDATE sessions SET folder = $folder, folder_key = $key, title = $title, last_used_at = max(last_used_at, $used),
                     last_agent = $agent, last_model = $model, effort = $effort, live_pid = $pid
                 WHERE id = $id
                 """, SessionParameters(s));

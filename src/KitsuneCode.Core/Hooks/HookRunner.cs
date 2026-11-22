@@ -21,7 +21,7 @@ public sealed record HookOutcome(string? AdditionalContext, bool Block, string? 
 /// exit, a timeout or unreadable output is logged and the run carries on. Hooks run one after another; their
 /// <c>additionalContext</c> is joined, and the first block wins.
 /// </summary>
-public sealed class HookRunner(AgentConfig agent, FileLog log)
+public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? workingFolder = null)
 {
     static readonly JsonSerializerOptions Compact = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -42,6 +42,24 @@ public sealed class HookRunner(AgentConfig agent, FileLog log)
         return new HookOutcome(Join(contexts), false, null);
     }
 
+    static readonly TimeSpan DrainAfterExit = TimeSpan.FromMilliseconds(500);
+
+    static async Task WriteInputAsync(Process process, string json, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await process.StandardInput.WriteAsync(json.AsMemory(), cancellationToken);
+            process.StandardInput.Close();
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    static async Task<string> Completed(Task<string> read)
+    {
+        try { return await read; }
+        catch (OperationCanceledException) { return ""; }
+    }
+
     static string? Join(List<string> parts) => parts.Count == 0 ? null : string.Join("\n\n", parts);
 
     async Task<HookOutcome> RunOneAsync(string hookEvent, HookConfig hook, JsonObject input, CancellationToken cancellationToken)
@@ -55,6 +73,7 @@ public sealed class HookRunner(AgentConfig agent, FileLog log)
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
         foreach (var name in agent.EnvRemove) start.Environment.Remove(name);
+        if (workingFolder?.Invoke() is { } folder && Directory.Exists(folder)) start.WorkingDirectory = folder;
 
         using var job = JobObject.Create(killOnClose: false);
         using var process = new Process { StartInfo = start };
@@ -65,17 +84,13 @@ public sealed class HookRunner(AgentConfig agent, FileLog log)
             return HookOutcome.None;
         }
         job.TryAdd(process);
-        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-        try
-        {
-            await process.StandardInput.WriteAsync(input.ToJsonString(Compact));
-            process.StandardInput.Close();
-        }
-        catch (IOException) { /* a hook that doesn't read its input */ }
-
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(hook.TimeoutMs);
+        using var stopReading = new CancellationTokenSource();
+        var stdout = process.StandardOutput.ReadToEndAsync(stopReading.Token);
+        var stderr = process.StandardError.ReadToEndAsync(stopReading.Token);
+        // Not awaited before the exit: a hook that never reads its input must not hold the run past its timeout.
+        var writing = WriteInputAsync(process, input.ToJsonString(Compact), timeout.Token);
         try
         {
             await process.WaitForExitAsync(timeout.Token);
@@ -83,12 +98,16 @@ public sealed class HookRunner(AgentConfig agent, FileLog log)
         catch (OperationCanceledException)
         {
             job.Terminate();
+            stopReading.Cancel();
             cancellationToken.ThrowIfCancellationRequested();
             log.Write($"hook {hookEvent} '{hook.Command}' timed out after {hook.TimeoutMs} ms and was stopped");
             return HookOutcome.None;
         }
-        string output = (await stdout).Trim();
-        string error = (await stderr).Trim();
+        // A background child can hold the pipes open: read what is there, then stop.
+        await Task.WhenAny(Task.WhenAll(stdout, stderr, writing), Task.Delay(DrainAfterExit, CancellationToken.None));
+        stopReading.Cancel();
+        string output = (await Completed(stdout)).Trim();
+        string error = (await Completed(stderr)).Trim();
         log.Write($"hook {hookEvent} '{hook.Command}' exit {process.ExitCode} in {watch.ElapsedMilliseconds} ms");
 
         if (process.ExitCode == 2) return new HookOutcome(null, true, error.Length > 0 ? error : "Blocked by a hook.");

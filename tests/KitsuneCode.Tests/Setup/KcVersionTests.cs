@@ -22,4 +22,21 @@ public class KcVersionTests
         Assert.True(File.Exists(Path.Combine(root, "config.json")));
         Assert.True(File.Exists(Path.Combine(root, "agents", "build.json")));
     }
+
+    [Theory]
+    [InlineData("--session")]
+    [InlineData("--session", "--continue")]
+    public void A_flag_without_its_value_is_a_usage_error(params string[] args)
+    {
+        using var profile = new TempDir();
+        string kcDll = Path.Combine(AppContext.BaseDirectory, "kc.dll");
+        var start = new ProcessStartInfo("dotnet", [kcDll, .. args]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment["USERPROFILE"] = profile.Path;
+
+        using var process = Process.Start(start)!;
+        string stderr = process.StandardError.ReadToEnd();
+        Assert.True(process.WaitForExit(30000));
+        Assert.Equal(2, process.ExitCode);
+        Assert.StartsWith("kc: --session needs a value.", stderr);
+    }
 }

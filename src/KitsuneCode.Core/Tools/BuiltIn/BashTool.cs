@@ -11,6 +11,8 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
     const int DefaultTimeoutMs = 120000;
     const int MaxTimeoutMs = 600000;
 
+    public ShellKind Shell => shell.Kind;
+
     public string Name => "bash";
 
     public string Description => shell.Kind == ShellKind.Bash ? BashDescription : PowerShellDescription;
@@ -76,7 +78,8 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
         string workdir = ToolArgs.OptionalString(input, "workdir") is { } dir ? ToolPaths.Resolve(dir, context.WorkingFolder) : context.WorkingFolder;
         if (!Directory.Exists(workdir)) return ToolResult.Error($"Working directory not found: {workdir}");
 
-        var result = await ShellRunner.RunAsync(shell, command, workdir, TimeSpan.FromMilliseconds(timeoutMs), envRemove, cancellationToken);
+        string spill = Path.Combine(context.SessionLogDir, "tool-output", ToolPaths.SafeFileName(context.CallId) + ".full.txt");
+        var result = await ShellRunner.RunAsync(shell, command, workdir, TimeSpan.FromMilliseconds(timeoutMs), envRemove, cancellationToken, spill);
         string output = result.Output.TrimEnd('\n');
         if (result.TimedOut)
             return ToolResult.Error($"{output}\n\n(Command timed out after {timeoutMs} ms and was stopped.)".TrimStart());

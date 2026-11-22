@@ -130,7 +130,7 @@ public sealed class WriteTool(FileReadTracker tracker) : ITool, IPathTool
         if (tracker.CheckCanChange(path) is { } refusal) return Task.FromResult(ToolResult.Error(refusal));
         bool existed = File.Exists(path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, content, new UTF8Encoding(false));
+        File.WriteAllText(path, content, TextFile.EncodingOf(path));
         tracker.MarkRead(path);
         return Task.FromResult(new ToolResult(existed ? $"Wrote {path}." : $"Created {path}."));
     }
@@ -193,34 +193,39 @@ public sealed class EditTool(FileReadTracker tracker) : ITool, IPathTool
         if (!File.Exists(path)) return ToolResult.Error($"File not found: {path}");
         if (tracker.CheckCanChange(path) is { } refusal) return ToolResult.Error(refusal);
 
-        string content = File.ReadAllText(path);
-        bool crlf = content.Contains("\r\n");
-        if (crlf)
+        if (TextFile.Read(path) is not var (content, encoding))
+            return ToolResult.Error($"{path} isn't UTF-8 and has no byte order mark; edit won't rewrite it and risk changing its encoding.");
+
+        // The strings as given, then in the file's line endings (the read tool shows lines without "\r").
+        string? matched = null;
+        int count = 0;
+        foreach (var (from, to) in LineEndingVariants(oldString, newString))
         {
-            oldString = oldString.Replace("\r\n", "\n").Replace("\n", "\r\n");
-            newString = newString.Replace("\r\n", "\n").Replace("\n", "\r\n");
+            count = Regex.Matches(content, Regex.Escape(from)).Count;
+            if (count == 0) continue;
+            (oldString, newString, matched) = (from, to, from);
+            break;
         }
-        int count = Regex.Matches(content, Regex.Escape(oldString)).Count;
-        if (count == 0) return ToolResult.Error("oldString not found in content");
+        if (matched is null) return ToolResult.Error("oldString not found in content");
         if (count > 1 && !replaceAll)
             return ToolResult.Error("Found multiple matches for oldString. Provide more surrounding lines in oldString to identify the correct match.");
         string updated = replaceAll ? content.Replace(oldString, newString, StringComparison.Ordinal) : ReplaceFirst(content, oldString, newString);
-        File.WriteAllText(path, updated, Utf8Like(path));
+        File.WriteAllText(path, updated, encoding);
         tracker.MarkRead(path);
         return new ToolResult(count == 1 ? $"Edited {path}." : $"Edited {path}: replaced {count} occurrences.");
+    }
+
+    static IEnumerable<(string Old, string New)> LineEndingVariants(string oldString, string newString)
+    {
+        yield return (oldString, newString);
+        string lf = oldString.Replace("\r\n", "\n"), newLf = newString.Replace("\r\n", "\n");
+        yield return (lf.Replace("\n", "\r\n"), newLf.Replace("\n", "\r\n"));
+        yield return (lf, newLf);
     }
 
     static string ReplaceFirst(string text, string oldString, string newString)
     {
         int at = text.IndexOf(oldString, StringComparison.Ordinal);
         return string.Concat(text.AsSpan(0, at), newString, text.AsSpan(at + oldString.Length));
-    }
-
-    // Keep a byte order mark the file already had.
-    static Encoding Utf8Like(string path)
-    {
-        var head = new byte[3];
-        using (var stream = File.OpenRead(path)) _ = stream.Read(head, 0, 3);
-        return new UTF8Encoding(head is [0xEF, 0xBB, 0xBF]);
     }
 }

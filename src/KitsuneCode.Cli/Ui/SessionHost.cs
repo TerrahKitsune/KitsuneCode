@@ -20,16 +20,14 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
     {
         Close();
         Session = AgentSession.Create(_services, sink, folder, agent, model);
-        Controller = new SessionController(Session);
-        return Session;
+        return Opened(Session);
     }
 
     public AgentSession Open(string id, string? agent = null, string? model = null)
     {
         Close();
         Session = AgentSession.Resume(_services, sink, id, agent, model);
-        Controller = new SessionController(Session);
-        return Session;
+        return Opened(Session);
     }
 
     public void Close()
@@ -40,5 +38,26 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
         Controller = null;
     }
 
-    public void Dispose() => Close();
+    /// <summary>The process works in the open session's folder, so hooks and anything else relative follow it.</summary>
+    AgentSession Opened(AgentSession session)
+    {
+        Controller = new SessionController(session);
+        if (!session.FolderMissing) Directory.SetCurrentDirectory(session.WorkingFolder);
+        return session;
+    }
+
+    /// <summary>On quit: a run still going is cancelled and given a few seconds to save before the session closes.</summary>
+    public void Dispose()
+    {
+        if (Controller is { Running: true } controller)
+        {
+            controller.Execute(new CancelRun());
+            try { controller.CurrentRun!.Wait(TimeSpan.FromSeconds(5)); }
+            catch (AggregateException) { }
+        }
+        try { Session?.Dispose(); }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { }
+        Session = null;
+        Controller = null;
+    }
 }

@@ -60,6 +60,26 @@ public class McpServersTests
     }
 
     [Fact]
+    public async Task Cancelling_a_connect_leaves_the_server_to_be_tried_again()
+    {
+        using var dir = new TempDir();
+        string bash = Core.Setup.ShellDetector.Detect().Path!;
+        string script = dir.File("mute.sh", "sleep 305\n").Replace('\\', '/');
+        var config = new McpConfig { Servers = { ["mute"] = new() { Type = McpTransport.Stdio, Command = bash, Args = [script], TimeoutMs = 60000 } } };
+        await using (var servers = new McpServers(config, dir.Path, new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt"))))
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var notices = new List<string>();
+            try { await servers.EnsureConnectedAsync(Agent("""{ "mcp__mute__*": "allow" }"""), notices.Add, cancel.Token); } catch (OperationCanceledException) { notices.Add("cancelled"); }
+            Assert.Equal(["cancelled"], notices);
+            var status = servers.Status().Single();
+            Assert.Equal(McpServerState.NotStarted, status.State);
+        }
+        // The transport ends the server process only; its own child is left to the session job, so end it here.
+        foreach (var p in Process.GetProcessesByName("sleep").Where(p => Tools.BashToolTests.CommandLine(p.Id)?.EndsWith(" 305") == true)) p.Kill();
+    }
+
+    [Fact]
     public async Task Http_server_answering_plain_json_works()
     {
         RequireKitsune();

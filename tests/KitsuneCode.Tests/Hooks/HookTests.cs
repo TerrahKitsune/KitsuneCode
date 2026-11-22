@@ -154,6 +154,21 @@ public class HookTests
         Assert.Contains("isn't JSON", text);
     }
 
+    [Fact]
+    public async Task A_hook_that_ignores_a_large_input_still_answers_in_the_working_folder()
+    {
+        using var dir = new TempDir();
+        string work = Directory.CreateDirectory(dir.Combine("work")).FullName;
+        string path = dir.File("pwd.sh", "#!/bin/bash\necho \"{\\\"hookSpecificOutput\\\":{\\\"additionalContext\\\":\\\"$(pwd -W)\\\"}}\"\n").Replace('\\', '/');
+        var agent = new AgentConfig { Name = "a", Hooks = new() { ["PostToolUse"] = [new HookConfig { Command = $"\"{Bash}\" \"{path}\"", TimeoutMs = 20000 }] } };
+        var runner = new HookRunner(agent, new FileLog(dir.Combine("hooks.log")), () => work);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var outcome = await runner.RunAsync("PostToolUse", new JsonObject { ["big"] = new string('x', 4_000_000) }, "x", CancellationToken.None);
+        Assert.Equal(work.Replace('\\', '/'), outcome.AdditionalContext, ignoreCase: true);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
+    }
+
     [Theory]
     [InlineData("kitsune C:/a b/x.lua", "kitsune", "C:/a b/x.lua")]
     [InlineData("\"C:\\Program Files\\x.exe\" -f y", "C:\\Program Files\\x.exe", "-f y")]

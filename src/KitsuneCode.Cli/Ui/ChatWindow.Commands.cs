@@ -182,10 +182,12 @@ sealed partial class ChatWindow
         {
             _host.Open(id);
         }
-        catch (SessionException)
+        catch (Exception e) when (e is SessionException or ConfigException)
         {
+            // The stored agent or model may be gone from the config: stay in the session we were in.
             _host.Open(previous);
-            throw;
+            Notice($"Can't open session {id}: {e.Message}", error: true);
+            return;
         }
         ShowSession();
         Start("resume");
@@ -297,19 +299,9 @@ sealed partial class ChatWindow
     void Compact()
     {
         if (RefuseWhileRunning()) return;
-        var session = _host.Session!;
         SetWorking(true, "Compacting…");
-        _ = Task.Run(async () =>
-        {
-            string? error = null;
-            try { await session.CompactAsync("manual", CancellationToken.None); }
-            catch (Exception e) when (e is Core.Providers.ProviderException or ConfigException) { error = e.Message; }
-            _app.Invoke(() =>
-            {
-                SetWorking(false, "Ready");
-                if (error is not null) Notice(error, error: true);
-            });
-        });
+        _host.Controller!.Execute(new CompactNow());
+        Watch(_host.Controller.CurrentRun!, needsState: true);
     }
 
     void Export(string file)
@@ -338,11 +330,18 @@ sealed partial class ChatWindow
         {
             string server = arg["reconnect".Length..].Trim();
             if (server.Length == 0) { Notice("Usage: /mcp reconnect <server>"); return; }
+            if (RefuseWhileRunning()) return;
             Notice($"Reconnecting {server}…");
             _ = Task.Run(async () =>
             {
-                var status = await session.Mcp.ReconnectAsync(server, session.Agent.Config, CancellationToken.None);
-                _app.Invoke(() => Notice($"{status.Name}: {status.State}{(status.Error is null ? $", {status.ToolCount} tools" : $" ({status.Error})")}"));
+                string message;
+                try
+                {
+                    var status = await session.Mcp.ReconnectAsync(server, session.Agent.Config, CancellationToken.None);
+                    message = $"{status.Name}: {status.State}{(status.Error is null ? $", {status.ToolCount} tools" : $" ({status.Error})")}";
+                }
+                catch (Exception e) { message = $"Reconnecting {server} failed: {e.Message}"; }
+                _app.Invoke(() => Notice(message));
             });
             return;
         }
@@ -352,7 +351,15 @@ sealed partial class ChatWindow
 
     void Exit()
     {
-        if (_host.Running) _host.Controller!.Execute(new CancelRun());
-        _app.RequestStop();
+        if (_host.Controller is not { Running: true } controller)
+        {
+            _app.RequestStop();
+            return;
+        }
+        // Let the cancelled run unwind (it saves its state) before the session closes; give up after 5 s.
+        controller.Execute(new CancelRun());
+        _state.Text = "Stopping…";
+        _ = Task.WhenAny(controller.CurrentRun!, Task.Delay(TimeSpan.FromSeconds(5)))
+            .ContinueWith(_ => _app.Invoke(() => _app.RequestStop()), TaskScheduler.Default);
     }
 }

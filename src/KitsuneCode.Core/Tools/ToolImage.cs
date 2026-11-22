@@ -22,7 +22,7 @@ public sealed record ToolImage(string Path, string MimeType, int? Width, int? He
         {
             "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp", _ => "bin",
         };
-        string path = System.IO.Path.Combine(sessionLogDir, "images", $"{callId}-{index}.{extension}");
+        string path = System.IO.Path.Combine(sessionLogDir, "images", $"{BuiltIn.ToolPaths.SafeFileName(callId)}-{index}.{extension}");
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         File.WriteAllBytes(path, data);
         var (width, height) = Dimensions(data);

@@ -18,12 +18,48 @@ public static partial class ToolPaths
         return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(workingFolder, path));
     }
 
+    /// <summary>
+    /// A provider-supplied id made safe as one file name: no separators, no other invalid characters, never "." or "..".
+    /// </summary>
+    public static string SafeFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        string safe = string.Concat(name.Select(c => invalid.Contains(c) ? '_' : c)).Trim().TrimEnd('.');
+        return safe.Length == 0 || safe.All(c => c == '.') ? "_" : safe;
+    }
+
+    /// <summary>Whether <paramref name="path"/> is <paramref name="folder"/> or under it, after following links.</summary>
     public static bool IsInside(string path, string folder)
     {
-        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
-        return full.Equals(root, StringComparison.OrdinalIgnoreCase)
-            || full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        string full = Path.TrimEndingDirectorySeparator(RealPath(path));
+        string root = Path.TrimEndingDirectorySeparator(RealPath(folder));
+        // A drive root keeps its separator ("C:\"), so it is the prefix as it is.
+        string prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+        return full.Equals(root, StringComparison.OrdinalIgnoreCase) || full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The full path with every junction or symbolic link along it resolved, as far as the path exists.</summary>
+    public static string RealPath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        string? root = Path.GetPathRoot(full);
+        if (root is null) return full;
+        string current = root;
+        var parts = full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string next = Path.Combine(current, parts[i]);
+            FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
+            if (!info.Exists) return Path.Combine([next, .. parts[(i + 1)..]]);
+            try
+            {
+                if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                    next = target.FullName;
+            }
+            catch (IOException) { }
+            current = next;
+        }
+        return current;
     }
 
     /// <summary>Folders the search tools skip, as opencode's list tool does.</summary>
@@ -104,7 +140,10 @@ public static partial class ToolPaths
             using var stream = File.OpenRead(path);
             var buffer = new byte[8000];
             int read = stream.Read(buffer, 0, buffer.Length);
-            return buffer.AsSpan(0, read).Contains((byte)0);
+            var start = buffer.AsSpan(0, read);
+            // UTF-16 and UTF-32 text is full of zero bytes; its byte order mark says it is text.
+            if (start.StartsWith((byte[])[0xFF, 0xFE]) || start.StartsWith((byte[])[0xFE, 0xFF]) || start.StartsWith((byte[])[0x00, 0x00, 0xFE, 0xFF])) return false;
+            return start.Contains((byte)0);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }

@@ -93,6 +93,55 @@ public class CompactionTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("overflow", h.Sink.Of<CompactionHappened>().Single().Trigger);
         Assert.Equal("three", h.Store.Messages(session.Id)[^1].Text);
+        // The retry sent the rebuilt context, not the full one.
+        var retried = h.Provider.Requests[^1].Messages;
+        Assert.StartsWith("This conversation was compacted.", retried[0].Text);
+        Assert.DoesNotContain(retried, m => m.Text == "first");
+    }
+
+    static ProviderEvent[] Call(string callId, long prompt, string? signature = null) =>
+    [
+        .. signature is null ? Array.Empty<ProviderEvent>() : [new ReasoningChunk("thinking"), new ReasoningSigned(signature)],
+        new ToolCallBegun(0, callId, "nothing"), new ToolCallArguments(0, "{}"),
+        new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null)),
+    ];
+
+    [Fact]
+    public async Task Mid_turn_compaction_happens_once_and_keeps_the_turns_thinking()
+    {
+        using var h = TinyWindow();
+        h.Provider.Reply(Reply("one", 100))
+            .Reply(Call("c1", 600, "SIG-TURN"))
+            .Reply(Reply("SUMMARY", 100))
+            .Reply(Call("c2", 600)).Reply(Call("c3", 600))
+            .Reply(Reply("done", 700));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        var result = await session.RunAsync("second", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(6, h.Provider.Requests.Count);
+        Assert.Single(h.Sink.Of<CompactionHappened>());
+        Assert.Single(h.Sink.Of<Notice>(), n => n.Message.StartsWith("Nothing to compact"));
+        var afterCompaction = h.Provider.Requests[3].Messages;
+        Assert.StartsWith("This conversation was compacted.", afterCompaction[0].Text);
+        Assert.Equal(["SIG-TURN"], afterCompaction.SelectMany(m => m.Parts.OfType<ReasoningPart>()).Select(r => r.Signature));
+    }
+
+    [Fact]
+    public async Task An_empty_summary_leaves_the_history_as_it_is()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("one").Text("two").Text("").Text("three");
+        using var session = h.NewSession();
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        Assert.False(await session.CompactAsync("manual", CancellationToken.None));
+        await session.RunAsync("third", CancellationToken.None);
+
+        Assert.DoesNotContain(h.Store.Messages(session.Id), m => m.Parts.OfType<CompactionPart>().Any());
+        Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.Contains("empty summary"));
+        Assert.Equal(["first", "one", "second", "two", "third"], h.Provider.Requests[3].Messages.Select(m => m.Text));
     }
 
     [Fact]

@@ -48,8 +48,10 @@ public class ShellDetectorTests
     }
 
     [Fact]
-    public void This_machine_finds_git_bash()
+    public void This_machine_finds_git_bash_when_git_is_installed()
     {
+        if (!OperatingSystem.IsWindows() || Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\GitForWindows", "InstallPath", null) is null)
+            Assert.Skip("Git for Windows isn't installed here.");
         var shell = ShellDetector.Detect();
         Assert.Equal(ShellKind.Bash, shell.Kind);
         Assert.EndsWith(@"\bin\bash.exe", shell.Path);

@@ -37,7 +37,7 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
     {
         var answer = new TaskCompletionSource<ElicitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var schema = JsonSerializer.SerializeToElement(request.RequestedSchema);
-        app.Invoke(() => answer.TrySetResult(Show(server, request.Message, schema)));
+        app.Invoke(() => { if (!answer.Task.IsCompleted) answer.TrySetResult(Show(server, request.Message, schema)); });
         cancellationToken.Register(() => answer.TrySetResult(new ElicitResult { Action = "cancel" }));
         return new ValueTask<ElicitResult>(answer.Task);
     }
