@@ -99,6 +99,8 @@ sealed class SessionHarness : IDisposable
     public List<TimeSpan> Delays { get; } = [];
     public List<ITool> Tools { get; } = [];
     public Func<AgentProfile, AgentSession, ToolBox>? ToolBoxFactory { get; set; }
+    /// <summary>Like the full-screen view; headless leaves it off.</summary>
+    public bool GenerateTitles { get; set; }
 
     public SessionHarness(Action<KitsunePaths>? configure = null)
     {
@@ -117,6 +119,7 @@ sealed class SessionHarness : IDisposable
         Config = ConfigLoader.Load(Paths),
         Store = Store,
         Providers = Provider,
+        GenerateTitles = GenerateTitles,
         Tools = ToolBoxFactory ?? ((_, _) => new ToolBox(Tools)),
         Delay = (delay, _) => { Delays.Add(delay); return Task.CompletedTask; },
     };

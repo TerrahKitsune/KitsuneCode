@@ -51,6 +51,8 @@ public static class FirstRunSetup
             //   "sonnet": { "provider": "anthropic", "id": "claude-sonnet-5-5", "contextWindow": 200000, "maxOutputTokens": 32000,
             //               "reasoningLevels": ["low", "medium", "high", "xhigh", "max"], "reasoningEffort": "medium" }
             //   (older models such as Haiku 4.5 take level → thinking budget instead: { "low": 2048, "high": 16000 })
+            // Optional: "titles": "generated" names sessions with one extra model call after the first answer (the full-screen
+            // view only); "titleModel": "<model name>" picks the model for it. The default is the first prompt.
             {
               "providers": {
                 "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" }

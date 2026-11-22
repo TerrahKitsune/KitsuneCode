@@ -11,7 +11,14 @@ public sealed class AppConfig
     public DefaultsConfig Defaults { get; set; } = new();
     public ShellConfig? Shell { get; set; }
     public int Retries { get; set; } = 3;
+    /// <summary>How a session gets its title: the first prompt, or one extra model call after the first answer.</summary>
+    public TitleMode Titles { get; set; } = TitleMode.FirstPrompt;
+    /// <summary>The model for the title call; the session's own model when not set.</summary>
+    public string? TitleModel { get; set; }
 }
+
+[JsonConverter(typeof(JsonStringEnumConverter<TitleMode>))]
+public enum TitleMode { [JsonStringEnumMemberName("first-prompt")] FirstPrompt, [JsonStringEnumMemberName("generated")] Generated }
 
 public sealed class ProviderConfig
 {

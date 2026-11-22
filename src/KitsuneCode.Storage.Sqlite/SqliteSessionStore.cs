@@ -65,12 +65,15 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate) return Query($"SELECT {SessionColumns} FROM sessions s WHERE s.id = $id", ReadSession, ("$id", id)).FirstOrDefault();
     }
 
+    /// <summary>A session with no messages and no title is never listed (it is removed when closed, and once when the store is first opened with this schema).</summary>
+    const string Kept = "(s.title <> '' OR EXISTS (SELECT 1 FROM messages km WHERE km.session_id = s.id))";
+
     public IReadOnlyList<SessionInfo> ListSessions(string? folder)
     {
         lock (_gate)
             return folder is null
-                ? Query($"SELECT {SessionColumns} FROM sessions s ORDER BY s.last_used_at DESC", ReadSession)
-                : Query($"SELECT {SessionColumns} FROM sessions s WHERE s.folder_key = $key ORDER BY s.last_used_at DESC", ReadSession, ("$key", Folders.Key(folder)));
+                ? Query($"SELECT {SessionColumns} FROM sessions s WHERE {Kept} ORDER BY s.last_used_at DESC", ReadSession)
+                : Query($"SELECT {SessionColumns} FROM sessions s WHERE {Kept} AND s.folder_key = $key ORDER BY s.last_used_at DESC", ReadSession, ("$key", Folders.Key(folder)));
     }
 
     static SessionInfo ReadSession(SqliteDataReader r) => new()
@@ -88,10 +91,10 @@ public sealed class SqliteSessionStore : ISessionStore
     public IReadOnlyList<ProjectInfo> ListProjects()
     {
         lock (_gate)
-            return Query("""
+            return Query($"""
                 SELECT (SELECT s2.folder FROM sessions s2 WHERE s2.folder_key = s.folder_key ORDER BY s2.last_used_at DESC LIMIT 1),
                        count(*), max(s.last_used_at)
-                FROM sessions s GROUP BY s.folder_key ORDER BY max(s.last_used_at) DESC
+                FROM sessions s WHERE {Kept} GROUP BY s.folder_key ORDER BY max(s.last_used_at) DESC
                 """, r => new ProjectInfo(r.GetString(0), r.GetInt32(1), ParseTime(r.GetString(2))));
     }
 
@@ -236,13 +239,13 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate)
             Exec("""
                 INSERT INTO usage (session_id, message_id, model_name, provider, model_id, agent_hash, prompt_tokens, cached_tokens,
-                    output_tokens, reasoning_tokens, cache_write_tokens, finish, duration_ms, ttft_ms, timings, created_at)
-                VALUES ($s, $m, $mname, $provider, $mid, $agent, $prompt, $cached, $output, $reasoning, $cachew, $finish, $ms, $ttft, $timings, $created)
+                    output_tokens, reasoning_tokens, cache_write_tokens, finish, duration_ms, ttft_ms, timings, created_at, purpose)
+                VALUES ($s, $m, $mname, $provider, $mid, $agent, $prompt, $cached, $output, $reasoning, $cachew, $finish, $ms, $ttft, $timings, $created, $purpose)
                 """,
                 ("$s", u.SessionId), ("$m", u.MessageId), ("$mname", u.Model.Name), ("$provider", u.Model.Provider), ("$mid", u.Model.Id),
                 ("$agent", u.AgentHash), ("$prompt", u.PromptTokens), ("$cached", u.CachedTokens), ("$output", u.OutputTokens),
                 ("$reasoning", u.ReasoningTokens), ("$cachew", u.CacheWriteTokens), ("$finish", u.Finish), ("$ms", u.DurationMs),
-                ("$ttft", u.TimeToFirstTokenMs), ("$timings", u.Timings), ("$created", Time(u.CreatedAt)));
+                ("$ttft", u.TimeToFirstTokenMs), ("$timings", u.Timings), ("$created", Time(u.CreatedAt)), ("$purpose", u.Purpose));
     }
 
     public IReadOnlyList<UsageRecord> Usage(string sessionId)
@@ -250,7 +253,7 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate)
             return Query("""
                 SELECT message_id, model_name, provider, model_id, agent_hash, prompt_tokens, cached_tokens, output_tokens,
-                    reasoning_tokens, cache_write_tokens, finish, duration_ms, ttft_ms, timings, created_at
+                    reasoning_tokens, cache_write_tokens, finish, duration_ms, ttft_ms, timings, created_at, purpose
                 FROM usage WHERE session_id = $s ORDER BY id
                 """, r => new UsageRecord
             {
@@ -258,7 +261,7 @@ public sealed class SqliteSessionStore : ISessionStore
                 AgentHash = r.GetString(4), PromptTokens = r.GetInt64(5), CachedTokens = r.GetInt64(6), OutputTokens = r.GetInt64(7),
                 ReasoningTokens = r.IsDBNull(8) ? null : r.GetInt64(8), CacheWriteTokens = r.IsDBNull(9) ? null : r.GetInt64(9),
                 Finish = r.GetString(10), DurationMs = r.GetInt64(11), TimeToFirstTokenMs = r.IsDBNull(12) ? null : r.GetInt64(12),
-                Timings = Str(r, 13), CreatedAt = ParseTime(r.GetString(14)),
+                Timings = Str(r, 13), CreatedAt = ParseTime(r.GetString(14)), Purpose = r.GetString(15),
             }, ("$s", sessionId));
     }
 

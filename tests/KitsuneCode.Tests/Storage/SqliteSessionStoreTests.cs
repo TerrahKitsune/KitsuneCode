@@ -22,7 +22,7 @@ public class SqliteSessionStoreTests
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT group_concat(version) FROM schema_version";
-        Assert.Equal("1", command.ExecuteScalar());
+        Assert.Equal("1,2", command.ExecuteScalar());
     }
 
     [Fact]
@@ -88,8 +88,8 @@ public class SqliteSessionStoreTests
     {
         using var dir = new TempDir();
         using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
-        store.CreateSession(new SessionInfo { Id = "a", Folder = dir.Path + "\\Proj\\" });
-        store.CreateSession(new SessionInfo { Id = "b", Folder = dir.Path + "\\other" });
+        store.CreateSession(new SessionInfo { Id = "a", Title = "t", Folder = dir.Path + "\\Proj\\" });
+        store.CreateSession(new SessionInfo { Id = "b", Title = "t", Folder = dir.Path + "\\other" });
         Assert.Equal(["a"], store.ListSessions((dir.Path + "\\PROJ").ToUpperInvariant()).Select(s => s.Id));
         Assert.Equal(2, store.ListProjects().Count);
         Assert.Equal(1, store.MoveFolder(dir.Path + "\\proj", dir.Path + "\\moved"));

@@ -118,6 +118,8 @@ public static class ConfigLoader
         }
         if (app.Defaults.Model is { } defaultModel && !app.Models.ContainsKey(defaultModel))
             throw new ConfigException(file, "defaults.model", $"unknown model '{defaultModel}'");
+        if (app.TitleModel is { } titleModel && !app.Models.ContainsKey(titleModel))
+            throw new ConfigException(file, "titleModel", $"unknown model '{titleModel}'");
         if (app.Defaults.CompactAt is <= 0 or > 1)
             throw new ConfigException(file, "defaults.compactAt", "must be a share of the context window, above 0 and at most 1");
     }

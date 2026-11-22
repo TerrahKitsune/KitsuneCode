@@ -231,9 +231,9 @@ public sealed partial class AgentSession
         return compaction.Prompt ?? DefaultCompactionPrompt;
     }
 
-    async Task<(string Summary, string Reasoning, CallFinished Finished, CallTimer Timer)> SummarizeAsync(ChatRequest request, CancellationToken cancellationToken)
+    async Task<(string Summary, string Reasoning, CallFinished Finished, CallTimer Timer)> SummarizeAsync(ChatRequest request, CancellationToken cancellationToken, string? provider = null, int? maxAttempts = null)
     {
-        int attempts = Math.Max(1, _services.Config.App.Retries);
+        int attempts = Math.Max(1, maxAttempts ?? _services.Config.App.Retries);
         for (int attempt = 1; ; attempt++)
         {
             var text = new StringBuilder();
@@ -241,7 +241,7 @@ public sealed partial class AgentSession
             var timer = new CallTimer();
             try
             {
-                await foreach (var e in _services.Providers.For(Model.Provider).StreamAsync(request, cancellationToken))
+                await foreach (var e in _services.Providers.For(provider ?? Model.Provider).StreamAsync(request, cancellationToken))
                 {
                     timer.Token();
                     switch (e)

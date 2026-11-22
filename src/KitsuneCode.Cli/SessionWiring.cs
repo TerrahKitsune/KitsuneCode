@@ -12,9 +12,10 @@ namespace KitsuneCode.Cli;
 /// <summary>Builds the services a session runs on, the same for the full-screen view and headless mode.</summary>
 static class SessionWiring
 {
-    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation) => new()
+    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false) => new()
     {
         Config = config,
+        GenerateTitles = interactive && config.App.Titles == TitleMode.Generated,
         Elicitation = elicitation,
         Store = store,
         Providers = new ProviderFactory(config.App, http),

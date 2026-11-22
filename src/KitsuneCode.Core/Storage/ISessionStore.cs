@@ -76,6 +76,8 @@ public sealed class UsageRecord
     /// <summary>llama.cpp's <c>timings</c> object as received.</summary>
     public string? Timings { get; init; }
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
+    /// <summary>Empty for the conversation's own calls; <c>title</c> for the title call.</summary>
+    public string Purpose { get; init; } = "";
 }
 
 public static class Folders

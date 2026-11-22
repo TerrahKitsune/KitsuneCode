@@ -26,6 +26,8 @@ public sealed class SessionServices
     public int ProcessId { get; init; } = Environment.ProcessId;
     /// <summary>Answers MCP elicitations; headless declines.</summary>
     public IElicitationHandler Elicitation { get; init; } = new FixedElicitationAnswer("decline");
+    /// <summary>Whether this front end may make the title call (config <c>titles: generated</c>); headless never does.</summary>
+    public bool GenerateTitles { get; init; }
 }
 
 /// <summary>How a run ended.</summary>
@@ -133,8 +135,11 @@ public sealed partial class AgentSession : IDisposable
 
     public void Dispose()
     {
+        _titleCancel?.Cancel();
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _services.Store.Release(Id, _services.ProcessId);
+        // A session nobody wrote to or named is not kept.
+        if (_messages.Count == 0 && string.IsNullOrEmpty(Info.Title)) _services.Store.DeleteSession(Id);
     }
 
     /// <summary>Emits a notice for the user (shown in the UI, on stderr headless) and logs it.</summary>
@@ -267,6 +272,7 @@ public sealed partial class AgentSession : IDisposable
                 }
                 AddUserMessage(next, synthetic: true);
             }
+            StartTitleGeneration(finish);
             return Done(finish, ExitCode.Ok);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

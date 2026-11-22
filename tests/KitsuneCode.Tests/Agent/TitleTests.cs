@@ -1,0 +1,187 @@
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Export;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Storage.Sqlite;
+using Microsoft.Data.Sqlite;
+
+namespace KitsuneCode.Tests.Agent;
+
+public class TitleTests
+{
+    static SessionHarness Generated(bool interactive = true, string extra = "")
+    {
+        var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
+            "\"defaults\":", $"\"titles\": \"generated\", {extra}\"defaults\":").Replace(
+            "\"models\": {", "\"models\": {\n    \"other\": { \"provider\": \"llama\", \"id\": \"other\" },")));
+        h.GenerateTitles = interactive;
+        return h;
+    }
+
+    [Fact]
+    public async Task Generated_titles_name_the_session_after_the_first_answer()
+    {
+        using var h = Generated();
+        h.Provider.Text("Foxes are canids.").Text("\"Fox Facts.\"\nignored");
+        using var session = h.NewSession();
+        await session.RunAsync("Tell me about foxes in detail please", CancellationToken.None);
+        await session.TitleTask;
+
+        Assert.Equal("Fox Facts", session.Info.Title);
+        Assert.Equal("Fox Facts", h.Store.GetSession(session.Id)!.Title);
+    }
+
+    [Fact]
+    public async Task The_title_call_is_recorded_and_marked_but_not_part_of_the_conversation()
+    {
+        using var h = Generated();
+        h.Provider.Text("Foxes are canids.").Text("Fox Facts").Text("More about foxes.");
+        using var session = h.NewSession();
+        await session.RunAsync("foxes?", CancellationToken.None);
+        await session.TitleTask;
+        await session.RunAsync("and more?", CancellationToken.None);
+
+        Assert.Equal(3, h.Provider.Requests.Count);
+        Assert.Empty(h.Provider.Requests[1].Tools);
+        Assert.Contains("Summarise this conversation", h.Provider.Requests[1].Messages.Single().Text);
+        Assert.DoesNotContain(h.Provider.Requests[2].Messages, m => m.Text.Contains("Summarise this conversation"));
+        Assert.Equal(2, h.Store.Messages(session.Id).Count(m => m.Role == Role.User));
+
+        var call = Assert.Single(h.Store.Usage(session.Id), u => u.Purpose == AgentSession.TitlePurpose);
+        Assert.Null(call.MessageId);
+        var exported = SessionExporter.Export(h.Store, session.Id);
+        Assert.Equal("title", exported["auxiliaryCalls"]![0]!["purpose"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Headless_never_makes_the_title_call_and_neither_does_first_prompt_mode()
+    {
+        using (var headless = Generated(interactive: false))
+        {
+            headless.Provider.Text("answer");
+            using var session = headless.NewSession();
+            await session.RunAsync("hi", CancellationToken.None);
+            await session.TitleTask;
+            Assert.Single(headless.Provider.Requests);
+            Assert.Equal("hi", session.Info.Title);
+        }
+        using var plain = new SessionHarness { GenerateTitles = true };
+        plain.Provider.Text("answer");
+        using var second = plain.NewSession();
+        await second.RunAsync("hi", CancellationToken.None);
+        await second.TitleTask;
+        Assert.Single(plain.Provider.Requests);
+    }
+
+    [Fact]
+    public async Task A_failed_title_call_keeps_the_first_prompt_title()
+    {
+        using var h = Generated();
+        h.Provider.Text("answer").Fail(new ProviderException(ProviderErrorKind.Server, "boom"));
+        using var session = h.NewSession();
+        await session.RunAsync("my question", CancellationToken.None);
+        await session.TitleTask;
+
+        Assert.Equal("my question", session.Info.Title);
+        Assert.DoesNotContain(h.Store.Usage(session.Id), u => u.Purpose == AgentSession.TitlePurpose);
+        Assert.Equal(2, h.Provider.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_title_the_user_set_is_not_overwritten()
+    {
+        using var h = Generated();
+        h.Provider.Text("answer").Text("Generated Title");
+        using var session = h.NewSession();
+        session.Info.Title = "mine";
+        h.Store.UpdateSession(session.Info);
+        await session.RunAsync("my question", CancellationToken.None);
+        await session.TitleTask;
+
+        Assert.Equal("mine", session.Info.Title);
+        Assert.Equal("mine", h.Store.GetSession(session.Id)!.Title);
+    }
+
+    [Fact]
+    public async Task The_title_model_is_used_when_configured()
+    {
+        using var h = Generated(extra: "\"titleModel\": \"other\", ");
+        h.Provider.Text("answer").Text("Other Model Title");
+        using var session = h.NewSession();
+        await session.RunAsync("hello", CancellationToken.None);
+        await session.TitleTask;
+
+        Assert.Equal("other", h.Provider.Requests[1].Model.Name);
+        Assert.Equal("local", h.Provider.Requests[0].Model.Name);
+        Assert.Equal("Other Model Title", session.Info.Title);
+    }
+
+    [Fact]
+    public void An_unknown_title_model_is_a_config_error()
+    {
+        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
+            "\"defaults\":", "\"titleModel\": \"nope\", \"defaults\":")));
+        var error = Assert.Throws<ConfigException>(() => h.Services());
+        Assert.Contains("titleModel", error.Message);
+    }
+
+    [Fact]
+    public void An_empty_unnamed_session_is_never_listed_and_is_removed_when_closed()
+    {
+        using var h = new SessionHarness();
+        string id;
+        using (var session = h.NewSession())
+        {
+            id = session.Id;
+            Assert.Empty(h.Store.ListSessions(h.Folder));
+            Assert.Empty(h.Store.ListProjects());
+        }
+        Assert.Null(h.Store.GetSession(id));
+    }
+
+    [Fact]
+    public async Task A_session_with_messages_or_a_user_title_is_kept()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("answer");
+        string written, named;
+        using (var session = h.NewSession())
+        {
+            written = session.Id;
+            await session.RunAsync("hi", CancellationToken.None);
+        }
+        using (var session = h.NewSession())
+        {
+            named = session.Id;
+            session.Info.Title = "kept";
+            h.Store.UpdateSession(session.Info);
+        }
+        Assert.Equal(new[] { named, written }.Order(), h.Store.ListSessions(h.Folder).Select(s => s.Id).Order());
+        Assert.Single(h.Store.ListProjects());
+    }
+
+    [Fact]
+    public void Opening_the_store_once_removes_empty_unnamed_sessions_and_nothing_else()
+    {
+        using var dir = new TempDir();
+        string db = dir.Combine("sessions.db");
+        new SqliteSessionStore(db).Dispose();
+        using (var connection = new SqliteConnection($"Data Source={db};Pooling=false"))
+        {
+            connection.Open();
+            void Run(string sql) { using var c = connection.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
+            Run("ALTER TABLE usage DROP COLUMN purpose");
+            Run("DELETE FROM schema_version WHERE version = 2");
+            string Row(string id, string title) => $"INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at) VALUES ('{id}', 'C:\\f', 'c:\\f', '{title}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')";
+            Run(Row("empty", ""));
+            Run(Row("named", "mine"));
+            Run(Row("written", ""));
+            Run("INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, state) VALUES ('m1', 'written', 1, 'user', 'a', 'local', 'llama', 'local', '2026-01-01T00:00:00Z', 'complete')");
+        }
+        using var reopened = new SqliteSessionStore(db);
+        Assert.Null(reopened.GetSession("empty"));
+        Assert.NotNull(reopened.GetSession("named"));
+        Assert.NotNull(reopened.GetSession("written"));
+    }
+}

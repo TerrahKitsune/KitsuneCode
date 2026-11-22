@@ -41,8 +41,17 @@ public static class SessionExporter
             },
             ["agents"] = agents,
             ["messages"] = new JsonArray([.. messages.Select(m => (JsonNode)Message(m, names, usage))]),
+            ["auxiliaryCalls"] = new JsonArray([.. store.Usage(sessionId).Where(u => u.MessageId is null && u.Purpose.Length > 0).Select(AuxiliaryCall)]),
         };
     }
+
+    /// <summary>A model call outside the conversation, such as the title call.</summary>
+    static JsonNode AuxiliaryCall(UsageRecord u) => new JsonObject
+    {
+        ["purpose"] = u.Purpose, ["model"] = u.Model.Id, ["provider"] = u.Model.Provider,
+        ["prompt"] = u.PromptTokens, ["cached"] = u.CachedTokens, ["output"] = u.OutputTokens, ["reasoning"] = u.ReasoningTokens,
+        ["finish"] = u.Finish, ["durationMs"] = u.DurationMs, ["createdAt"] = Time(u.CreatedAt),
+    };
 
     static JsonObject Message(Message m, Dictionary<string, string> agentNames, Dictionary<string, UsageRecord> usage)
     {
