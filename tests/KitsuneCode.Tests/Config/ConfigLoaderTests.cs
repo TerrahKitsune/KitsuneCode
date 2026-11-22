@@ -1,0 +1,120 @@
+using KitsuneCode.Core.Config;
+
+namespace KitsuneCode.Tests.Config;
+
+public class ConfigLoaderTests
+{
+    const string ValidConfig = """
+        {
+          "providers": {
+            "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" },
+            "anthropic": { "type": "anthropic", "apiKey": "{env:ANTHROPIC_API_KEY}" }
+          },
+          "models": {
+            "local": { "provider": "llama", "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
+                       "preserveReasoning": "currentTurn", "thinkTags": false,
+                       "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low" },
+            "sonnet": { "provider": "anthropic", "id": "claude-sonnet-5-5", "reasoningLevels": { "low": 2048, "high": 16000 } }
+          },
+          "defaults": { "agent": "build", "model": "local", "compactAt": 0.85 },
+          "shell": { "kind": "bash", "path": "C:\\Program Files\\Git\\bin\\bash.exe" },
+          "retries": 3
+        }
+        """;
+
+    [Fact]
+    public void Loads_the_reference_shapes()
+    {
+        using var dir = new TempDir();
+        dir.File("config.json", ValidConfig);
+        dir.File("mcp.json", """
+            { "servers": {
+                "kitsune-lua": { "type": "stdio", "command": "C:\\k\\Kitsune.exe", "args": ["main.lua"], "env": {}, "timeoutMs": 300000 },
+                "mgba": { "type": "http", "url": "http://127.0.0.1:8771/mcp", "timeoutMs": 300000 } } }
+            """);
+        dir.File("agents/build.json", """
+            {
+              "name": "build", "model": "local", "reasoningEffort": "low", "systemPrompt": "hi",
+              "contextFiles": ["AGENTS.md"],
+              "tools": { "read": "allow", "edit": "ask", "bash": { "default": "ask", "allow": ["git status*"], "deny": [] }, "mcp__kitsune-lua__*": "allow" },
+              "externalPaths": "ask", "repeatLimit": 3,
+              "limits": { "maxWallTime": "45m", "maxToolCalls": 500, "maxSteps": 200 },
+              "output": { "maxLines": 2000, "maxBytes": 51200 },
+              "compaction": { "at": 0.85, "keepTurns": 2 },
+              "shell": { "kind": "powershell" },
+              "envRemove": ["SOME_VAR"],
+              "skills": ["%USERPROFILE%/.config/kitsunecode/skills"],
+              "hooks": { "PostToolUse": [ { "match": "mcp__mgba__*", "command": "kitsune x.lua", "timeoutMs": 5000 } ] }
+            }
+            """);
+
+        var config = ConfigLoader.Load(new KitsunePaths(dir.Path));
+
+        Assert.Equal(ProviderType.OpenAI, config.App.Providers["llama"].Type);
+        Assert.Equal("{file:C:/AI/llama/api-key.txt}", config.App.Providers["llama"].ApiKey!.Reference);
+        Assert.Equal(PreserveReasoning.CurrentTurn, config.Model("local").PreserveReasoning);
+        Assert.Equal(["low", "medium", "high"], config.Model("local").ReasoningLevels!.Names);
+        Assert.Equal(16000, config.Model("sonnet").ReasoningLevels!.Budgets!["high"]);
+        Assert.Equal(ShellKind.Bash, config.App.Shell!.Kind);
+        Assert.Equal(McpTransport.Http, config.Mcp.Servers["mgba"].Type);
+
+        var agent = config.Agent("build");
+        Assert.Equal(Permission.Allow, agent.Tools["read"].Default);
+        Assert.Equal(["git status*"], agent.Tools["bash"].Allow);
+        Assert.Equal(TimeSpan.FromMinutes(45), agent.Limits.MaxWallTime);
+        Assert.Equal(ShellKind.PowerShell, agent.Shell!.Kind);
+        Assert.Equal(5000, agent.Hooks["PostToolUse"][0].TimeoutMs);
+    }
+
+    [Theory]
+    [InlineData("""{ "providers": { "llama": { "type": "openai" } } }""", "providers.llama.baseUrl")]
+    [InlineData("""{ "providers": { "llama": { "type": "gopher", "baseUrl": "x" } } }""", "providers.llama.type")]
+    [InlineData("""{ "models": { "m": { "provider": "nope", "id": "x" } } }""", "models.m.provider")]
+    [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "contextWindow": "big" } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.contextWindow")]
+    [InlineData("""{ "defaults": { "model": "ghost" } }""", "defaults.model")]
+    [InlineData("""{ "retriez": 3 }""", "retriez")]
+    public void Config_errors_name_the_file_and_field(string json, string field)
+    {
+        using var dir = new TempDir();
+        string file = dir.File("config.json", json);
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+        Assert.Equal(file, error.File);
+        Assert.Contains(field, error.Message);
+        Assert.StartsWith(file, error.Message);
+    }
+
+    [Theory]
+    [InlineData("""{ "description": "no name" }""", "name")]
+    [InlineData("""{ "name": "a", "limits": { "maxWallTime": "soon" } }""", "limits.maxWallTime")]
+    [InlineData("""{ "name": "a", "tools": { "read": "maybe" } }""", "tools.read")]
+    [InlineData("""{ "name": "a", "hooks": { "OnTuesday": [] } }""", "hooks.OnTuesday")]
+    [InlineData("""{ "name": "a", "model": "ghost" }""", "model")]
+    public void Agent_errors_name_the_file_and_field(string json, string field)
+    {
+        using var dir = new TempDir();
+        string file = dir.File("agents/a.json", json);
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+        Assert.Equal(file, error.File);
+        Assert.Contains(field, error.Message);
+    }
+
+    [Fact]
+    public void Mcp_errors_name_the_file_and_field()
+    {
+        using var dir = new TempDir();
+        string file = dir.File("mcp.json", """{ "servers": { "s": { "type": "http" } } }""");
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+        Assert.Equal(file, error.File);
+        Assert.Contains("servers.s.url", error.Message);
+    }
+
+    [Theory]
+    [InlineData("45m", 45 * 60)]
+    [InlineData("90s", 90)]
+    [InlineData("1h30m", 90 * 60)]
+    public void Durations_parse(string text, int seconds)
+    {
+        Assert.True(Duration.TryParse(text, out var value));
+        Assert.Equal(TimeSpan.FromSeconds(seconds), value);
+    }
+}

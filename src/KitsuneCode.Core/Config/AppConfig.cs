@@ -1,0 +1,92 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace KitsuneCode.Core.Config;
+
+/// <summary><c>config.json</c>: providers, models, defaults, shell and retries.</summary>
+public sealed class AppConfig
+{
+    public Dictionary<string, ProviderConfig> Providers { get; set; } = [];
+    public Dictionary<string, ModelConfig> Models { get; set; } = [];
+    public DefaultsConfig Defaults { get; set; } = new();
+    public ShellConfig? Shell { get; set; }
+    public int Retries { get; set; } = 3;
+}
+
+public sealed class ProviderConfig
+{
+    public ProviderType Type { get; set; }
+    public string? BaseUrl { get; set; }
+    public SecretRef? ApiKey { get; set; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<ProviderType>))]
+public enum ProviderType { [JsonStringEnumMemberName("openai")] OpenAI, [JsonStringEnumMemberName("anthropic")] Anthropic }
+
+public sealed class ModelConfig
+{
+    public string Provider { get; set; } = "";
+    public string Id { get; set; } = "";
+    public int ContextWindow { get; set; } = 131072;
+    public int MaxOutputTokens { get; set; } = 32768;
+    public PreserveReasoning PreserveReasoning { get; set; } = PreserveReasoning.CurrentTurn;
+    public bool ThinkTags { get; set; }
+    public ReasoningLevels? ReasoningLevels { get; set; }
+    public string? ReasoningEffort { get; set; }
+    public double? CompactAt { get; set; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<PreserveReasoning>))]
+public enum PreserveReasoning { [JsonStringEnumMemberName("none")] None, [JsonStringEnumMemberName("currentTurn")] CurrentTurn, [JsonStringEnumMemberName("all")] All }
+
+/// <summary>
+/// The reasoning levels a model allows: a list of names for OpenAI-compatible models
+/// (sent as <c>chat_template_kwargs.reasoning_effort</c>), or level → thinking budget for Anthropic.
+/// </summary>
+[JsonConverter(typeof(ReasoningLevelsJsonConverter))]
+public sealed class ReasoningLevels
+{
+    public IReadOnlyList<string> Names { get; }
+    public IReadOnlyDictionary<string, int>? Budgets { get; }
+
+    public ReasoningLevels(IReadOnlyList<string> names) => Names = names;
+
+    public ReasoningLevels(IReadOnlyDictionary<string, int> budgets)
+    {
+        Budgets = budgets;
+        Names = [.. budgets.Keys];
+    }
+}
+
+sealed class ReasoningLevelsJsonConverter : JsonConverter<ReasoningLevels>
+{
+    public override ReasoningLevels Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType switch
+        {
+            JsonTokenType.StartArray => new ReasoningLevels(JsonSerializer.Deserialize<List<string>>(ref reader, options)!),
+            JsonTokenType.StartObject => new ReasoningLevels(JsonSerializer.Deserialize<Dictionary<string, int>>(ref reader, options)!),
+            _ => throw new JsonException("must be a list of level names or an object of level → thinking budget"),
+        };
+
+    public override void Write(Utf8JsonWriter writer, ReasoningLevels value, JsonSerializerOptions options)
+    {
+        if (value.Budgets is not null) JsonSerializer.Serialize(writer, value.Budgets, options);
+        else JsonSerializer.Serialize(writer, value.Names, options);
+    }
+}
+
+public sealed class DefaultsConfig
+{
+    public string Agent { get; set; } = "build";
+    public string? Model { get; set; }
+    public double CompactAt { get; set; } = 0.85;
+}
+
+public sealed class ShellConfig
+{
+    public ShellKind Kind { get; set; } = ShellKind.Bash;
+    public string? Path { get; set; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<ShellKind>))]
+public enum ShellKind { [JsonStringEnumMemberName("bash")] Bash, [JsonStringEnumMemberName("powershell")] PowerShell }

@@ -1,0 +1,145 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace KitsuneCode.Core.Config;
+
+/// <summary>Everything read from the config folder.</summary>
+public sealed class LoadedConfig(KitsunePaths paths, AppConfig app, McpConfig mcp, IReadOnlyDictionary<string, AgentConfig> agents)
+{
+    public KitsunePaths Paths { get; } = paths;
+    public AppConfig App { get; } = app;
+    public McpConfig Mcp { get; } = mcp;
+    public IReadOnlyDictionary<string, AgentConfig> Agents { get; } = agents;
+
+    public AgentConfig Agent(string name) =>
+        Agents.TryGetValue(name, out var agent) ? agent
+        : throw new ConfigException(Path.Combine(Paths.AgentsDir, name + ".json"), null,
+            $"no agent named '{name}' (agents: {string.Join(", ", Agents.Keys.Order())})");
+
+    public ModelConfig Model(string name) =>
+        App.Models.TryGetValue(name, out var model) ? model
+        : throw new ConfigException(Paths.ConfigFile, "models", $"no model named '{name}' (models: {string.Join(", ", App.Models.Keys.Order())})");
+}
+
+/// <summary>A config problem, naming the file and, when known, the field.</summary>
+public sealed class ConfigException(string file, string? field, string problem)
+    : Exception(field is null ? $"{file}: {problem}" : $"{file}: {field}: {problem}")
+{
+    public string File { get; } = file;
+    public string? Field { get; } = field;
+}
+
+public static class ConfigLoader
+{
+    public static readonly string[] HookEvents =
+        ["SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "PostCompact", "Stop"];
+
+    public static JsonSerializerOptions JsonOptions { get; } = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = false,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = true,
+    };
+
+    public static LoadedConfig Load(KitsunePaths paths)
+    {
+        var app = Read<AppConfig>(paths.ConfigFile) ?? new AppConfig();
+        Validate(paths.ConfigFile, app);
+        var mcp = Read<McpConfig>(paths.McpFile) ?? new McpConfig();
+        Validate(paths.McpFile, mcp);
+
+        var agents = new Dictionary<string, AgentConfig>(StringComparer.OrdinalIgnoreCase);
+        if (Directory.Exists(paths.AgentsDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(paths.AgentsDir, "*.json").Order())
+            {
+                var agent = Read<AgentConfig>(file)!;
+                Validate(file, agent, app);
+                if (!agents.TryAdd(agent.Name, agent))
+                    throw new ConfigException(file, "name", $"another agent file already uses the name '{agent.Name}'");
+            }
+        }
+        return new LoadedConfig(paths, app, mcp, agents);
+    }
+
+    static T? Read<T>(string file) where T : class
+    {
+        if (!File.Exists(file)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(File.ReadAllText(file), JsonOptions)
+                ?? throw new ConfigException(file, null, "the file is empty or null");
+        }
+        catch (JsonException e)
+        {
+            throw new ConfigException(file, FieldOf(e.Path), Describe(e));
+        }
+    }
+
+    static string? FieldOf(string? jsonPath) =>
+        string.IsNullOrEmpty(jsonPath) || jsonPath == "$" ? null : jsonPath.StartsWith("$.") ? jsonPath[2..] : jsonPath;
+
+    // System.Text.Json appends "Path: … | LineNumber: …" to its own messages; keep the reason and the line.
+    static string Describe(JsonException e)
+    {
+        string message = e.Message;
+        int at = message.IndexOf(" Path: ", StringComparison.Ordinal);
+        if (at >= 0) message = message[..at];
+        return e.LineNumber is { } line ? $"{message} (line {line + 1})" : message;
+    }
+
+    static void Validate(string file, AppConfig app)
+    {
+        foreach (var (name, provider) in app.Providers)
+            if (provider.Type == ProviderType.OpenAI && string.IsNullOrWhiteSpace(provider.BaseUrl))
+                throw new ConfigException(file, $"providers.{name}.baseUrl", "is required for an openai provider");
+        foreach (var (name, model) in app.Models)
+        {
+            if (!app.Providers.ContainsKey(model.Provider))
+                throw new ConfigException(file, $"models.{name}.provider", $"unknown provider '{model.Provider}'");
+            if (string.IsNullOrWhiteSpace(model.Id))
+                throw new ConfigException(file, $"models.{name}.id", "is required");
+            if (model.ReasoningEffort is { } effort && model.ReasoningLevels is { } levels && !levels.Names.Contains(effort))
+                throw new ConfigException(file, $"models.{name}.reasoningEffort", $"'{effort}' is not one of reasoningLevels ({string.Join(", ", levels.Names)})");
+        }
+        if (app.Defaults.Model is { } defaultModel && !app.Models.ContainsKey(defaultModel))
+            throw new ConfigException(file, "defaults.model", $"unknown model '{defaultModel}'");
+        if (app.Defaults.CompactAt is <= 0 or > 1)
+            throw new ConfigException(file, "defaults.compactAt", "must be a share of the context window, above 0 and at most 1");
+    }
+
+    static void Validate(string file, McpConfig mcp)
+    {
+        foreach (var (name, server) in mcp.Servers)
+        {
+            if (server.Type == McpTransport.Stdio && string.IsNullOrWhiteSpace(server.Command))
+                throw new ConfigException(file, $"servers.{name}.command", "is required for a stdio server");
+            if (server.Type == McpTransport.Http && !Uri.TryCreate(server.Url, UriKind.Absolute, out _))
+                throw new ConfigException(file, $"servers.{name}.url", "must be an absolute URL for an http server");
+        }
+    }
+
+    static void Validate(string file, AgentConfig agent, AppConfig app)
+    {
+        if (string.IsNullOrWhiteSpace(agent.Name))
+            throw new ConfigException(file, "name", "is required");
+        if (agent.Model is { } model && !app.Models.ContainsKey(model))
+            throw new ConfigException(file, "model", $"unknown model '{model}'");
+        if (agent.SystemPrompt is not null && agent.SystemPromptFile is not null)
+            throw new ConfigException(file, "systemPromptFile", "give either systemPrompt or systemPromptFile, not both");
+        foreach (var (hookEvent, hooks) in agent.Hooks)
+        {
+            if (!HookEvents.Contains(hookEvent))
+                throw new ConfigException(file, $"hooks.{hookEvent}", $"unknown event (events: {string.Join(", ", HookEvents)})");
+            for (int i = 0; i < hooks.Count; i++)
+                if (string.IsNullOrWhiteSpace(hooks[i].Command))
+                    throw new ConfigException(file, $"hooks.{hookEvent}[{i}].command", "is required");
+        }
+        if (agent.Compaction.At is <= 0 or > 1)
+            throw new ConfigException(file, "compaction.at", "must be a share of the context window, above 0 and at most 1");
+    }
+}

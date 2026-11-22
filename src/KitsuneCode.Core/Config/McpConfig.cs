@@ -1,0 +1,27 @@
+using System.Text.Json.Serialization;
+
+namespace KitsuneCode.Core.Config;
+
+/// <summary><c>mcp.json</c>: the MCP servers agents can use.</summary>
+public sealed class McpConfig
+{
+    public Dictionary<string, McpServerConfig> Servers { get; set; } = [];
+}
+
+public sealed class McpServerConfig
+{
+    public McpTransport Type { get; set; }
+    public string? Command { get; set; }
+    public List<string> Args { get; set; } = [];
+    /// <summary>Extra environment for a stdio server. Values may be secret references, resolved at start.</summary>
+    public Dictionary<string, string> Env { get; set; } = [];
+    public string? Url { get; set; }
+    public int TimeoutMs { get; set; } = 300000;
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<McpTransport>))]
+public enum McpTransport
+{
+    [JsonStringEnumMemberName("stdio")] Stdio,
+    [JsonStringEnumMemberName("http")] Http,
+}

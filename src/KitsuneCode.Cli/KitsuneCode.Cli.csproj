@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>kc</AssemblyName>
+    <RootNamespace>KitsuneCode.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Terminal.Gui" />
+    <PackageReference Include="Terminal.Gui.Editor" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\KitsuneCode.Core\KitsuneCode.Core.csproj" />
+    <ProjectReference Include="..\KitsuneCode.Storage.Sqlite\KitsuneCode.Storage.Sqlite.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="KitsuneCode.Tests" />
+  </ItemGroup>
+</Project>

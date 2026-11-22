@@ -1,0 +1,160 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace KitsuneCode.Core.Config;
+
+/// <summary>One <c>agents\&lt;name&gt;.json</c>. Every field except <see cref="Name"/> is optional.</summary>
+public sealed class AgentConfig
+{
+    public string Name { get; set; } = "";
+    public string? Description { get; set; }
+    public string? Model { get; set; }
+    public string? ReasoningEffort { get; set; }
+    public string? SystemPrompt { get; set; }
+    public string? SystemPromptFile { get; set; }
+    public List<string> ContextFiles { get; set; } = [];
+    public Dictionary<string, ToolPermission> Tools { get; set; } = [];
+    public Permission ExternalPaths { get; set; } = Permission.Ask;
+    public int RepeatLimit { get; set; } = 3;
+    public RunLimits Limits { get; set; } = new();
+    public OutputLimits Output { get; set; } = new();
+    public CompactionConfig Compaction { get; set; } = new();
+    public ShellConfig? Shell { get; set; }
+    public List<string> EnvRemove { get; set; } = [];
+    public List<string> Skills { get; set; } = [];
+    public Dictionary<string, List<HookConfig>> Hooks { get; set; } = [];
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<Permission>))]
+public enum Permission
+{
+    [JsonStringEnumMemberName("allow")] Allow,
+    [JsonStringEnumMemberName("ask")] Ask,
+    [JsonStringEnumMemberName("deny")] Deny,
+}
+
+/// <summary>A tool's permission: a plain <c>"allow"</c>, or for <c>bash</c> a default plus command patterns.</summary>
+[JsonConverter(typeof(ToolPermissionJsonConverter))]
+public sealed class ToolPermission
+{
+    public Permission Default { get; set; } = Permission.Ask;
+    public List<string> Allow { get; set; } = [];
+    public List<string> Deny { get; set; } = [];
+    public List<string> Ask { get; set; } = [];
+
+    public static ToolPermission Of(Permission permission) => new() { Default = permission };
+}
+
+sealed class ToolPermissionJsonConverter : JsonConverter<ToolPermission>
+{
+    sealed class Shape
+    {
+        public Permission Default { get; set; } = Permission.Ask;
+        public List<string> Allow { get; set; } = [];
+        public List<string> Deny { get; set; } = [];
+        public List<string> Ask { get; set; } = [];
+    }
+
+    public override ToolPermission Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+            return reader.GetString() switch
+            {
+                "allow" => ToolPermission.Of(Permission.Allow),
+                "ask" => ToolPermission.Of(Permission.Ask),
+                "deny" => ToolPermission.Of(Permission.Deny),
+                _ => throw new JsonException("must be \"allow\", \"ask\" or \"deny\""),
+            };
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new JsonException("must be \"allow\", \"ask\", \"deny\" or { \"default\", \"allow\", \"deny\" }");
+        var shape = JsonSerializer.Deserialize<Shape>(ref reader, options)!;
+        return new ToolPermission { Default = shape.Default, Allow = shape.Allow, Deny = shape.Deny, Ask = shape.Ask };
+    }
+
+    public override void Write(Utf8JsonWriter writer, ToolPermission value, JsonSerializerOptions options)
+    {
+        if (value.Allow.Count == 0 && value.Deny.Count == 0 && value.Ask.Count == 0)
+        {
+            JsonSerializer.Serialize(writer, value.Default, options);
+            return;
+        }
+        JsonSerializer.Serialize(writer, new Shape { Default = value.Default, Allow = value.Allow, Deny = value.Deny, Ask = value.Ask }, options);
+    }
+}
+
+public sealed class RunLimits
+{
+    [JsonConverter(typeof(DurationJsonConverter))]
+    public TimeSpan? MaxWallTime { get; set; }
+    public int? MaxToolCalls { get; set; }
+    public int? MaxSteps { get; set; }
+}
+
+public sealed class OutputLimits
+{
+    public int MaxLines { get; set; } = 2000;
+    public int MaxBytes { get; set; } = 51200;
+}
+
+public sealed class CompactionConfig
+{
+    public double? At { get; set; }
+    public int KeepTurns { get; set; } = 2;
+    public string? Prompt { get; set; }
+    public string? PromptFile { get; set; }
+}
+
+public sealed class HookConfig
+{
+    public string? Match { get; set; }
+    public string Command { get; set; } = "";
+    public int TimeoutMs { get; set; } = 60000;
+}
+
+/// <summary>Durations such as <c>45m</c>, <c>90s</c>, <c>2h</c> or <c>1h30m</c>.</summary>
+public static class Duration
+{
+    public static bool TryParse(string text, out TimeSpan value)
+    {
+        value = TimeSpan.Zero;
+        text = text.Trim();
+        if (text.Length == 0) return false;
+        int i = 0;
+        while (i < text.Length)
+        {
+            int start = i;
+            while (i < text.Length && char.IsDigit(text[i])) i++;
+            if (i == start || i == text.Length) return false;
+            int amount = int.Parse(text[start..i]);
+            TimeSpan? part = text[i++] switch
+            {
+                'h' => TimeSpan.FromHours(amount),
+                'm' => TimeSpan.FromMinutes(amount),
+                's' => TimeSpan.FromSeconds(amount),
+                _ => null,
+            };
+            if (part is null) return false;
+            value += part.Value;
+        }
+        return true;
+    }
+
+    public static string Format(TimeSpan value) =>
+        value.TotalSeconds % 60 != 0 ? $"{(int)value.TotalSeconds}s"
+        : value.TotalMinutes % 60 != 0 ? $"{(int)value.TotalMinutes}m"
+        : $"{(int)value.TotalHours}h";
+}
+
+sealed class DurationJsonConverter : JsonConverter<TimeSpan?>
+{
+    public override TimeSpan? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.Null ? null
+        : Duration.TryParse(reader.GetString() ?? "", out var value) ? value
+        : throw new JsonException("must be a duration such as \"45m\", \"90s\" or \"2h\"");
+
+    public override void Write(Utf8JsonWriter writer, TimeSpan? value, JsonSerializerOptions options)
+    {
+        if (value is { } v) writer.WriteStringValue(Duration.Format(v));
+        else writer.WriteNullValue();
+    }
+}
