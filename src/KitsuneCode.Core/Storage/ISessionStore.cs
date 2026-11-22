@@ -1,0 +1,86 @@
+using KitsuneCode.Core.Conversation;
+
+namespace KitsuneCode.Core.Storage;
+
+/// <summary>Where sessions live. The SQLite implementation is in <c>KitsuneCode.Storage.Sqlite</c>.</summary>
+public interface ISessionStore : IDisposable
+{
+    void CreateSession(SessionInfo session);
+    SessionInfo? GetSession(string id);
+    /// <summary>Sessions of one folder (normalised, case-insensitive), or all when <paramref name="folder"/> is null; newest first.</summary>
+    IReadOnlyList<SessionInfo> ListSessions(string? folder);
+    void UpdateSession(SessionInfo session);
+    /// <summary>Removes a session and all its rows.</summary>
+    void DeleteSession(string id);
+    IReadOnlyList<ProjectInfo> ListProjects();
+    /// <summary>Moves every session of <paramref name="oldFolder"/> to <paramref name="newFolder"/>; returns how many.</summary>
+    int MoveFolder(string oldFolder, string newFolder);
+
+    /// <summary>
+    /// Marks the session live in process <paramref name="pid"/>. Returns the other live pid instead when another
+    /// process that is still running holds it.
+    /// </summary>
+    int? TryClaim(string sessionId, int pid);
+    void Release(string sessionId, int pid);
+
+    void SaveAgentSnapshot(string sessionId, AgentSnapshot snapshot);
+    IReadOnlyList<AgentSnapshot> AgentSnapshots(string sessionId);
+
+    /// <summary>Adds a message (with its parts) and gives it the next <see cref="Message.Seq"/>.</summary>
+    void AppendMessage(Message message);
+    /// <summary>Rewrites a message's fields and parts as they stand now.</summary>
+    void UpdateMessage(Message message);
+    IReadOnlyList<Message> Messages(string sessionId);
+
+    void AddUsage(UsageRecord usage);
+    IReadOnlyList<UsageRecord> Usage(string sessionId);
+}
+
+public sealed class SessionInfo
+{
+    public required string Id { get; init; }
+    public required string Folder { get; set; }
+    public string Title { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset LastUsedAt { get; set; } = DateTimeOffset.UtcNow;
+    public string? LastAgent { get; set; }
+    public string? LastModel { get; set; }
+    public string? ReasoningEffort { get; set; }
+    public int? LivePid { get; set; }
+    /// <summary>Messages and their text size, filled by listings.</summary>
+    public int MessageCount { get; set; }
+    public long Size { get; set; }
+}
+
+public sealed record ProjectInfo(string Folder, int Sessions, DateTimeOffset LastUsedAt);
+
+/// <summary>An agent configuration as one session used it, stored once per hash.</summary>
+public sealed record AgentSnapshot(string Hash, string Name, string Json);
+
+/// <summary>One model call's usage.</summary>
+public sealed class UsageRecord
+{
+    public required string SessionId { get; init; }
+    public string? MessageId { get; init; }
+    public required ModelRef Model { get; init; }
+    public required string AgentHash { get; init; }
+    public long PromptTokens { get; init; }
+    public long CachedTokens { get; init; }
+    public long OutputTokens { get; init; }
+    /// <summary>Null when the provider doesn't count reasoning separately (llama.cpp).</summary>
+    public long? ReasoningTokens { get; init; }
+    public long? CacheWriteTokens { get; init; }
+    public required string Finish { get; init; }
+    public long DurationMs { get; init; }
+    public long? TimeToFirstTokenMs { get; init; }
+    /// <summary>llama.cpp's <c>timings</c> object as received.</summary>
+    public string? Timings { get; init; }
+    public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
+}
+
+public static class Folders
+{
+    /// <summary>The form sessions are matched by: full path, no trailing separator, case-insensitive.</summary>
+    public static string Normalize(string folder) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+    public static string Key(string folder) => Normalize(folder).ToLowerInvariant();
+}

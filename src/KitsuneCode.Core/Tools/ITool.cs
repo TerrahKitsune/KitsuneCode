@@ -1,0 +1,30 @@
+using System.Text.Json;
+
+namespace KitsuneCode.Core.Tools;
+
+/// <summary>A tool the model can call.</summary>
+public interface ITool
+{
+    string Name { get; }
+    string Description { get; }
+    /// <summary>The JSON schema of the arguments.</summary>
+    JsonElement Parameters { get; }
+    Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken);
+}
+
+/// <summary>What a tool returns: the text the model sees, and whether it is an error.</summary>
+public sealed record ToolResult(string Output, bool IsError = false, bool Denied = false)
+{
+    public static ToolResult Error(string message) => new(message, true);
+    public static ToolResult Deny(string message) => new(message, true, true);
+}
+
+/// <summary>What a tool call knows about its session.</summary>
+public sealed class ToolContext
+{
+    public required string SessionId { get; init; }
+    public required string WorkingFolder { get; init; }
+    /// <summary>The session's log folder, for full outputs; every agent may read it.</summary>
+    public required string SessionLogDir { get; init; }
+    public required string CallId { get; init; }
+}

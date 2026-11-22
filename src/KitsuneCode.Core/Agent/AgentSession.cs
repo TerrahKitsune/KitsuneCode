@@ -1,0 +1,416 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Logging;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Storage;
+using KitsuneCode.Core.Tools;
+
+namespace KitsuneCode.Core.Agent;
+
+/// <summary>What a session needs from the outside world.</summary>
+public sealed class SessionServices
+{
+    public required LoadedConfig Config { get; init; }
+    public required ISessionStore Store { get; init; }
+    public required IProviderFactory Providers { get; init; }
+    public required Func<AgentProfile, AgentSession, ToolBox> Tools { get; init; }
+    public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
+    public int ProcessId { get; init; } = Environment.ProcessId;
+}
+
+/// <summary>How a run ended.</summary>
+public sealed record RunResult(string Finish, int ExitCode, RunTotals Totals);
+
+public static class ExitCode
+{
+    public const int Ok = 0;
+    public const int Failure = 1;
+    public const int Usage = 2;
+    public const int Limit = 3;
+    public const int Cancelled = 130;
+}
+
+/// <summary>
+/// One live session: its agent, model and conversation, and the agent loop. Every message is saved as it goes, so a
+/// killed run leaves its record.
+/// </summary>
+public sealed class AgentSession : IDisposable
+{
+    readonly SessionServices _services;
+    readonly IRunEventSink _sink;
+    readonly List<Message> _messages;
+    ToolBox _tools = null!;
+
+    public SessionInfo Info { get; }
+    public string Id => Info.Id;
+    public string WorkingFolder => Info.Folder;
+    public AgentProfile Agent { get; private set; } = null!;
+    public ModelRef Model { get; private set; } = null!;
+    public ModelConfig ModelConfig { get; private set; } = null!;
+    public string? ReasoningEffort { get; private set; }
+    public FileLog Log { get; }
+    public string LogDir => _services.Config.Paths.SessionLogDir(Id);
+    public IReadOnlyList<Message> Messages => _messages;
+    public IReadOnlyList<ToolDefinition> OfferedTools => _tools.Definitions;
+    public UsageRecord? LastUsage { get; private set; }
+
+    AgentSession(SessionServices services, SessionInfo info, IRunEventSink sink, List<Message> messages)
+    {
+        _services = services;
+        _sink = sink;
+        Info = info;
+        _messages = messages;
+        Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
+        LastUsage = services.Store.Usage(info.Id).LastOrDefault();
+    }
+
+    /// <summary>Starts a new session in <paramref name="folder"/>.</summary>
+    public static AgentSession Create(SessionServices services, IRunEventSink sink, string folder, string? agent, string? model)
+    {
+        var info = new SessionInfo { Id = Ids.NewSession(), Folder = Folders.Normalize(folder) };
+        services.Store.CreateSession(info);
+        var session = new AgentSession(services, info, sink, []);
+        session.Claim();
+        try
+        {
+            session.Select(agent ?? services.Config.App.Defaults.Agent, model, effort: null);
+        }
+        catch
+        {
+            services.Store.DeleteSession(info.Id);
+            throw;
+        }
+        return session;
+    }
+
+    /// <summary>Opens a stored session; refused when another live process has it.</summary>
+    public static AgentSession Resume(SessionServices services, IRunEventSink sink, string sessionId, string? agent, string? model)
+    {
+        var info = services.Store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
+        var session = new AgentSession(services, info, sink, [.. services.Store.Messages(sessionId)]);
+        session.Claim();
+        session.Select(agent ?? info.LastAgent ?? services.Config.App.Defaults.Agent, model ?? info.LastModel, info.ReasoningEffort);
+        return session;
+    }
+
+    void Claim()
+    {
+        if (_services.Store.TryClaim(Id, _services.ProcessId) is { } other)
+            throw new SessionException($"Session {Id} is live in another process (pid {other}).");
+        Info.LivePid = _services.ProcessId;
+    }
+
+    public void Dispose() => _services.Store.Release(Id, _services.ProcessId);
+
+    // ---- agent, model, effort
+
+    public void SwitchAgent(string name) => Select(name, null, ReasoningEffort);
+
+    public void SwitchModel(string name) => Select(Agent.Name, name, ReasoningEffort);
+
+    public void SetReasoningEffort(string? effort)
+    {
+        if (effort is not null && ModelConfig.ReasoningLevels is { } levels && !levels.Names.Contains(effort))
+            throw new SessionException($"'{effort}' is not a reasoning level of {Model.Name} ({string.Join(", ", levels.Names)}).");
+        ReasoningEffort = effort;
+        Info.ReasoningEffort = effort;
+        _services.Store.UpdateSession(Info);
+    }
+
+    /// <summary>The effort sent with the next call: the session's choice, else the agent's, else the model's.</summary>
+    public string? EffectiveEffort => ReasoningEffort ?? Agent.Config.ReasoningEffort ?? ModelConfig.ReasoningEffort;
+
+    void Select(string agentName, string? modelName, string? effort)
+    {
+        var config = _services.Config;
+        var agentConfig = config.Agent(agentName);
+        string model = modelName ?? agentConfig.Model ?? config.App.Defaults.Model
+            ?? config.App.Models.Keys.FirstOrDefault() ?? throw new SessionException("No model is configured in config.json.");
+        var modelConfig = config.Model(model);
+        Agent = AgentProfile.Load(agentConfig, WorkingFolder);
+        ModelConfig = modelConfig;
+        Model = new ModelRef(model, modelConfig.Provider, modelConfig.Id);
+        ReasoningEffort = effort;
+        _tools = _services.Tools(Agent, this);
+        _services.Store.SaveAgentSnapshot(Id, Agent.Snapshot);
+        Info.LastAgent = Agent.Name;
+        Info.LastModel = model;
+        Info.ReasoningEffort = effort;
+        _services.Store.UpdateSession(Info);
+    }
+
+    // ---- the loop
+
+    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false)
+    {
+        var watch = Stopwatch.StartNew();
+        var totals = new Totals();
+        string finish = "stop";
+        try
+        {
+            AddUserMessage(prompt, synthetic);
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                totals.Steps++;
+                var reply = await CallModelAsync(totals, cancellationToken);
+                finish = reply.Finish ?? "stop";
+                if (!reply.ToolCalls.Any()) break;
+                await RunToolsAsync(reply, totals, cancellationToken);
+            }
+            return Done(finish, ExitCode.Ok);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return Done("cancelled", ExitCode.Cancelled);
+        }
+        catch (ProviderException e)
+        {
+            Log.Write($"provider error ({e.Kind})", e);
+            _sink.Emit(new RunError(e.Message, false));
+            return Done("error", ExitCode.Failure);
+        }
+
+        RunResult Done(string reason, int exit)
+        {
+            var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
+            _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
+            return result;
+        }
+    }
+
+    void AddUserMessage(string text, bool synthetic)
+    {
+        if (string.IsNullOrEmpty(Info.Title) && !synthetic)
+        {
+            Info.Title = TitleFrom(text);
+            _services.Store.UpdateSession(Info);
+        }
+        var message = new Message
+        {
+            SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = synthetic,
+            CompletedAt = DateTimeOffset.UtcNow, Parts = { new TextPart { Text = text } },
+        };
+        _services.Store.AppendMessage(message);
+        _messages.Add(message);
+    }
+
+    static string TitleFrom(string prompt)
+    {
+        string line = prompt.Trim().Split('\n')[0].Trim();
+        return line.Length <= 60 ? line : line[..57] + "...";
+    }
+
+    /// <summary>The messages the model sees: complete ones only; incomplete and interrupted replies stay in storage.</summary>
+    public IReadOnlyList<Message> Context() =>
+        [.. _messages.Where(m => m.State == MessageState.Complete)];
+
+    async Task<Message> CallModelAsync(Totals totals, CancellationToken cancellationToken)
+    {
+        int attempts = Math.Max(1, _services.Config.App.Retries);
+        for (int attempt = 1; ; attempt++)
+        {
+            var reply = new StreamingReply(this);
+            try
+            {
+                var request = new ChatRequest(Model, ModelConfig, Agent.SystemPrompt, Context(), _tools.Definitions, EffectiveEffort);
+                var provider = _services.Providers.For(Model.Provider);
+                var timer = new CallTimer();
+                await foreach (var e in provider.StreamAsync(request, cancellationToken))
+                {
+                    if (e is CallFinished finished)
+                    {
+                        var message = reply.Finish(finished.Finish);
+                        RecordUsage(message, finished, timer, totals);
+                        return message;
+                    }
+                    timer.Token();
+                    reply.Apply(e);
+                }
+                throw new ProviderException(ProviderErrorKind.StreamDropped, "The stream ended without a finish reason.");
+            }
+            catch (ProviderException e) when (e.Retryable && attempt < attempts)
+            {
+                reply.Abandon(MessageState.Incomplete, e.Message);
+                Log.Write($"attempt {attempt}/{attempts} failed ({e.Kind})", e);
+                _sink.Emit(new RunError($"Retrying ({attempt + 1}/{attempts})… {e.Message}", true));
+                await _services.Delay(e.RetryAfter ?? TimeSpan.FromSeconds(Math.Pow(2, attempt - 1)), cancellationToken);
+            }
+            catch (ProviderException e)
+            {
+                reply.Abandon(MessageState.Incomplete, e.Message);
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                reply.Abandon(MessageState.Incomplete, "cancelled");
+                throw;
+            }
+        }
+    }
+
+    void RecordUsage(Message message, CallFinished finished, CallTimer timer, Totals totals)
+    {
+        var u = finished.Usage;
+        var usage = new UsageRecord
+        {
+            SessionId = Id, MessageId = message.Id, Model = Model, AgentHash = Agent.Snapshot.Hash,
+            PromptTokens = u.Prompt, CachedTokens = u.Cached, OutputTokens = u.Output, ReasoningTokens = u.Reasoning,
+            CacheWriteTokens = u.CacheWrite, Finish = finished.Finish, DurationMs = timer.ElapsedMs,
+            TimeToFirstTokenMs = timer.FirstTokenMs, Timings = u.Timings,
+        };
+        _services.Store.AddUsage(usage);
+        LastUsage = usage;
+        totals.Add(usage);
+        _sink.Emit(new UsageReported(usage));
+    }
+
+    async Task RunToolsAsync(Message reply, Totals totals, CancellationToken cancellationToken)
+    {
+        foreach (var call in reply.ToolCalls)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            totals.ToolCalls++;
+            call.StartedAt = DateTimeOffset.UtcNow;
+            _sink.Emit(new ToolStarted(call.CallId, call.Tool, call.Input));
+            var watch = Stopwatch.StartNew();
+            ToolResult result;
+            if (call.RawInput is not null)
+            {
+                result = ToolResult.Error($"The arguments for {call.Tool} were not valid JSON: {call.RawInput}");
+            }
+            else
+            {
+                var context = new ToolContext { SessionId = Id, WorkingFolder = WorkingFolder, SessionLogDir = LogDir, CallId = call.CallId };
+                try
+                {
+                    result = await _tools.RunAsync(call.Tool, call.Input, context, cancellationToken);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    Log.Write($"tool {call.Tool} threw", e);
+                    result = ToolResult.Error($"{call.Tool} failed: {e.Message}");
+                }
+            }
+            call.Ms = watch.ElapsedMilliseconds;
+            call.Output = result.Output;
+            call.Status = result.Denied ? ToolStatus.Denied : result.IsError ? ToolStatus.Error : ToolStatus.Ok;
+            _services.Store.UpdateMessage(reply);
+            _sink.Emit(new ToolFinished(call.CallId, call.Tool, call.Status.ToString().ToLowerInvariant(), call.Output, call.Truncated, call.Ms.Value));
+        }
+    }
+
+    /// <summary>Builds the assistant message of one call from streamed provider events, saving it as it grows.</summary>
+    sealed class StreamingReply(AgentSession session)
+    {
+        static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(1);
+        Message? _message;
+        readonly Dictionary<int, (ToolCallPart Part, StringBuilder Args)> _calls = [];
+        DateTime _lastFlush = DateTime.UtcNow;
+
+        Message Current
+        {
+            get
+            {
+                if (_message is not null) return _message;
+                _message = new Message
+                {
+                    SessionId = session.Id, Role = Role.Assistant, AgentHash = session.Agent.Snapshot.Hash,
+                    Model = session.Model, State = MessageState.Streaming,
+                };
+                session._services.Store.AppendMessage(_message);
+                session._messages.Add(_message);
+                return _message;
+            }
+        }
+
+        public void Apply(ProviderEvent e)
+        {
+            var parts = Current.Parts;
+            switch (e)
+            {
+                case ReasoningChunk r:
+                    if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } open) open.Text += r.Text;
+                    else parts.Add(new ReasoningPart { Text = r.Text });
+                    session._sink.Emit(new ReasoningDelta(r.Text));
+                    break;
+                case ReasoningSigned s:
+                    if (parts.LastOrDefault() is ReasoningPart { Signature: null } signed) signed.Signature = s.Signature;
+                    else parts.Add(new ReasoningPart { Signature = s.Signature });
+                    break;
+                case ReasoningRedacted redacted:
+                    parts.Add(new ReasoningPart { Redacted = redacted.Data });
+                    break;
+                case TextChunk t:
+                    if (parts.LastOrDefault() is TextPart text) text.Text += t.Text;
+                    else parts.Add(new TextPart { Text = t.Text });
+                    session._sink.Emit(new TextDelta(t.Text));
+                    break;
+                case ToolCallBegun b:
+                    var call = new ToolCallPart { CallId = b.CallId, Tool = b.Name };
+                    parts.Add(call);
+                    _calls[b.Index] = (call, new StringBuilder());
+                    break;
+                case ToolCallArguments a:
+                    if (_calls.TryGetValue(a.Index, out var pending)) pending.Args.Append(a.Fragment);
+                    break;
+            }
+            if (DateTime.UtcNow - _lastFlush > FlushInterval)
+            {
+                session._services.Store.UpdateMessage(Current);
+                _lastFlush = DateTime.UtcNow;
+            }
+        }
+
+        public Message Finish(string finish)
+        {
+            var message = Current;
+            foreach (var (call, args) in _calls.Values)
+            {
+                string text = args.Length == 0 ? "{}" : args.ToString();
+                try { call.Input = JsonSerializer.Deserialize<JsonElement>(text); }
+                catch (JsonException) { call.RawInput = text; }
+            }
+            message.Finish = finish;
+            message.State = MessageState.Complete;
+            message.CompletedAt = DateTimeOffset.UtcNow;
+            session._services.Store.UpdateMessage(message);
+            return message;
+        }
+
+        public void Abandon(MessageState state, string error)
+        {
+            if (_message is null) return;
+            _message.State = state;
+            _message.Error = error;
+            _message.CompletedAt = DateTimeOffset.UtcNow;
+            foreach (var (call, _) in _calls.Values)
+                if (call.Status == ToolStatus.Running) call.Status = ToolStatus.Error;
+            session._services.Store.UpdateMessage(_message);
+        }
+    }
+
+    sealed class Totals
+    {
+        public int Steps, ToolCalls;
+        long _prompt, _cached, _output, _reasoning;
+        bool _hasReasoning;
+
+        public void Add(UsageRecord u)
+        {
+            _prompt += u.PromptTokens;
+            _cached += u.CachedTokens;
+            _output += u.OutputTokens;
+            if (u.ReasoningTokens is { } r) { _reasoning += r; _hasReasoning = true; }
+        }
+
+        public RunTotals ToEvent(long ms) => new(Steps, ToolCalls, _prompt, _cached, _output, _hasReasoning ? _reasoning : null, ms);
+    }
+}
+
+/// <summary>A session can't be opened or changed as asked.</summary>
+public sealed class SessionException(string message) : Exception(message);

@@ -1,0 +1,107 @@
+using System.Diagnostics;
+using System.Text.Json;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Storage;
+using KitsuneCode.Storage.Sqlite;
+using Microsoft.Data.Sqlite;
+
+namespace KitsuneCode.Tests.Storage;
+
+public class SqliteSessionStoreTests
+{
+    static readonly ModelRef Local = new("local", "llama", "local");
+
+    [Fact]
+    public void Schema_version_is_recorded_once()
+    {
+        using var dir = new TempDir();
+        string db = dir.Combine("sessions.db");
+        new SqliteSessionStore(db).Dispose();
+        new SqliteSessionStore(db).Dispose();
+        using var connection = new SqliteConnection($"Data Source={db};Pooling=false");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT group_concat(version) FROM schema_version";
+        Assert.Equal("1", command.ExecuteScalar());
+    }
+
+    [Fact]
+    public void Messages_parts_and_usage_round_trip()
+    {
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        store.CreateSession(new SessionInfo { Id = "s1", Folder = dir.Path, Title = "t", LastAgent = "build", LastModel = "local" });
+        store.SaveAgentSnapshot("s1", new("abc", "build", "{}"));
+        store.SaveAgentSnapshot("s1", new("abc", "build", "{}"));
+
+        var user = new Message { SessionId = "s1", Role = Role.User, AgentHash = "abc", Model = Local, Parts = { new TextPart { Text = "hi" } } };
+        store.AppendMessage(user);
+        var reply = new Message { SessionId = "s1", Role = Role.Assistant, AgentHash = "abc", Model = Local, State = MessageState.Streaming };
+        store.AppendMessage(reply);
+        reply.Parts.Add(new ReasoningPart { Text = "think", Signature = "sig" });
+        reply.Parts.Add(new TextPart { Text = "hello" });
+        reply.Parts.Add(new ToolCallPart
+        {
+            CallId = "c1", Tool = "read", Input = JsonDocument.Parse("""{"filePath":"a.txt"}""").RootElement, Output = "1: x",
+            Status = ToolStatus.Ok, Ms = 12, StartedAt = DateTimeOffset.UtcNow, Truncated = true, FullOutputPath = "C:/log/c1.txt",
+        });
+        reply.Parts.Add(new CompactionPart { Summary = "sum", Trigger = "auto", KeepFromSeq = 2 });
+        reply.State = MessageState.Complete;
+        reply.Finish = "tool_calls";
+        store.UpdateMessage(reply);
+        store.AddUsage(new UsageRecord { SessionId = "s1", MessageId = reply.Id, Model = Local, AgentHash = "abc", PromptTokens = 10, CachedTokens = 2, OutputTokens = 3, Finish = "tool_calls", DurationMs = 5, Timings = "{}" });
+
+        var messages = store.Messages("s1");
+        Assert.Equal([1, 2], messages.Select(m => m.Seq));
+        var loaded = messages[1];
+        Assert.Equal(MessageState.Complete, loaded.State);
+        Assert.Equal("tool_calls", loaded.Finish);
+        Assert.Equal("sig", Assert.IsType<ReasoningPart>(loaded.Parts[0]).Signature);
+        Assert.Equal("hello", loaded.Text);
+        var call = Assert.IsType<ToolCallPart>(loaded.Parts[2]);
+        Assert.Equal("a.txt", call.Input.GetProperty("filePath").GetString());
+        Assert.Equal((ToolStatus.Ok, 12L, true, "C:/log/c1.txt"), (call.Status, call.Ms!.Value, call.Truncated, call.FullOutputPath));
+        Assert.Equal(2, Assert.IsType<CompactionPart>(loaded.Parts[3]).KeepFromSeq);
+        Assert.Equal(10, Assert.Single(store.Usage("s1")).PromptTokens);
+        Assert.Single(store.AgentSnapshots("s1"));
+
+        var session = store.GetSession("s1")!;
+        Assert.Equal(2, session.MessageCount);
+        Assert.Equal("t", session.Title);
+    }
+
+    [Fact]
+    public void Sessions_belong_to_their_folder_case_insensitively()
+    {
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        store.CreateSession(new SessionInfo { Id = "a", Folder = dir.Path + "\\Proj\\" });
+        store.CreateSession(new SessionInfo { Id = "b", Folder = dir.Path + "\\other" });
+        Assert.Equal(["a"], store.ListSessions((dir.Path + "\\PROJ").ToUpperInvariant()).Select(s => s.Id));
+        Assert.Equal(2, store.ListProjects().Count);
+        Assert.Equal(1, store.MoveFolder(dir.Path + "\\proj", dir.Path + "\\moved"));
+        Assert.Equal(["a"], store.ListSessions(dir.Path + "\\moved").Select(s => s.Id));
+        store.DeleteSession("a");
+        Assert.Null(store.GetSession("a"));
+    }
+
+    [Fact]
+    public void A_session_live_in_a_running_process_is_refused()
+    {
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        store.CreateSession(new SessionInfo { Id = "s", Folder = dir.Path });
+        using var other = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 > nul") { CreateNoWindow = true })!;
+        try
+        {
+            Assert.Null(store.TryClaim("s", other.Id));
+            Assert.Equal(other.Id, store.TryClaim("s", Environment.ProcessId));
+            other.Kill();
+            other.WaitForExit();
+            Assert.Null(store.TryClaim("s", Environment.ProcessId));
+            store.Release("s", Environment.ProcessId);
+            Assert.Null(store.GetSession("s")!.LivePid);
+        }
+        finally { if (!other.HasExited) other.Kill(); }
+    }
+}

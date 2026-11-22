@@ -1,0 +1,335 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Storage;
+using Microsoft.Data.Sqlite;
+
+namespace KitsuneCode.Storage.Sqlite;
+
+/// <summary>The session store on SQLite. One connection, used under a lock; WAL so other <c>kc</c> processes can read.</summary>
+public sealed class SqliteSessionStore : ISessionStore
+{
+    readonly SqliteConnection _db;
+    readonly Lock _gate = new();
+
+    public SqliteSessionStore(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        _db.Open();
+        Exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+        SchemaMigrator.Migrate(_db);
+    }
+
+    public void Dispose() => _db.Dispose();
+
+    // ---- sessions
+
+    public void CreateSession(SessionInfo s)
+    {
+        lock (_gate)
+            Exec("""
+                INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at, last_agent, last_model, effort, live_pid)
+                VALUES ($id, $folder, $key, $title, $created, $used, $agent, $model, $effort, $pid)
+                """, SessionParameters(s));
+    }
+
+    public void UpdateSession(SessionInfo s)
+    {
+        lock (_gate)
+            Exec("""
+                UPDATE sessions SET folder = $folder, folder_key = $key, title = $title, last_used_at = $used,
+                    last_agent = $agent, last_model = $model, effort = $effort, live_pid = $pid
+                WHERE id = $id
+                """, SessionParameters(s));
+    }
+
+    static (string, object?)[] SessionParameters(SessionInfo s) =>
+    [
+        ("$id", s.Id), ("$folder", Folders.Normalize(s.Folder)), ("$key", Folders.Key(s.Folder)), ("$title", s.Title),
+        ("$created", Time(s.CreatedAt)), ("$used", Time(s.LastUsedAt)), ("$agent", s.LastAgent), ("$model", s.LastModel),
+        ("$effort", s.ReasoningEffort), ("$pid", s.LivePid),
+    ];
+
+    const string SessionColumns = """
+        s.id, s.folder, s.title, s.created_at, s.last_used_at, s.last_agent, s.last_model, s.effort, s.live_pid,
+        (SELECT count(*) FROM messages m WHERE m.session_id = s.id),
+        (SELECT coalesce(sum(length(p.text)), 0) FROM parts p JOIN messages m ON m.id = p.message_id WHERE m.session_id = s.id)
+        """;
+
+    public SessionInfo? GetSession(string id)
+    {
+        lock (_gate) return Query($"SELECT {SessionColumns} FROM sessions s WHERE s.id = $id", ReadSession, ("$id", id)).FirstOrDefault();
+    }
+
+    public IReadOnlyList<SessionInfo> ListSessions(string? folder)
+    {
+        lock (_gate)
+            return folder is null
+                ? Query($"SELECT {SessionColumns} FROM sessions s ORDER BY s.last_used_at DESC", ReadSession)
+                : Query($"SELECT {SessionColumns} FROM sessions s WHERE s.folder_key = $key ORDER BY s.last_used_at DESC", ReadSession, ("$key", Folders.Key(folder)));
+    }
+
+    static SessionInfo ReadSession(SqliteDataReader r) => new()
+    {
+        Id = r.GetString(0), Folder = r.GetString(1), Title = r.GetString(2), CreatedAt = ParseTime(r.GetString(3)),
+        LastUsedAt = ParseTime(r.GetString(4)), LastAgent = Str(r, 5), LastModel = Str(r, 6), ReasoningEffort = Str(r, 7),
+        LivePid = r.IsDBNull(8) ? null : r.GetInt32(8), MessageCount = r.GetInt32(9), Size = r.GetInt64(10),
+    };
+
+    public void DeleteSession(string id)
+    {
+        lock (_gate) Exec("DELETE FROM sessions WHERE id = $id", ("$id", id));
+    }
+
+    public IReadOnlyList<ProjectInfo> ListProjects()
+    {
+        lock (_gate)
+            return Query("""
+                SELECT (SELECT s2.folder FROM sessions s2 WHERE s2.folder_key = s.folder_key ORDER BY s2.last_used_at DESC LIMIT 1),
+                       count(*), max(s.last_used_at)
+                FROM sessions s GROUP BY s.folder_key ORDER BY max(s.last_used_at) DESC
+                """, r => new ProjectInfo(r.GetString(0), r.GetInt32(1), ParseTime(r.GetString(2))));
+    }
+
+    public int MoveFolder(string oldFolder, string newFolder)
+    {
+        lock (_gate)
+            return Exec("UPDATE sessions SET folder = $folder, folder_key = $key WHERE folder_key = $old",
+                ("$folder", Folders.Normalize(newFolder)), ("$key", Folders.Key(newFolder)), ("$old", Folders.Key(oldFolder)));
+    }
+
+    public int? TryClaim(string sessionId, int pid)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction(deferred: false);
+            int? live = Query("SELECT live_pid FROM sessions WHERE id = $id", r => r.IsDBNull(0) ? (int?)null : r.GetInt32(0), ("$id", sessionId)).FirstOrDefault();
+            if (live is { } other && other != pid && IsRunning(other)) return other;
+            Exec("UPDATE sessions SET live_pid = $pid WHERE id = $id", ("$pid", pid), ("$id", sessionId));
+            tx.Commit();
+            return null;
+        }
+    }
+
+    public void Release(string sessionId, int pid)
+    {
+        lock (_gate) Exec("UPDATE sessions SET live_pid = NULL WHERE id = $id AND live_pid = $pid", ("$id", sessionId), ("$pid", pid));
+    }
+
+    static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    // ---- agent snapshots
+
+    public void SaveAgentSnapshot(string sessionId, AgentSnapshot snapshot)
+    {
+        lock (_gate)
+        {
+            Exec("INSERT OR IGNORE INTO agent_snapshots (hash, name, json) VALUES ($hash, $name, $json)",
+                ("$hash", snapshot.Hash), ("$name", snapshot.Name), ("$json", snapshot.Json));
+            Exec("INSERT OR IGNORE INTO session_agents (session_id, hash) VALUES ($s, $hash)", ("$s", sessionId), ("$hash", snapshot.Hash));
+        }
+    }
+
+    public IReadOnlyList<AgentSnapshot> AgentSnapshots(string sessionId)
+    {
+        lock (_gate)
+            return Query("""
+                SELECT a.hash, a.name, a.json FROM agent_snapshots a JOIN session_agents sa ON sa.hash = a.hash
+                WHERE sa.session_id = $s ORDER BY a.name, a.hash
+                """, r => new AgentSnapshot(r.GetString(0), r.GetString(1), r.GetString(2)), ("$s", sessionId));
+    }
+
+    // ---- messages
+
+    public void AppendMessage(Message message)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction(deferred: false);
+            message.Seq = Query("SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = $s", r => r.GetInt32(0), ("$s", message.SessionId))[0];
+            Exec("""
+                INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, finish, error)
+                VALUES ($id, $s, $seq, $role, $agent, $mname, $provider, $mid, $created, $completed, $state, $synthetic, $finish, $error)
+                """, MessageParameters(message));
+            WriteParts(message);
+            Exec("UPDATE sessions SET last_used_at = $now WHERE id = $s", ("$now", Time(DateTimeOffset.UtcNow)), ("$s", message.SessionId));
+            tx.Commit();
+        }
+    }
+
+    public void UpdateMessage(Message message)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction(deferred: false);
+            Exec("""
+                UPDATE messages SET agent_hash = $agent, model_name = $mname, provider = $provider, model_id = $mid,
+                    completed_at = $completed, state = $state, finish = $finish, error = $error
+                WHERE id = $id
+                """, MessageParameters(message));
+            Exec("DELETE FROM parts WHERE message_id = $id", ("$id", message.Id));
+            WriteParts(message);
+            tx.Commit();
+        }
+    }
+
+    static (string, object?)[] MessageParameters(Message m) =>
+    [
+        ("$id", m.Id), ("$s", m.SessionId), ("$seq", m.Seq), ("$role", m.Role == Role.User ? "user" : "assistant"),
+        ("$agent", m.AgentHash), ("$mname", m.Model.Name), ("$provider", m.Model.Provider), ("$mid", m.Model.Id),
+        ("$created", Time(m.CreatedAt)), ("$completed", m.CompletedAt is { } c ? Time(c) : null),
+        ("$state", m.State.ToString().ToLowerInvariant()), ("$synthetic", m.Synthetic ? 1 : 0), ("$finish", m.Finish), ("$error", m.Error),
+    ];
+
+    void WriteParts(Message message)
+    {
+        for (int i = 0; i < message.Parts.Count; i++)
+        {
+            var (kind, text, data) = PartCodec.Encode(message.Parts[i]);
+            Exec("INSERT INTO parts (id, message_id, seq, kind, text, data) VALUES ($id, $m, $seq, $kind, $text, $data)",
+                ("$id", message.Parts[i].Id), ("$m", message.Id), ("$seq", i), ("$kind", kind), ("$text", text), ("$data", data));
+        }
+    }
+
+    public IReadOnlyList<Message> Messages(string sessionId)
+    {
+        lock (_gate)
+        {
+            var messages = Query("""
+                SELECT id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, finish, error
+                FROM messages WHERE session_id = $s ORDER BY seq
+                """, r => new Message
+            {
+                Id = r.GetString(0), SessionId = sessionId, Seq = r.GetInt32(1), Role = r.GetString(2) == "user" ? Role.User : Role.Assistant,
+                AgentHash = r.GetString(3), Model = new ModelRef(r.GetString(4), r.GetString(5), r.GetString(6)),
+                CreatedAt = ParseTime(r.GetString(7)), CompletedAt = r.IsDBNull(8) ? null : ParseTime(r.GetString(8)),
+                State = Enum.Parse<MessageState>(r.GetString(9), ignoreCase: true), Synthetic = r.GetInt32(10) != 0,
+                Finish = Str(r, 11), Error = Str(r, 12),
+            }, ("$s", sessionId));
+            var byId = messages.ToDictionary(m => m.Id);
+            foreach (var (messageId, part) in Query("""
+                SELECT p.message_id, p.id, p.kind, p.text, p.data FROM parts p JOIN messages m ON m.id = p.message_id
+                WHERE m.session_id = $s ORDER BY m.seq, p.seq
+                """, r => (r.GetString(0), PartCodec.Decode(r.GetString(1), r.GetString(2), r.GetString(3), Str(r, 4))), ("$s", sessionId)))
+                byId[messageId].Parts.Add(part);
+            return messages;
+        }
+    }
+
+    // ---- usage
+
+    public void AddUsage(UsageRecord u)
+    {
+        lock (_gate)
+            Exec("""
+                INSERT INTO usage (session_id, message_id, model_name, provider, model_id, agent_hash, prompt_tokens, cached_tokens,
+                    output_tokens, reasoning_tokens, cache_write_tokens, finish, duration_ms, ttft_ms, timings, created_at)
+                VALUES ($s, $m, $mname, $provider, $mid, $agent, $prompt, $cached, $output, $reasoning, $cachew, $finish, $ms, $ttft, $timings, $created)
+                """,
+                ("$s", u.SessionId), ("$m", u.MessageId), ("$mname", u.Model.Name), ("$provider", u.Model.Provider), ("$mid", u.Model.Id),
+                ("$agent", u.AgentHash), ("$prompt", u.PromptTokens), ("$cached", u.CachedTokens), ("$output", u.OutputTokens),
+                ("$reasoning", u.ReasoningTokens), ("$cachew", u.CacheWriteTokens), ("$finish", u.Finish), ("$ms", u.DurationMs),
+                ("$ttft", u.TimeToFirstTokenMs), ("$timings", u.Timings), ("$created", Time(u.CreatedAt)));
+    }
+
+    public IReadOnlyList<UsageRecord> Usage(string sessionId)
+    {
+        lock (_gate)
+            return Query("""
+                SELECT message_id, model_name, provider, model_id, agent_hash, prompt_tokens, cached_tokens, output_tokens,
+                    reasoning_tokens, cache_write_tokens, finish, duration_ms, ttft_ms, timings, created_at
+                FROM usage WHERE session_id = $s ORDER BY id
+                """, r => new UsageRecord
+            {
+                SessionId = sessionId, MessageId = Str(r, 0), Model = new ModelRef(r.GetString(1), r.GetString(2), r.GetString(3)),
+                AgentHash = r.GetString(4), PromptTokens = r.GetInt64(5), CachedTokens = r.GetInt64(6), OutputTokens = r.GetInt64(7),
+                ReasoningTokens = r.IsDBNull(8) ? null : r.GetInt64(8), CacheWriteTokens = r.IsDBNull(9) ? null : r.GetInt64(9),
+                Finish = r.GetString(10), DurationMs = r.GetInt64(11), TimeToFirstTokenMs = r.IsDBNull(12) ? null : r.GetInt64(12),
+                Timings = Str(r, 13), CreatedAt = ParseTime(r.GetString(14)),
+            }, ("$s", sessionId));
+    }
+
+    // ---- plumbing
+
+    int Exec(string sql, params (string Name, object? Value)[] parameters)
+    {
+        using var command = Command(sql, parameters);
+        return command.ExecuteNonQuery();
+    }
+
+    List<T> Query<T>(string sql, Func<SqliteDataReader, T> read, params (string Name, object? Value)[] parameters)
+    {
+        using var command = Command(sql, parameters);
+        using var reader = command.ExecuteReader();
+        var rows = new List<T>();
+        while (reader.Read()) rows.Add(read(reader));
+        return rows;
+    }
+
+    SqliteCommand Command(string sql, (string Name, object? Value)[] parameters)
+    {
+        var command = _db.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return command;
+    }
+
+    static string? Str(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
+    static string Time(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+    static DateTimeOffset ParseTime(string s) => DateTimeOffset.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
+}
+
+static class PartCodec
+{
+    static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    public static (string Kind, string Text, string? Data) Encode(Part part) => part switch
+    {
+        TextPart t => ("text", t.Text, null),
+        ReasoningPart r => ("reasoning", r.Text, r.Signature is null && r.Redacted is null ? null
+            : new JsonObject { ["signature"] = r.Signature, ["redacted"] = r.Redacted }.ToJsonString()),
+        ToolCallPart c => ("tool", c.Output, new JsonObject
+        {
+            ["callId"] = c.CallId, ["tool"] = c.Tool,
+            ["input"] = c.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(c.Input.GetRawText()),
+            ["rawInput"] = c.RawInput, ["status"] = c.Status.ToString().ToLowerInvariant(),
+            ["startedAt"] = c.StartedAt?.ToString("O"), ["ms"] = c.Ms, ["hookChanged"] = c.HookChanged,
+            ["truncated"] = c.Truncated, ["fullOutputPath"] = c.FullOutputPath,
+        }.ToJsonString()),
+        CompactionPart k => ("compaction", k.Summary, new JsonObject { ["trigger"] = k.Trigger, ["keepFromSeq"] = k.KeepFromSeq }.ToJsonString()),
+        _ => throw new NotSupportedException(part.GetType().Name),
+    };
+
+    public static Part Decode(string id, string kind, string text, string? data)
+    {
+        var d = data is null ? null : JsonNode.Parse(data)!.AsObject();
+        return kind switch
+        {
+            "text" => new TextPart { Id = id, Text = text },
+            "reasoning" => new ReasoningPart { Id = id, Text = text, Signature = (string?)d?["signature"], Redacted = (string?)d?["redacted"] },
+            "tool" => new ToolCallPart
+            {
+                Id = id, CallId = (string)d!["callId"]!, Tool = (string)d["tool"]!, Output = text,
+                Input = d["input"] is { } input ? JsonSerializer.Deserialize<JsonElement>(input.ToJsonString()) : default,
+                RawInput = (string?)d["rawInput"], Status = Enum.Parse<ToolStatus>((string)d["status"]!, ignoreCase: true),
+                StartedAt = d["startedAt"] is { } at ? DateTimeOffset.Parse((string)at!, CultureInfo.InvariantCulture) : null,
+                Ms = (long?)d["ms"], HookChanged = (bool?)d["hookChanged"] ?? false, Truncated = (bool?)d["truncated"] ?? false,
+                FullOutputPath = (string?)d["fullOutputPath"],
+            },
+            "compaction" => new CompactionPart { Id = id, Summary = text, Trigger = (string?)d?["trigger"] ?? "manual", KeepFromSeq = (int?)d?["keepFromSeq"] ?? 0 },
+            _ => throw new NotSupportedException($"unknown part kind '{kind}'"),
+        };
+    }
+}

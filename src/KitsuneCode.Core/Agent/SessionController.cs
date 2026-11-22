@@ -1,0 +1,53 @@
+namespace KitsuneCode.Core.Agent;
+
+/// <summary>What a front end (or later a control channel) can ask of a live session.</summary>
+public abstract record SessionCommand;
+
+public sealed record SendMessage(string Text) : SessionCommand;
+
+public sealed record CancelRun : SessionCommand;
+
+public sealed record SwitchAgent(string Name) : SessionCommand;
+
+public sealed record SwitchModel(string Name) : SessionCommand;
+
+public sealed record SetEffort(string? Level) : SessionCommand;
+
+/// <summary>
+/// Runs commands against one session: one run at a time, cancellable. Results arrive as the session's events.
+/// </summary>
+public sealed class SessionController(AgentSession session)
+{
+    CancellationTokenSource? _run;
+    public Task<RunResult>? CurrentRun { get; private set; }
+
+    public AgentSession Session { get; } = session;
+    public bool Running => CurrentRun is { IsCompleted: false };
+
+    /// <summary>Applies a command. <see cref="SendMessage"/> starts a run, which is then <see cref="CurrentRun"/>.</summary>
+    public void Execute(SessionCommand command)
+    {
+        switch (command)
+        {
+            case SendMessage send:
+                if (Running) throw new SessionException("A run is already in progress.");
+                _run = new CancellationTokenSource();
+                CurrentRun = Session.RunAsync(send.Text, _run.Token);
+                return;
+            case CancelRun:
+                _run?.Cancel();
+                return;
+            case SwitchAgent agent:
+                Session.SwitchAgent(agent.Name);
+                return;
+            case SwitchModel model:
+                Session.SwitchModel(model.Name);
+                return;
+            case SetEffort effort:
+                Session.SetReasoningEffort(effort.Level);
+                return;
+            default:
+                throw new ArgumentException($"Unknown command {command.GetType().Name}.", nameof(command));
+        }
+    }
+}

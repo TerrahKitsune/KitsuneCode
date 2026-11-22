@@ -1,0 +1,135 @@
+using System.Text;
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Storage;
+using KitsuneCode.Core.Tools;
+using KitsuneCode.Storage.Sqlite;
+
+namespace KitsuneCode.Cli.Headless;
+
+/// <summary>
+/// <c>kc run</c>: one turn without a UI. The prompt comes on stdin as UTF-8, events go to stdout as JSON lines,
+/// diagnostics to stderr. It never waits for anything.
+/// </summary>
+static class RunCommand
+{
+    public const string Usage = "Usage: kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] < prompt.txt";
+
+    public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
+    {
+        var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = false };
+        var stderr = Console.Error;
+        RunOptions options;
+        try { options = RunOptions.Parse(args); }
+        catch (UsageException e)
+        {
+            stderr.WriteLine($"kc run: {e.Message}");
+            stderr.WriteLine(Usage);
+            return ExitCode.Usage;
+        }
+
+        string prompt;
+        using (var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)))
+            prompt = await stdin.ReadToEndAsync();
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            stderr.WriteLine("kc run: no prompt on stdin.");
+            stderr.WriteLine(Usage);
+            return ExitCode.Usage;
+        }
+
+        LoadedConfig config;
+        try { config = ConfigLoader.Load(paths); }
+        catch (ConfigException e)
+        {
+            stderr.WriteLine($"kc run: {e.Message}");
+            return ExitCode.Usage;
+        }
+
+        using var cancel = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
+
+        var sink = new JsonLinesSink(stdout, stderr);
+        using var store = new SqliteSessionStore(paths.Database);
+        using var http = ProviderFactory.CreateHttpClient();
+        var services = new SessionServices
+        {
+            Config = config,
+            Store = store,
+            Providers = new ProviderFactory(config.App, http),
+            Tools = (_, _) => new ToolBox([]),
+        };
+
+        AgentSession session;
+        try
+        {
+            session = OpenSession(services, sink, store, options);
+        }
+        catch (Exception e) when (e is SessionException or ConfigException)
+        {
+            stderr.WriteLine($"kc run: {e.Message}");
+            return e is ConfigException ? ExitCode.Usage : ExitCode.Failure;
+        }
+
+        using (session)
+        {
+            sink.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
+            var result = await session.RunAsync(prompt, cancel.Token);
+            await stdout.FlushAsync();
+            return result.ExitCode;
+        }
+    }
+
+    static AgentSession OpenSession(SessionServices services, IRunEventSink sink, ISessionStore store, RunOptions options)
+    {
+        if (options.Resume is { } resume)
+        {
+            string id = resume == RunOptions.Latest
+                ? store.ListSessions(options.Cwd).FirstOrDefault()?.Id ?? throw new SessionException($"No session to continue in {options.Cwd}.")
+                : resume;
+            return AgentSession.Resume(services, sink, id, options.Agent, options.Model);
+        }
+        if (!Directory.Exists(options.Cwd)) throw new SessionException($"Folder {options.Cwd} does not exist.");
+        return AgentSession.Create(services, sink, options.Cwd, options.Agent, options.Model);
+    }
+}
+
+sealed class RunOptions
+{
+    public const string Latest = "\0latest";
+
+    public string? Agent { get; private set; }
+    public string? Model { get; private set; }
+    /// <summary>A session id, <see cref="Latest"/> for <c>--continue</c>, or null for a new session.</summary>
+    public string? Resume { get; private set; }
+    public string Cwd { get; private set; } = Directory.GetCurrentDirectory();
+
+    public static RunOptions Parse(string[] args)
+    {
+        var options = new RunOptions();
+        for (int i = 0; i < args.Length; i++)
+        {
+            string Value() => i + 1 < args.Length ? args[++i] : throw new UsageException($"{args[i]} needs a value.");
+            switch (args[i])
+            {
+                case "--agent": options.Agent = Value(); break;
+                case "--model": options.Model = Value(); break;
+                case "--session":
+                    if (options.Resume is not null) throw new UsageException("give --session or --continue, not both.");
+                    options.Resume = Value();
+                    break;
+                case "--continue":
+                    if (options.Resume is not null) throw new UsageException("give --session or --continue, not both.");
+                    options.Resume = Latest;
+                    break;
+                case "--cwd": options.Cwd = Path.GetFullPath(Value()); break;
+                default: throw new UsageException($"unknown argument {args[i]}.");
+            }
+        }
+        return options;
+    }
+}
+
+sealed class UsageException(string message) : Exception(message);

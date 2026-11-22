@@ -1,4 +1,5 @@
 using System.Reflection;
+using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Processes;
 using KitsuneCode.Core.Setup;
@@ -19,28 +20,19 @@ static class KcApp
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"kc: could not set up {paths.Root}: {e.Message}");
-            return ExitCodes.Infrastructure;
+            return ExitCode.Failure;
         }
 
         if (args is ["--version"] or ["-v"])
         {
             Console.WriteLine($"kc {Version}");
-            return ExitCodes.Ok;
+            return ExitCode.Ok;
         }
-        await Task.CompletedTask;
-        Console.Error.WriteLine("kc: unknown command. Try kc --version.");
-        return ExitCodes.Usage;
+        if (args is ["run", ..]) return await Headless.RunCommand.RunAsync(paths, args[1..]);
+        Console.Error.WriteLine("kc: unknown command. Try kc --version or kc run.");
+        return ExitCode.Usage;
     }
 
     public static string Version =>
         typeof(KcApp).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
-}
-
-static class ExitCodes
-{
-    public const int Ok = 0;
-    public const int Infrastructure = 1;
-    public const int Usage = 2;
-    public const int Limit = 3;
-    public const int Cancelled = 130;
 }
