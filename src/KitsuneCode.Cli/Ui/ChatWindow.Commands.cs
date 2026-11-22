@@ -1,0 +1,323 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Export;
+using KitsuneCode.Core.Storage;
+
+namespace KitsuneCode.Cli.Ui;
+
+/// <summary>Slash commands.</summary>
+sealed partial class ChatWindow
+{
+    public sealed record SlashCommand(string Name, string Help);
+
+    public static readonly SlashCommand[] Commands =
+    [
+        new("/help", "list commands and keys"),
+        new("/agent", "switch agent (picker without a name)"),
+        new("/model", "switch model (picker without an id)"),
+        new("/effort", "set reasoning effort"),
+        new("/new", "new session in this folder"),
+        new("/sessions", "this folder's sessions: open, delete, move"),
+        new("/projects", "all folders with sessions, missing ones marked"),
+        new("/resume", "switch to a session: /resume <id>"),
+        new("/title", "rename the session: /title <text>"),
+        new("/compact", "compact now"),
+        new("/export", "export this session: /export [file]"),
+        new("/expand", "expand all blocks"),
+        new("/collapse", "collapse all blocks"),
+        new("/copy", "copy the last answer"),
+        new("/mcp", "MCP server status; /mcp reconnect <name>"),
+        new("/exit", "quit (Ctrl+C doesn't)"),
+    ];
+
+    IEnumerable<SlashCommand> CompletionEntries() => Commands;
+
+    const string Keys = "Keys: Enter sends · Shift+Enter new line · Ctrl+V or terminal paste · Tab switches transcript/input · " +
+        "↑↓ pick a block, Enter/Space or click toggles · drag selects and copies, Ctrl+C copies · PgUp/PgDn/wheel scroll · Esc Esc cancels · " +
+        "a leading space sends text that starts with /";
+
+    void Command(string text)
+    {
+        string name = text.Split(' ', 2)[0].ToLowerInvariant();
+        string arg = text.Contains(' ') ? text.Split(' ', 2)[1].Trim() : "";
+        try
+        {
+            switch (name)
+            {
+                case "/help": Notice(string.Join("\n", Commands.Select(c => $"{c.Name,-10} {c.Help}")) + "\n\n" + Keys); break;
+                case "/agent": SwitchAgent(arg); break;
+                case "/model": SwitchModel(arg); break;
+                case "/effort": SetEffort(arg); break;
+                case "/new": NewSession(); break;
+                case "/sessions": ShowSessions(_host.Session!.WorkingFolder); break;
+                case "/projects": ShowProjects(); break;
+                case "/resume" when arg.Length > 0: OpenSession(arg); break;
+                case "/title" when arg.Length > 0: Rename(arg); break;
+                case "/compact": Compact(); break;
+                case "/export": Export(arg); break;
+                case "/expand": _transcript.SetAllExpanded(true); break;
+                case "/collapse": _transcript.SetAllExpanded(false); break;
+                case "/copy": CopyLastAnswer(); break;
+                case "/mcp": Mcp(arg); break;
+                case "/exit": Exit(); break;
+                case "/resume" or "/title": Notice($"{name} needs an argument: {Commands.Single(c => c.Name == name).Help}"); break;
+                default: Notice($"Unknown command {name}. /help lists them; start with a space to send text that begins with /."); break;
+            }
+        }
+        catch (Exception e) when (e is SessionException or ConfigException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Notice(e.Message, error: true);
+        }
+    }
+
+    bool RefuseWhileRunning()
+    {
+        if (!_host.Running) return false;
+        Notice("A run is in progress; wait, or press Esc twice to cancel.");
+        return true;
+    }
+
+    void SwitchAgent(string name)
+    {
+        if (RefuseWhileRunning()) return;
+        if (name.Length == 0)
+        {
+            var agents = _host.Config.Agents.Values.OrderBy(a => a.Name).ToList();
+            var pick = Dialogs.Pick(_app, "Agent", "Enter switches. Esc closes.", [.. agents.Select(a => $"{a.Name,-16} {a.Description}")],
+                selected: agents.FindIndex(a => a.Name == _host.Session!.Agent.Name));
+            if (pick is null) return;
+            name = agents[pick.Value.Index].Name;
+        }
+        _host.Controller!.Execute(new SwitchAgent(name));
+        Notice($"Agent: {_host.Session!.Agent.Name}. From the next call on, its system prompt and tools apply.");
+        UpdateInfo();
+    }
+
+    void SwitchModel(string name)
+    {
+        if (RefuseWhileRunning()) return;
+        if (name.Length == 0)
+        {
+            var models = _host.Config.App.Models.Keys.Order().ToList();
+            var pick = Dialogs.Pick(_app, "Model", "Enter switches. Esc closes.", [.. models.Select(m => $"{m,-16} {_host.Config.App.Models[m].Provider}/{_host.Config.App.Models[m].Id}")],
+                selected: models.IndexOf(_host.Session!.Model.Name));
+            if (pick is null) return;
+            name = models[pick.Value.Index];
+        }
+        _host.Controller!.Execute(new SwitchModel(name));
+        Notice($"Model: {_host.Session!.Model.Name}.");
+        UpdateInfo();
+    }
+
+    void SetEffort(string level)
+    {
+        var session = _host.Session!;
+        if (level.Length == 0)
+        {
+            var levels = session.ModelConfig.ReasoningLevels?.Names.ToList() ?? [];
+            if (levels.Count == 0) { Notice($"{session.Model.Name} has no reasoningLevels in config.json."); return; }
+            var pick = Dialogs.Pick(_app, "Reasoning effort", "Enter sets. Esc closes.", levels, selected: levels.IndexOf(session.EffectiveEffort ?? ""));
+            if (pick is null) return;
+            level = levels[pick.Value.Index];
+        }
+        _host.Controller!.Execute(new SetEffort(level));
+        Notice($"Reasoning effort: {level}.");
+        UpdateInfo();
+    }
+
+    void NewSession()
+    {
+        if (RefuseWhileRunning()) return;
+        var current = _host.Session!;
+        _host.OpenNew(current.WorkingFolder, current.Agent.Name, current.Model.Name);
+        ShowSession();
+        Start("startup");
+    }
+
+    void OpenSession(string id)
+    {
+        if (RefuseWhileRunning()) return;
+        if (_host.Session?.Id == id) return;
+        var previous = _host.Session!.Id;
+        try
+        {
+            _host.Open(id);
+        }
+        catch (SessionException)
+        {
+            _host.Open(previous);
+            throw;
+        }
+        ShowSession();
+        Start("resume");
+    }
+
+    static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    void ShowSessions(string folder)
+    {
+        var sessions = _host.Store.ListSessions(folder);
+        if (sessions.Count == 0) { Notice($"No sessions in {folder}."); return; }
+        var rows = sessions.Select(s => $"{s.Title,-40} {s.LastAgent}/{s.LastModel}  {When(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : "")}").ToList();
+        var pick = Dialogs.Pick(_app, $"Sessions in {folder}", "Enter opens · d deletes · m moves · Esc closes", rows,
+            new Dictionary<char, string> { ['d'] = "delete", ['m'] = "move" });
+        if (pick is not { } chosen) return;
+        var session = sessions[chosen.Index];
+        switch (chosen.Action)
+        {
+            case "open":
+                OpenSession(session.Id);
+                break;
+            case "delete":
+                if (session.Id == _host.Session?.Id) { Notice("This session is open; open another one (or /new) before deleting it."); return; }
+                if (!Dialogs.Confirm(_app, "Delete session", $"Delete \"{session.Title}\" ({session.Id}, {session.MessageCount} messages)?\nThis can't be undone.", "Delete")) return;
+                if (_host.Store.TryClaim(session.Id, Environment.ProcessId) is { } pid) { Notice($"Session {session.Id} is live in another process (pid {pid}).", error: true); return; }
+                _host.Store.DeleteSession(session.Id);
+                Notice($"Deleted session {session.Id}.");
+                break;
+            case "move":
+                if (Dialogs.Ask(_app, "Move session", $"Move \"{session.Title}\" to which folder?", folder) is { } target) MoveSession(session.Id, target);
+                break;
+        }
+    }
+
+    void MoveSession(string id, string folder)
+    {
+        string target = Folders.Normalize(folder);
+        if (!Directory.Exists(target)) { Notice($"Folder {target} does not exist.", error: true); return; }
+        bool isOpen = _host.Session?.Id == id;
+        if (isOpen && RefuseWhileRunning()) return;
+        var info = _host.Store.GetSession(id) ?? throw new SessionException($"No session {id}.");
+        if (!isOpen && _host.Store.TryClaim(id, Environment.ProcessId) is { } pid) { Notice($"Session {id} is live in another process (pid {pid}).", error: true); return; }
+        if (!isOpen) _host.Store.Release(id, Environment.ProcessId);
+        if (isOpen) _host.Close();
+        info.Folder = target;
+        info.LivePid = null;
+        _host.Store.UpdateSession(info);
+        Notice($"Moved session {id} to {target}.");
+        if (isOpen)
+        {
+            _host.Open(id);
+            ShowSession();
+        }
+    }
+
+    void ShowProjects()
+    {
+        var projects = _host.Store.ListProjects();
+        if (projects.Count == 0) { Notice("No sessions yet."); return; }
+        var rows = projects.Select(p => $"{p.Folder,-60} {p.Sessions,4} sessions  {When(p.LastUsedAt)}{(Directory.Exists(p.Folder) ? "" : "  missing")}").ToList();
+        var pick = Dialogs.Pick(_app, "Projects", "Enter shows its sessions · r re-points the folder · d deletes all its sessions · Esc closes", rows,
+            new Dictionary<char, string> { ['r'] = "repoint", ['d'] = "delete" });
+        if (pick is not { } chosen) return;
+        var project = projects[chosen.Index];
+        switch (chosen.Action)
+        {
+            case "open":
+                ShowSessions(project.Folder);
+                break;
+            case "repoint":
+                if (Dialogs.Ask(_app, "Re-point folder", $"New path for {project.Folder} (all {project.Sessions} sessions move):", project.Folder) is not { } target) return;
+                string to = Folders.Normalize(target);
+                if (!Directory.Exists(to)) { Notice($"Folder {to} does not exist.", error: true); return; }
+                bool openHere = _host.Session is { } s && Folders.Key(s.WorkingFolder) == Folders.Key(project.Folder);
+                if (openHere && RefuseWhileRunning()) return;
+                string? reopen = openHere ? _host.Session!.Id : null;
+                if (openHere) _host.Close();
+                int moved = _host.Store.MoveFolder(project.Folder, to);
+                Notice($"Moved {moved} sessions from {project.Folder} to {to}.");
+                if (reopen is not null) { _host.Open(reopen); ShowSession(); }
+                break;
+            case "delete":
+                if (_host.Session is { } open && Folders.Key(open.WorkingFolder) == Folders.Key(project.Folder))
+                {
+                    Notice("The open session belongs to this folder; open a session elsewhere before deleting them all.");
+                    return;
+                }
+                if (!Dialogs.Confirm(_app, "Delete sessions", $"Delete all {project.Sessions} sessions of {project.Folder}?\nThis can't be undone.", "Delete all")) return;
+                int deleted = 0;
+                foreach (var session in _host.Store.ListSessions(project.Folder))
+                {
+                    if (_host.Store.TryClaim(session.Id, Environment.ProcessId) is { } pid) { Notice($"Skipped {session.Id}: live in another process (pid {pid}).", error: true); continue; }
+                    _host.Store.DeleteSession(session.Id);
+                    deleted++;
+                }
+                Notice($"Deleted {deleted} sessions of {project.Folder}.");
+                break;
+        }
+    }
+
+    void Rename(string title)
+    {
+        var info = _host.Session!.Info;
+        info.Title = title;
+        _host.Store.UpdateSession(info);
+        Notice($"Renamed the session to \"{title}\".");
+    }
+
+    void Compact()
+    {
+        if (RefuseWhileRunning()) return;
+        var session = _host.Session!;
+        SetWorking(true, "Compacting…");
+        _ = Task.Run(async () =>
+        {
+            string? error = null;
+            try { await session.CompactAsync("manual", CancellationToken.None); }
+            catch (Exception e) when (e is Core.Providers.ProviderException or ConfigException) { error = e.Message; }
+            _app.Invoke(() =>
+            {
+                SetWorking(false, "Ready");
+                if (error is not null) Notice(error, error: true);
+            });
+        });
+    }
+
+    void Export(string file)
+    {
+        var session = _host.Session!;
+        string path = Path.GetFullPath(file.Length > 0 ? file : $"kc-export-{session.Id}.json", session.FolderMissing ? Directory.GetCurrentDirectory() : session.WorkingFolder);
+        var json = SessionExporter.Export(_host.Store, session.Id).ToJsonString(new JsonSerializerOptions
+        {
+            WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        });
+        File.WriteAllText(path, json + "\n", new UTF8Encoding(false));
+        Notice($"Exported the session to {path}.");
+    }
+
+    void CopyLastAnswer()
+    {
+        var last = _host.Session!.Messages.LastOrDefault(m => m.Role == Role.Assistant && m.Text.Length > 0);
+        bool ok = last is not null && _app.Clipboard?.TrySetClipboardData(last.Text) == true;
+        Notice(ok ? "Copied the last answer." : "Nothing to copy.");
+    }
+
+    void Mcp(string arg)
+    {
+        var session = _host.Session!;
+        if (arg.StartsWith("reconnect", StringComparison.OrdinalIgnoreCase))
+        {
+            string server = arg["reconnect".Length..].Trim();
+            if (server.Length == 0) { Notice("Usage: /mcp reconnect <server>"); return; }
+            Notice($"Reconnecting {server}…");
+            _ = Task.Run(async () =>
+            {
+                var status = await session.Mcp.ReconnectAsync(server, session.Agent.Config, CancellationToken.None);
+                _app.Invoke(() => Notice($"{status.Name}: {status.State}{(status.Error is null ? $", {status.ToolCount} tools" : $" ({status.Error})")}"));
+            });
+            return;
+        }
+        var lines = session.Mcp.Status().Select(s => $"{s.Name,-16} {s.Transport.ToString().ToLowerInvariant(),-6} {s.State,-11} {s.ToolCount,3} tools{(s.Error is null ? "" : $"  {s.Error}")}").ToList();
+        Notice(lines.Count == 0 ? "No MCP servers in mcp.json." : "MCP servers (started when an agent that uses them runs):\n" + string.Join("\n", lines) + "\n/mcp reconnect <name> restarts one.");
+    }
+
+    void Exit()
+    {
+        if (_host.Running) _host.Controller!.Execute(new CancelRun());
+        _app.RequestStop();
+    }
+}

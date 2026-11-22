@@ -1,0 +1,75 @@
+using System.Collections.ObjectModel;
+using Terminal.Gui.App;
+using Terminal.Gui.Input;
+using Terminal.Gui.ViewBase;
+using Terminal.Gui.Views;
+
+namespace KitsuneCode.Cli.Ui;
+
+/// <summary>Modal dialogs on the UI thread: pick from a list (with action keys), type a line, confirm.</summary>
+static class Dialogs
+{
+    /// <summary>
+    /// A list to pick from. Enter picks (action "open"); each of <paramref name="actionKeys"/> (e.g. 'd' → "delete")
+    /// picks with that action. Esc closes with null.
+    /// </summary>
+    public static (string Action, int Index)? Pick(IApplication app, string title, string help, IReadOnlyList<string> items,
+        IReadOnlyDictionary<char, string>? actionKeys = null, int selected = 0)
+    {
+        if (items.Count == 0) return null;
+        (string, int)? result = null;
+        using var dialog = new Dialog { Title = title, Width = Dim.Percent(85), Height = Dim.Percent(70) };
+        var label = new Label { Text = help, X = 0, Y = 0, Width = Dim.Fill() };
+        var list = new ListView { X = 0, Y = 2, Width = Dim.Fill(), Height = Dim.Fill(1) };
+        list.SetSource(new ObservableCollection<string>(items));
+        list.SelectedItem = Math.Clamp(selected, 0, items.Count - 1);
+        list.KeyDown += (_, key) =>
+        {
+            int index = list.SelectedItem ?? -1;
+            if (index < 0) return;
+            if (key == Key.Enter) result = ("open", index);
+            else if (actionKeys is not null && key.AsRune.Value is var rune && rune < 128 && actionKeys.TryGetValue((char)rune, out var action) && !key.IsCtrl && !key.IsAlt)
+                result = (action, index);
+            else return;
+            key.Handled = true;
+            dialog.RequestStop();
+        };
+        dialog.Add(label, list);
+        list.SetFocus();
+        app.Run(dialog);
+        return result;
+    }
+
+    /// <summary>One line of text; null when cancelled.</summary>
+    public static string? Ask(IApplication app, string title, string prompt, string initial = "")
+    {
+        string? result = null;
+        using var dialog = new Dialog { Title = title, Width = Dim.Percent(70), Height = 7 };
+        var label = new Label { Text = prompt, X = 0, Y = 0, Width = Dim.Fill() };
+        var field = new TextField { Text = initial, X = 0, Y = 1, Width = Dim.Fill() };
+        field.KeyDown += (_, key) =>
+        {
+            if (key != Key.Enter) return;
+            result = field.Text;
+            key.Handled = true;
+            dialog.RequestStop();
+        };
+        var ok = new Button { Text = "OK", IsDefault = true };
+        ok.Accepting += (_, e) => { result = field.Text; e.Handled = true; dialog.RequestStop(); };
+        var cancel = new Button { Text = "Cancel" };
+        cancel.Accepting += (_, e) => { e.Handled = true; dialog.RequestStop(); };
+        dialog.Add(label, field);
+        dialog.AddButton(ok);
+        dialog.AddButton(cancel);
+        field.SetFocus();
+        app.Run(dialog);
+        return result;
+    }
+
+    /// <summary>A question with buttons; the index of the button chosen, or null for Esc.</summary>
+    public static int? Choose(IApplication app, string title, string message, params string[] buttons) =>
+        MessageBox.Query(app, title, message, buttons);
+
+    public static bool Confirm(IApplication app, string title, string message, string yes) =>
+        Choose(app, title, message, yes, "Cancel") == 0;
+}

@@ -32,7 +32,9 @@ public sealed class SessionController(AgentSession session)
             case SendMessage send:
                 if (Running) throw new SessionException("A run is already in progress.");
                 _run = new CancellationTokenSource();
-                CurrentRun = Session.RunAsync(send.Text, _run.Token);
+                var token = _run.Token;
+                // Off the caller's thread: a run starts with hooks and MCP connections that would block a UI.
+                CurrentRun = Task.Run(() => Session.RunAsync(send.Text, token));
                 return;
             case CancelRun:
                 _run?.Cancel();

@@ -1,0 +1,320 @@
+using System.Collections.ObjectModel;
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Events;
+using Terminal.Gui.App;
+using Terminal.Gui.Drawing;
+using Terminal.Gui.Input;
+using Terminal.Gui.ViewBase;
+using Terminal.Gui.Views;
+using Editor = Terminal.Gui.Editor.Editor;
+
+namespace KitsuneCode.Cli.Ui;
+
+/// <summary>Hands run events, raised on worker threads, to the window on the UI thread.</summary>
+sealed class UiSink(IApplication app) : IRunEventSink
+{
+    public Action<RunEvent>? Target { get; set; }
+    public void Emit(RunEvent e) => app.Invoke(() => Target?.Invoke(e));
+}
+
+/// <summary>
+/// The full-screen chat: transcript, input bar (Enter sends, Shift+Enter adds a line, grows to 8 lines), spinner,
+/// Esc-Esc cancel, status line (agent · model · effort · context tokens · context % · session output) and slash
+/// commands with completion.
+/// </summary>
+sealed partial class ChatWindow : Window
+{
+    const int MaxInputLines = 8;
+    readonly IApplication _app;
+    readonly SessionHost _host;
+    readonly TranscriptView _transcript = new();
+    readonly TranscriptBuilder _builder;
+    readonly Editor _input = new() { Multiline = true, WordWrap = true };
+    readonly View _inputFrame;
+    readonly ListView _completions = new() { Visible = false, CanFocus = false };
+    readonly ObservableCollection<string> _completionItems = [];
+    readonly SpinnerView _spinner = new() { Visible = false };
+    readonly Label _state = new() { Text = "Ready" };
+    readonly Label _info = new();
+    DateTime _escArmedUntil = DateTime.MinValue;
+    long _sessionOutputTokens;
+
+    public TranscriptView Transcript => _transcript;
+    public Editor Input => _input;
+    public string State => _state.Text;
+
+    public ChatWindow(IApplication app, SessionHost host, UiSink sink)
+    {
+        _app = app;
+        _host = host;
+        _builder = new TranscriptBuilder(_transcript.Blocks);
+        sink.Target = OnEvent;
+        Title = "KitsuneCode  (Tab: transcript/input · ↑↓ Enter: expand · /help)";
+        BorderStyle = LineStyle.Rounded;
+
+        _transcript.X = 0; _transcript.Y = 0; _transcript.Width = Dim.Fill(); _transcript.Height = Dim.Fill(3);
+        _inputFrame = new View { X = 0, Y = Pos.AnchorEnd(3), Width = Dim.Fill(), Height = 2, BorderStyle = LineStyle.Single, CanFocus = true };
+        _inputFrame.Border!.Thickness = new Thickness(0, 1, 0, 0);
+        _input.X = 2; _input.Y = 0; _input.Width = Dim.Fill(); _input.Height = Dim.Fill();
+        _inputFrame.Add(new Label { Text = "> ", X = 0, Y = 0 }, _input);
+        _completions.SetSource(_completionItems);
+        _completions.X = 2; _completions.Width = Dim.Fill(2);
+
+        _spinner.X = 0; _spinner.Y = Pos.AnchorEnd(1);
+        _spinner.Style = new SpinnerStyle.Dots();
+        _state.X = 2; _state.Y = Pos.AnchorEnd(1);
+        _info.X = Pos.AnchorEnd(); _info.Y = Pos.AnchorEnd(1);
+        Add(_transcript, _inputFrame, _completions, _spinner, _state, _info);
+
+        _input.KeyDown += OnInputKey;
+        _input.ContentChanged += (_, _) => { ResizeInput(); UpdateCompletions(); };
+        _app.Paste += (_, e) =>
+        {
+            if (!_input.HasFocus) return;
+            Insert(e.Text);
+            e.Handled = true;
+        };
+        _transcript.Copied = text =>
+        {
+            bool ok = _app.Clipboard is { } clipboard && clipboard.TrySetClipboardData(text);
+            _state.Text = ok ? $"Copied {text.Length} chars" : "Copy failed";
+        };
+        _input.SetFocus();
+    }
+
+    // ---- session
+
+    /// <summary>Shows the current session: its stored transcript (blocks collapsed), and a notice for a missing folder.</summary>
+    public void ShowSession()
+    {
+        var session = _host.Session!;
+        _transcript.Blocks.Clear();
+        _builder.Restore(session.Messages);
+        _sessionOutputTokens = _host.Store.Usage(session.Id).Sum(u => u.OutputTokens);
+        _builder.Notice($"Session {session.Id} in {session.WorkingFolder}{(session.Messages.Count > 0 ? $" — {session.Info.Title}" : "")}. /help for commands.");
+        _transcript.Changed();
+        UpdateInfo();
+        if (session.FolderMissing) OfferMove(session);
+    }
+
+    void OfferMove(AgentSession session)
+    {
+        _builder.Notice($"This session's folder {session.WorkingFolder} no longer exists. It is read-only until it is moved.", error: true);
+        _transcript.Changed();
+        if (Dialogs.Ask(_app, "Folder missing", $"Move session {session.Id} to which folder?", Directory.GetCurrentDirectory()) is not { } folder) return;
+        MoveSession(session.Id, folder);
+    }
+
+    /// <summary>Runs SessionStart hooks off the UI thread (source startup or resume).</summary>
+    public void Start(string source)
+    {
+        var session = _host.Session!;
+        _ = Task.Run(async () =>
+        {
+            try { await session.StartAsync(source, CancellationToken.None); }
+            catch (Exception e) { _app.Invoke(() => Notice($"SessionStart hooks failed: {e.Message}", error: true)); }
+        });
+    }
+
+    void Notice(string text, bool error = false)
+    {
+        _builder.Notice(text, error);
+        _transcript.Changed();
+    }
+
+    // ---- events
+
+    void OnEvent(RunEvent e)
+    {
+        switch (e)
+        {
+            case RunError { Retryable: true } retry:
+                _state.Text = retry.Message.Split(' ').Take(2).Aggregate((a, b) => $"{a} {b}");
+                break;
+            case UsageReported u:
+                _sessionOutputTokens += u.Usage.OutputTokens;
+                break;
+            case RunDone done:
+                SetWorking(false, done.Finish switch { "cancelled" => "Cancelled", "error" => "Failed", "limit" => "Stopped at a limit", _ => "Ready" });
+                if (done.Finish == "cancelled") Notice("⨯ Cancelled");
+                break;
+        }
+        if (_builder.Apply(e)) _transcript.Changed();
+        UpdateInfo();
+    }
+
+    void UpdateInfo()
+    {
+        if (_host.Session is not { } s) return;
+        long context = s.LastUsage?.PromptTokens ?? 0;
+        double percent = 100.0 * context / s.ModelConfig.ContextWindow;
+        string effort = s.EffectiveEffort is { } level ? $" · {level}" : "";
+        _info.Text = $"{s.Agent.Name} · {s.Model.Name}{effort} · {context:N0} tok · {percent:0.0}% ctx · {_sessionOutputTokens:N0} out ";
+    }
+
+    void SetWorking(bool working, string text)
+    {
+        _spinner.Visible = working;
+        _spinner.AutoSpin = working;
+        _state.Text = text;
+    }
+
+    // ---- input
+
+    void Insert(string text)
+    {
+        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        int at = _input.CaretOffset;
+        _input.Document!.Insert(at, text);
+        _input.CaretOffset = at + text.Length;
+    }
+
+    void OnInputKey(object? sender, Key key)
+    {
+        if (_completions.Visible && (key == Key.CursorUp || key == Key.CursorDown))
+        {
+            int count = _completionItems.Count;
+            int index = (_completions.SelectedItem ?? 0) + (key == Key.CursorUp ? -1 : 1);
+            _completions.SelectedItem = (index + count) % count;
+            key.Handled = true;
+        }
+        else if (key == Key.Tab && _completions.Visible)
+        {
+            string chosen = _completionItems[_completions.SelectedItem ?? 0].Split(' ')[0];
+            _input.Text = chosen + " ";
+            _input.CaretOffset = _input.Text.Length;
+            key.Handled = true;
+        }
+        else if (key == Key.Tab)
+        {
+            key.Handled = true;
+            _transcript.SetFocus();
+            SetNeedsDraw();
+        }
+        else if (key == Key.Enter)
+        {
+            key.Handled = true;
+            Submit();
+        }
+        else if (key == Key.Enter.WithShift)
+        {
+            key.Handled = true;
+            Insert("\n");
+        }
+        else if (key == Key.C.WithCtrl && _transcript.HasSelection)
+        {
+            // A transcript selection wins over the input box's own.
+            key.Handled = true;
+            _transcript.CopySelection();
+        }
+        else if (key == Key.V.WithCtrl)
+        {
+            key.Handled = true;
+            if (_app.Clipboard is { } clipboard && clipboard.TryGetClipboardData(out var text) && !string.IsNullOrEmpty(text)) Insert(text);
+        }
+    }
+
+    /// <summary>Lines the input shows, wrapped lines included.</summary>
+    int InputLines()
+    {
+        int width = Math.Max(1, _input.Viewport.Width);
+        return _input.Text.Replace("\r", "").Split('\n').Sum(l => Math.Max(1, (l.Length + width - 1) / width));
+    }
+
+    void ResizeInput()
+    {
+        int lines = Math.Clamp(InputLines(), 1, MaxInputLines);
+        _inputFrame.Y = Pos.AnchorEnd(lines + 2);
+        _inputFrame.Height = lines + 1;
+        _transcript.Height = Dim.Fill(lines + 2);
+        _completions.Y = Pos.AnchorEnd(lines + 2 + Math.Min(_completionItems.Count, 8));
+        _transcript.Changed();
+    }
+
+    void UpdateCompletions()
+    {
+        string text = _input.Text;
+        bool show = text.StartsWith('/') && !text.Contains(' ') && !text.Contains('\n');
+        _completionItems.Clear();
+        if (show)
+            foreach (var c in CompletionEntries().Where(c => c.Name.StartsWith(text, StringComparison.OrdinalIgnoreCase)))
+                _completionItems.Add($"{c.Name,-12} {c.Help}");
+        _completions.Visible = _completionItems.Count > 0;
+        if (_completions.Visible)
+        {
+            _completions.Height = Math.Min(_completionItems.Count, 8);
+            _completions.SelectedItem = 0;
+        }
+        ResizeInput();
+    }
+
+    protected override bool OnKeyDown(Key key)
+    {
+        if (key == Key.Esc)
+        {
+            if (_completions.Visible) { _input.Text = ""; return true; }
+            if (!_host.Running) return true; // nothing to cancel; Esc never quits
+            if (DateTime.Now <= _escArmedUntil)
+            {
+                _host.Controller!.Execute(new CancelRun());
+                _state.Text = "Cancelling…";
+                return true;
+            }
+            _escArmedUntil = DateTime.Now.AddSeconds(2);
+            _state.Text = "Press Esc again to cancel";
+            _app.AddTimeout(TimeSpan.FromSeconds(2), () =>
+            {
+                if (_host.Running && DateTime.Now > _escArmedUntil) _state.Text = "Working…";
+                return false;
+            });
+            return true;
+        }
+        if (key == Key.Tab)
+        {
+            if (_input.HasFocus) _transcript.SetFocus(); else _input.SetFocus();
+            SetNeedsDraw();
+            return true;
+        }
+        if (key == Key.C.WithCtrl && _transcript.HasSelection)
+        {
+            _transcript.CopySelection();
+            return true;
+        }
+        return base.OnKeyDown(key);
+    }
+
+    void Submit()
+    {
+        string raw = _input.Text.Replace("\r\n", "\n");
+        if (raw.Trim().Length == 0) return;
+        _input.Text = "";
+        ResizeInput();
+        if (raw.StartsWith('/'))
+        {
+            Command(raw.Trim());
+            return;
+        }
+        // A leading space sends text that only starts with "/".
+        string text = raw.StartsWith(" /") ? raw[1..] : raw.Trim();
+        Send(text);
+    }
+
+    void Send(string text)
+    {
+        if (_host.Session is not { } session) return;
+        if (_host.Running)
+        {
+            Notice("Still working; wait for the reply, or press Esc twice to cancel.");
+            return;
+        }
+        if (session.FolderMissing)
+        {
+            OfferMove(session);
+            return;
+        }
+        _builder.User(text);
+        _transcript.Changed();
+        SetWorking(true, "Working…");
+        _host.Controller!.Execute(new SendMessage(text));
+    }
+}

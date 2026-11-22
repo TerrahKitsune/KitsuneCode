@@ -1,0 +1,155 @@
+using System.Text.Json;
+using KitsuneCode.Cli.Ui;
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Tools;
+using KitsuneCode.Tests.Agent;
+using Terminal.Gui.App;
+using Terminal.Gui.Input;
+using Terminal.Gui.Testing;
+
+namespace KitsuneCode.Tests.Ui;
+
+[CollectionDefinition("ui", DisableParallelization = true)]
+public class UiCollection;
+
+/// <summary>The full-screen window driven with Terminal.Gui's input injection, on a scripted model.</summary>
+[Collection("ui")]
+public class ChatWindowTests
+{
+    sealed class EchoTool : ITool
+    {
+        public string Name => "echo";
+        public string Description => "Echoes its text.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
+    }
+
+    /// <summary>Runs the window and <paramref name="script"/> (off the UI thread) against it, then stops the app.</summary>
+    static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script)
+    {
+        using IApplication app = Application.Create();
+        app.Init(null);
+        var sink = new UiSink(app);
+        h.Tools.Add(new EchoTool());
+        using var host = new SessionHost(h.Services(), sink);
+        host.OpenNew(h.Folder);
+        using var window = new ChatWindow(app, host, sink);
+        window.ShowSession();
+        Exception? failure = null;
+        app.AddTimeout(TimeSpan.FromMilliseconds(100), () =>
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await script(app, window); }
+                catch (Exception e) { failure = e; }
+                finally { app.Invoke(() => app.RequestStop()); }
+            });
+            return false;
+        });
+        app.Run(window);
+        if (failure is not null) throw new Xunit.Sdk.XunitException("UI script failed: " + failure);
+    }
+
+    static Task OnUi(IApplication app, Action action)
+    {
+        var done = new TaskCompletionSource();
+        app.Invoke(() => { try { action(); done.SetResult(); } catch (Exception e) { done.SetException(e); } });
+        return done.Task;
+    }
+
+    static async Task Type(IApplication app, string text, bool enter = true)
+    {
+        await OnUi(app, () =>
+        {
+            foreach (var c in text) app.InjectKey(new Key(c));
+            if (enter) app.InjectKey(Key.Enter);
+        });
+    }
+
+    static async Task Until(IApplication app, Func<bool> condition, string what)
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            bool met = false;
+            await OnUi(app, () => met = condition());
+            if (met) return;
+            await Task.Delay(25);
+        }
+        throw new TimeoutException("waited for " + what);
+    }
+
+    [Fact]
+    public void A_turn_streams_into_blocks_and_a_block_toggles()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Reply(new ReasoningChunk("let me echo"), new ToolCallBegun(0, "c1", "echo"), new ToolCallArguments(0, """{"text":"hi"}"""),
+                new CallFinished("tool_calls", new ProviderUsage(1200, 0, 5, null, null, null)))
+            .Text("done");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "say hi");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+            var kinds = window.Transcript.Blocks.Select(b => b.Kind).ToList();
+            Assert.Equal([BlockKind.Notice, BlockKind.User, BlockKind.Reasoning, BlockKind.Tool, BlockKind.Answer], kinds);
+            var tool = window.Transcript.Blocks.Single(b => b.Kind == BlockKind.Tool);
+            Assert.Equal("echo", tool.Title);
+            Assert.StartsWith("✓", tool.Status);
+            Assert.Contains("echo: hi", tool.Body.ToString());
+            Assert.False(tool.Expanded);
+
+            // Tab to the transcript, pick the last collapsible block (the tool), toggle it.
+            await OnUi(app, () => { app.InjectKey(Key.Tab); app.InjectKey(Key.CursorDown); app.InjectKey(Key.CursorDown); app.InjectKey(Key.Enter); });
+            await Until(app, () => tool.Expanded, "the tool block to expand");
+        });
+    }
+
+    [Fact]
+    public void Esc_twice_cancels_a_run()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Hang();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "slow one");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the run to start streaming");
+            await OnUi(app, () => app.InjectKey(Key.Esc));
+            await Until(app, () => window.State == "Press Esc again to cancel", "the first Esc warning");
+            await OnUi(app, () => app.InjectKey(Key.Esc));
+            await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
+            Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString() == "⨯ Cancelled");
+        });
+    }
+
+    [Fact]
+    public void Shift_enter_and_paste_edit_the_input_and_slash_commands_never_reach_the_model()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "ab", enter: false);
+            await OnUi(app, () => { app.InjectKey(Key.Enter.WithShift); app.RaisePasteEvent("x\r\ny"); });
+            await Until(app, () => window.Input.Text.Replace("\r", "") == "ab\nx\ny", "the input to hold three lines");
+
+            await OnUi(app, () => window.Input.Text = "");
+            await Type(app, "/nonsense");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Unknown command /nonsense")), "the unknown-command notice");
+            await Type(app, "/help");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("/compact")), "the help text");
+            Assert.Empty(h.Provider.Requests);
+        });
+    }
+
+    [Fact]
+    public void Typing_a_slash_shows_matching_commands_and_tab_completes()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/co", enter: false);
+            await OnUi(app, () => app.InjectKey(Key.Tab));
+            await Until(app, () => window.Input.Text is "/compact " or "/collapse " or "/copy ", "tab completion");
+        });
+    }
+}
