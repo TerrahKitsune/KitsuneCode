@@ -1,0 +1,53 @@
+using System.Text.Json;
+using KitsuneCode.Core.Conversation;
+
+namespace KitsuneCode.Core.Agent;
+
+/// <summary>A turn taken back by <c>/undo</c>: the prompt to put back in the input box, and the files its tools changed.</summary>
+public sealed record UndoneTurn(string Prompt, IReadOnlyList<string> ChangedFiles);
+
+public sealed partial class AgentSession
+{
+    static readonly string[] FileChangingTools = ["write", "edit"];
+
+    /// <summary>
+    /// Deletes every message of the session (<c>/clear</c>): the store, the context and the usage. The id, title,
+    /// folder, agent and model stay, and the session stays stored. The caller runs the SessionStart hooks (source
+    /// <c>clear</c>) afterwards.
+    /// </summary>
+    public void Clear()
+    {
+        _services.Store.DeleteMessagesFrom(Id, 0);
+        _messages.Clear();
+        LastUsage = null;
+        HookContext = null;
+        _titleAttempted = true;
+        _contextTokens = 0;
+        _pendingChars = SystemPrompt.Length;
+        Log.Write("session cleared");
+    }
+
+    /// <summary>
+    /// Deletes the last user message and everything after it (<c>/undo</c>). Null when there is no turn to take back.
+    /// Files the turn changed are not reverted; their paths are returned so the user can check them.
+    /// </summary>
+    public UndoneTurn? UndoLastTurn()
+    {
+        var prompt = _messages.LastOrDefault(m => m.Role == Role.User && !m.Synthetic);
+        if (prompt is null) return null;
+        int index = _messages.IndexOf(prompt);
+        var removed = _messages.Skip(index).ToList();
+        var files = removed.SelectMany(m => m.ToolCalls)
+            .Where(c => FileChangingTools.Contains(c.Tool) && c.Input.ValueKind == JsonValueKind.Object
+                        && c.Input.TryGetProperty("filePath", out var p) && p.ValueKind == JsonValueKind.String)
+            .Select(c => c.Input.GetProperty("filePath").GetString()!)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        _services.Store.DeleteMessagesFrom(Id, prompt.Seq);
+        _messages.RemoveRange(index, removed.Count);
+        LastUsage = _services.Store.Usage(Id).LastOrDefault(u => u.Purpose.Length == 0);
+        InitContextEstimate();
+        Log.Write($"undid the last turn ({removed.Count} messages)");
+        return new UndoneTurn(prompt.Text, files);
+    }
+}

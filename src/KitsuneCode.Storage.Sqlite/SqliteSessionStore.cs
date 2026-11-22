@@ -57,7 +57,8 @@ public sealed class SqliteSessionStore : ISessionStore
     const string SessionColumns = """
         s.id, s.folder, s.title, s.created_at, s.last_used_at, s.last_agent, s.last_model, s.effort, s.live_pid,
         (SELECT count(*) FROM messages m WHERE m.session_id = s.id),
-        (SELECT coalesce(sum(length(p.text)), 0) FROM parts p JOIN messages m ON m.id = p.message_id WHERE m.session_id = s.id)
+        (SELECT coalesce(sum(length(p.text)), 0) FROM parts p JOIN messages m ON m.id = p.message_id WHERE m.session_id = s.id),
+        s.started
         """;
 
     public SessionInfo? GetSession(string id)
@@ -65,8 +66,8 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate) return Query($"SELECT {SessionColumns} FROM sessions s WHERE s.id = $id", ReadSession, ("$id", id)).FirstOrDefault();
     }
 
-    /// <summary>A session in which no message was ever sent is never listed (it is removed when closed, and once by migration 003).</summary>
-    const string Kept = "EXISTS (SELECT 1 FROM messages km WHERE km.session_id = s.id)";
+    /// <summary>A session in which no message was ever sent is never listed (it is removed when closed, and once by migration 003); /clear keeps a session started.</summary>
+    const string Kept = "s.started = 1";
 
     public IReadOnlyList<SessionInfo> ListSessions(string? folder)
     {
@@ -80,7 +81,7 @@ public sealed class SqliteSessionStore : ISessionStore
     {
         Id = r.GetString(0), Folder = r.GetString(1), Title = r.GetString(2), CreatedAt = ParseTime(r.GetString(3)),
         LastUsedAt = ParseTime(r.GetString(4)), LastAgent = Str(r, 5), LastModel = Str(r, 6), ReasoningEffort = Str(r, 7),
-        LivePid = r.IsDBNull(8) ? null : r.GetInt32(8), MessageCount = r.GetInt32(9), Size = r.GetInt64(10),
+        LivePid = r.IsDBNull(8) ? null : r.GetInt32(8), MessageCount = r.GetInt32(9), Size = r.GetInt64(10), Started = r.GetInt32(11) != 0,
     };
 
     public void DeleteSession(string id)
@@ -168,7 +169,21 @@ public sealed class SqliteSessionStore : ISessionStore
                 VALUES ($id, $s, $seq, $role, $agent, $mname, $provider, $mid, $created, $completed, $state, $synthetic, $finish, $error)
                 """, MessageParameters(message));
             WriteParts(message);
-            Exec("UPDATE sessions SET last_used_at = $now WHERE id = $s", ("$now", Time(DateTimeOffset.UtcNow)), ("$s", message.SessionId));
+            Exec("UPDATE sessions SET last_used_at = $now, started = 1 WHERE id = $s", ("$now", Time(DateTimeOffset.UtcNow)), ("$s", message.SessionId));
+            tx.Commit();
+        }
+    }
+
+    public void DeleteMessagesFrom(string sessionId, int fromSeq)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction(deferred: false);
+            if (fromSeq <= 1)
+                Exec("DELETE FROM usage WHERE session_id = $s", ("$s", sessionId));
+            else
+                Exec("DELETE FROM usage WHERE session_id = $s AND message_id IN (SELECT id FROM messages WHERE session_id = $s AND seq >= $seq)", ("$s", sessionId), ("$seq", fromSeq));
+            Exec("DELETE FROM messages WHERE session_id = $s AND seq >= $seq", ("$s", sessionId), ("$seq", fromSeq));
             tx.Commit();
         }
     }

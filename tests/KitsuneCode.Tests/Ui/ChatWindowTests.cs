@@ -210,6 +210,49 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void Undo_takes_back_the_last_turn_and_returns_its_prompt_to_the_input_box()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("first answer").Text("second answer");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "first prompt");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer) == 1, "the first answer");
+            await Type(app, "second prompt");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer) == 2, "the second answer");
+
+            await Type(app, "/undo");
+            await Until(app, () => window.Input.Text == "second prompt", "the prompt back in the input box");
+            Assert.Equal(1, window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer));
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "second prompt");
+            Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString().StartsWith("Undid the last turn") && b.Body.ToString().Contains("not reverted"));
+
+            await OnUi(app, () => window.Input.Text = "/undo");
+            await OnUi(app, () => app.InjectKey(Key.Enter));
+            await Until(app, () => window.Input.Text == "first prompt", "the first prompt back");
+            await OnUi(app, () => window.Input.Text = "/undo");
+            await OnUi(app, () => app.InjectKey(Key.Enter));
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Nothing to undo."), "the nothing-to-undo notice");
+        });
+    }
+
+    [Fact]
+    public void Clear_and_undo_are_refused_while_a_run_is_going()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Hang();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "go");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the run to start streaming");
+            await Type(app, "/clear");
+            await Type(app, "/undo");
+            await Until(app, () => window.Transcript.Blocks.Count(b => b.Body.ToString().StartsWith("A run is in progress")) == 2, "both refusals");
+            Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "go");
+        });
+    }
+
+    [Fact]
     public void Esc_twice_cancels_a_run()
     {
         using var h = new SessionHarness();

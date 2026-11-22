@@ -31,6 +31,8 @@ public interface ISessionStore : IDisposable
     /// <summary>Rewrites a message's fields and parts as they stand now.</summary>
     void UpdateMessage(Message message);
     IReadOnlyList<Message> Messages(string sessionId);
+    /// <summary>Deletes the session's messages with <see cref="Message.Seq"/> from <paramref name="fromSeq"/> on, with their parts and usage; from 1 (or less) it deletes all of them and all usage, the title call's included. The session stays.</summary>
+    void DeleteMessagesFrom(string sessionId, int fromSeq);
 
     void AddUsage(UsageRecord usage);
     IReadOnlyList<UsageRecord> Usage(string sessionId);
@@ -50,6 +52,8 @@ public sealed class SessionInfo
     /// <summary>Messages and their text size, filled by listings.</summary>
     public int MessageCount { get; set; }
     public long Size { get; set; }
+    /// <summary>True once a message was ever sent in the session, so /clear doesn't make it an empty, unkept session.</summary>
+    public bool Started { get; set; }
 }
 
 public sealed record ProjectInfo(string Folder, int Sessions, DateTimeOffset LastUsedAt);

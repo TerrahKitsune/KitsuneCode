@@ -21,6 +21,8 @@ sealed partial class ChatWindow
         new("/model", "switch model (picker without an id)"),
         new("/effort", "set reasoning effort"),
         new("/new", "new session in this folder"),
+        new("/clear", "empty this session (asks first), keeping its id and title"),
+        new("/undo", "take back the last prompt and its turn; the prompt returns to the input box"),
         new("/cd", "change the session's working folder: /cd <folder>; alone shows the current one"),
         new("/sessions", "this folder's sessions: open, delete, move"),
         new("/projects", "all folders with sessions, missing ones marked"),
@@ -68,6 +70,8 @@ sealed partial class ChatWindow
                 case "/model": SwitchModel(arg); break;
                 case "/effort": SetEffort(arg); break;
                 case "/new": NewSession(); break;
+                case "/clear": ClearSession(); break;
+                case "/undo": Undo(); break;
                 case "/cd": ChangeFolder(arg); break;
                 case "/sessions": ShowSessions(_host.Session!.WorkingFolder); break;
                 case "/projects": ShowProjects(); break;
@@ -90,6 +94,27 @@ sealed partial class ChatWindow
         {
             Notice(e.Message, error: true);
         }
+    }
+
+    void ClearSession()
+    {
+        if (RefuseWhileRunning()) return;
+        var session = _host.Session!;
+        if (!Dialogs.Confirm(_app, "Clear session", $"Delete all {session.Messages.Count} messages of this session?\nThis can't be undone. The session keeps its id and title.", "Clear")) return;
+        session.Clear();
+        ShowSession();
+        Start("clear");
+    }
+
+    void Undo()
+    {
+        if (RefuseWhileRunning()) return;
+        if (_host.Session!.UndoLastTurn() is not { } undone) { Notice("Nothing to undo."); return; }
+        ShowSession();
+        _input.Text = undone.Prompt;
+        _input.CaretOffset = _input.Text.Length;
+        string files = undone.ChangedFiles.Count == 0 ? "" : $" Files it changed with write/edit: {string.Join(", ", undone.ChangedFiles)}.";
+        Notice($"Undid the last turn; its prompt is back in the input box. File changes are not reverted.{files}");
     }
 
     bool RefuseWhileRunning()

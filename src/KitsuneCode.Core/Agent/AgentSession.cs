@@ -82,7 +82,7 @@ public sealed partial class AgentSession : IDisposable
         Info = info;
         _messages = messages;
         Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
-        LastUsage = services.Store.Usage(info.Id).LastOrDefault();
+        LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
         Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, services.Elicitation, Log);
     }
 
@@ -139,7 +139,7 @@ public sealed partial class AgentSession : IDisposable
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _services.Store.Release(Id, _services.ProcessId);
         // A session in which nothing was ever sent is not kept.
-        if (_messages.Count == 0 && _services.Store.GetSession(Id) is { MessageCount: 0 }) _services.Store.DeleteSession(Id);
+        if (_messages.Count == 0 && _services.Store.GetSession(Id) is { Started: false }) _services.Store.DeleteSession(Id);
     }
 
     /// <summary>Emits a notice for the user (shown in the UI, on stderr headless) and logs it.</summary>

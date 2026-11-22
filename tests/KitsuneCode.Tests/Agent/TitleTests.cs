@@ -174,7 +174,8 @@ public class TitleTests
             connection.Open();
             void Run(string sql) { using var c = connection.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
             Run("ALTER TABLE usage DROP COLUMN purpose");
-            Run("DELETE FROM schema_version WHERE version IN (2, 3)");
+            Run("ALTER TABLE sessions DROP COLUMN started");
+            Run("DELETE FROM schema_version WHERE version IN (2, 3, 4)");
             string Row(string id, string title) => $"INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at) VALUES ('{id}', 'C:\\f', 'c:\\f', '{title}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')";
             Run(Row("empty", ""));
             Run(Row("named", "mine"));
