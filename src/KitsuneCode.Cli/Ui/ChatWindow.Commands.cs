@@ -34,7 +34,21 @@ sealed partial class ChatWindow
         new("/exit", "quit (Ctrl+C doesn't)"),
     ];
 
-    IEnumerable<SlashCommand> CompletionEntries() => Commands;
+    /// <summary>Built-in commands, then the agent's skills as /name (a skill named like a command is only reachable through the tool).</summary>
+    IEnumerable<SlashCommand> CompletionEntries() =>
+        Commands.Concat((_host.Session?.Agent.Skills.Skills ?? [])
+            .Where(s => !Commands.Any(c => c.Name.Equals("/" + s.Name, StringComparison.OrdinalIgnoreCase)))
+            .Select(s => new SlashCommand("/" + s.Name, "skill: " + Shorten(s.Description))));
+
+    static string Shorten(string text) => text.Length <= 70 ? text : text[..67] + "...";
+
+    /// <summary>`/skill-name [text]` sends one user message: the skill's instructions, then the text.</summary>
+    bool RunSkill(string name, string arg)
+    {
+        if (_host.Session?.Agent.Skills.Find(name.TrimStart('/')) is not { } skill) return false;
+        Send(arg.Length == 0 ? skill.Body : skill.Body + "\n\n" + arg);
+        return true;
+    }
 
     const string Keys = "Keys: Enter sends · Shift+Enter new line · Ctrl+V or terminal paste · Tab switches transcript/input · " +
         "↑↓ pick a block, Enter/Space or click toggles · drag selects and copies, Ctrl+C copies · PgUp/PgDn/wheel scroll · Esc Esc cancels · " +
@@ -65,7 +79,9 @@ sealed partial class ChatWindow
                 case "/mcp": Mcp(arg); break;
                 case "/exit": Exit(); break;
                 case "/resume" or "/title": Notice($"{name} needs an argument: {Commands.Single(c => c.Name == name).Help}"); break;
-                default: Notice($"Unknown command {name}. /help lists them; start with a space to send text that begins with /."); break;
+                default:
+                    if (!RunSkill(name, arg)) Notice($"Unknown command {name}. /help lists them; start with a space to send text that begins with /.");
+                    break;
             }
         }
         catch (Exception e) when (e is SessionException or ConfigException or IOException or UnauthorizedAccessException or ArgumentException)

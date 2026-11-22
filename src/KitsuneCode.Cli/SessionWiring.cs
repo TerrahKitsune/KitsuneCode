@@ -3,6 +3,7 @@ using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Setup;
+using KitsuneCode.Core.Skills;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
 
@@ -20,9 +21,10 @@ static class SessionWiring
         Tools = (profile, session) =>
         {
             var shell = BuiltInTools.ResolveShell(profile.Config, config.App, ShellDetector.Detect);
-            var builtIn = BuiltInTools.Create(profile.Config, shell, session.FilesRead);
+            List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead)];
+            if (profile.Config.Skills.Count > 0) builtIn.Add(new SkillTool(profile.Skills));
             return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, prompt,
-                ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct));
+                ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders);
         },
     };
 }

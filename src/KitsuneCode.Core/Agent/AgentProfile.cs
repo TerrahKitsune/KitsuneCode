@@ -16,10 +16,12 @@ public sealed class AgentProfile
     public AgentConfig Config { get; }
     public string SystemPrompt { get; }
     public AgentSnapshot Snapshot { get; }
+    public KitsuneCode.Core.Skills.SkillCatalog Skills { get; }
     public string Name => Config.Name;
 
-    AgentProfile(AgentConfig config, string systemPrompt, AgentSnapshot snapshot)
+    AgentProfile(AgentConfig config, string systemPrompt, AgentSnapshot snapshot, KitsuneCode.Core.Skills.SkillCatalog skills)
     {
+        Skills = skills;
         Config = config;
         SystemPrompt = systemPrompt;
         Snapshot = snapshot;
@@ -27,14 +29,16 @@ public sealed class AgentProfile
 
     public static AgentProfile Load(AgentConfig config, string workingFolder)
     {
+        var skills = config.Skills.Count > 0 ? KitsuneCode.Core.Skills.SkillCatalog.Load(config.Skills) : KitsuneCode.Core.Skills.SkillCatalog.Empty;
         string prompt = BuildSystemPrompt(config, workingFolder);
+        if (skills.PromptSection() is { } section) prompt = prompt.Length == 0 ? section : prompt + "\n\n" + section;
         var json = JsonSerializer.SerializeToNode(config, ConfigLoader.JsonOptions)!.AsObject();
         json["systemPrompt"] = prompt;
         json.Remove("systemPromptFile");
         json.Remove("contextFiles");
         string text = json.ToJsonString(ConfigLoader.JsonOptions);
         string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
-        return new AgentProfile(config, prompt, new AgentSnapshot(hash, config.Name, text));
+        return new AgentProfile(config, prompt, new AgentSnapshot(hash, config.Name, text), skills);
     }
 
     static string BuildSystemPrompt(AgentConfig config, string workingFolder)

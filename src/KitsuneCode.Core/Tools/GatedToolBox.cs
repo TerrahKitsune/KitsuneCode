@@ -10,7 +10,7 @@ namespace KitsuneCode.Core.Tools;
 /// </summary>
 public sealed class GatedToolBox(
     AgentConfig agent, Func<IEnumerable<ITool>> available, SessionPermissions session, IPermissionPrompt prompt,
-    Func<CancellationToken, Task>? prepare = null) : ToolBox(available)
+    Func<CancellationToken, Task>? prepare = null, IReadOnlyList<string>? readableFolders = null) : ToolBox(available)
 {
     readonly AgentConfig _agent = agent;
     readonly SessionPermissions _session = session;
@@ -19,7 +19,10 @@ public sealed class GatedToolBox(
     public GatedToolBox(AgentConfig agent, IEnumerable<ITool> available, SessionPermissions session, IPermissionPrompt prompt)
         : this(agent, () => available, session, prompt) { }
 
-    protected override IEnumerable<ITool> Offered => base.Offered.Where(t => PermissionRules.For(_agent.Tools, t.Name) is not null);
+    readonly IReadOnlyList<string> _readableFolders = readableFolders ?? [];
+
+    protected override IEnumerable<ITool> Offered =>
+        base.Offered.Where(t => t is Skills.IImplicitTool || PermissionRules.For(_agent.Tools, t.Name) is not null);
 
     public override Task PrepareAsync(CancellationToken cancellationToken) => prepare?.Invoke(cancellationToken) ?? Task.CompletedTask;
 
@@ -46,8 +49,12 @@ public sealed class GatedToolBox(
         return implementation is ReadTool ? result : OutputTruncator.Apply(result, _agent.Output, context.SessionLogDir, context.CallId);
     }
 
+    // Skill folders are readable like the session log folder, by the tools that only read.
+    static bool ReadsOnly(ITool tool) => tool is ReadTool or GlobTool or GrepTool or ListTool;
+
     async Task<ToolResult?> CheckPermissionAsync(ITool tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
+        if (tool is Skills.IImplicitTool) return null;
         var rule = PermissionRules.For(_agent.Tools, tool.Name)!;
         string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
         var permission = PermissionRules.Decide(rule, command);
@@ -55,7 +62,8 @@ public sealed class GatedToolBox(
 
         var outside = tool is IPathTool paths
             ? paths.Paths(input, context.WorkingFolder)
-                .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder) && !ToolPaths.IsInside(p, context.SessionLogDir)).ToList()
+                .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder) && !ToolPaths.IsInside(p, context.SessionLogDir)
+                    && !(ReadsOnly(tool) && _readableFolders.Any(f => ToolPaths.IsInside(p, f)))).ToList()
             : [];
         if (outside.Count > 0)
         {

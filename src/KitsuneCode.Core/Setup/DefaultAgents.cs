@@ -36,7 +36,8 @@ public static class DefaultAgents
           "tools": {
             "read": "allow", "list": "allow", "glob": "allow", "grep": "allow",
             "edit": "ask", "write": "ask", "bash": "ask"
-          }
+          },
+          "skills": ["%USERPROFILE%/.config/kitsunecode/skills"]
         }
 
         """;

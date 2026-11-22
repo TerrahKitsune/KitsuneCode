@@ -23,7 +23,7 @@ public sealed class AgentConfig
     public CompactionConfig Compaction { get; set; } = new();
     public ShellConfig? Shell { get; set; }
     public List<string> EnvRemove { get; set; } = [];
-    public List<string> Skills { get; set; } = [];
+    public List<SkillSource> Skills { get; set; } = [];
     public Dictionary<string, List<HookConfig>> Hooks { get; set; } = [];
 }
 
@@ -158,5 +158,37 @@ sealed class DurationJsonConverter : JsonConverter<TimeSpan?>
     {
         if (value is { } v) writer.WriteStringValue(Duration.Format(v));
         else writer.WriteNullValue();
+    }
+}
+
+/// <summary>A skills folder an agent uses: a path, or <c>{ "folder": "...", "names": [...] }</c> to take only some skills.</summary>
+[JsonConverter(typeof(SkillSourceJsonConverter))]
+public sealed class SkillSource
+{
+    public string Folder { get; set; } = "";
+    public List<string>? Names { get; set; }
+}
+
+sealed class SkillSourceJsonConverter : JsonConverter<SkillSource>
+{
+    sealed class Shape
+    {
+        public string Folder { get; set; } = "";
+        public List<string>? Names { get; set; }
+    }
+
+    public override SkillSource Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String) return new SkillSource { Folder = reader.GetString()! };
+        if (reader.TokenType != JsonTokenType.StartObject) throw new JsonException("must be a folder path or { \"folder\": \"...\", \"names\": [...] }");
+        var shape = JsonSerializer.Deserialize<Shape>(ref reader, options)!;
+        if (string.IsNullOrWhiteSpace(shape.Folder)) throw new JsonException("needs a \"folder\"");
+        return new SkillSource { Folder = shape.Folder, Names = shape.Names };
+    }
+
+    public override void Write(Utf8JsonWriter writer, SkillSource value, JsonSerializerOptions options)
+    {
+        if (value.Names is null) writer.WriteStringValue(value.Folder);
+        else JsonSerializer.Serialize(writer, new Shape { Folder = value.Folder, Names = value.Names }, options);
     }
 }

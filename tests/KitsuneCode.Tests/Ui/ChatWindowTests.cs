@@ -142,6 +142,26 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void A_skill_command_sends_the_skill_then_the_text()
+    {
+        using var skills = new TempDir();
+        skills.File("skills/fox-facts/SKILL.md", "---\nname: fox-facts\ndescription: Fox answers\n---\nUse fox facts.");
+        string folder = skills.Combine("skills").Replace('\\', '/');
+        using var h = new SessionHarness(paths => File.WriteAllText(Path.Combine(paths.AgentsDir, "build.json"),
+            "{ \"name\": \"build\", \"systemPrompt\": \"p\", \"skills\": [\"" + folder + "\"] }"));
+        h.Provider.Text("ok");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/fox", enter: false);
+            await OnUi(app, () => app.InjectKey(Key.Tab));
+            await Until(app, () => window.Input.Text == "/fox-facts ", "the skill to complete");
+            await Type(app, "are they canids?");
+            await Until(app, () => h.Provider.Requests.Count == 1 && window.State == "Ready", "the run");
+            Assert.Equal("Use fox facts.\n\nare they canids?", h.Provider.Requests[0].Messages[0].Text);
+        });
+    }
+
+    [Fact]
     public void Typing_a_slash_shows_matching_commands_and_tab_completes()
     {
         using var h = new SessionHarness();
