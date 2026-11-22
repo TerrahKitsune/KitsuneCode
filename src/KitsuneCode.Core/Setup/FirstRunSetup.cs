@@ -57,7 +57,7 @@ public static class FirstRunSetup
               },
               "models": {
                 "local": {
-                  "provider": "llama", "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
+                  "provider": "llama", "id": "local", "name": "Qwen 3.8 27B", "contextWindow": 131072, "maxOutputTokens": 32768,
                   "preserveReasoning": "currentTurn", "thinkTags": false, "vision": false,
                   "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low"
                 }

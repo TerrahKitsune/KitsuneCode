@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Tests.Agent;
 
@@ -30,11 +31,37 @@ public class EnvironmentBlockTests
     public void Block_names_date_folder_system_and_shell()
     {
         using var dir = new TempDir();
-        var block = EnvironmentBlock.Build(dir.Path, "Git Bash", new DateTimeOffset(2026, 11, 22, 10, 0, 0, TimeSpan.Zero)).Split('\n');
+        var block = EnvironmentBlock.Build(dir.Path, "Git Bash", new ModelConfig { Provider = "llama", Id = "local", Name = "Qwen 3.8 27B" }, ProviderType.OpenAI, new DateTimeOffset(2026, 11, 22, 10, 0, 0, TimeSpan.Zero)).Split('\n');
         Assert.Equal("Date: 2026-11-22", block[0]);
         Assert.Equal($"Working folder: {dir.Path}", block[1]);
         Assert.Matches(@"^System: Windows 1[01] \(10\.0\.\d+\), shell: Git Bash$", block[2]);
-        Assert.StartsWith("Git: not a repository", block[3]);
+        Assert.Equal("Model: Qwen 3.8 27B (llama.cpp)", block[3]);
+        Assert.StartsWith("Git: not a repository", block[4]);
+    }
+
+    [Theory]
+    [InlineData("Qwen 3.8 27B", "local", ProviderType.OpenAI, "Qwen 3.8 27B (llama.cpp)")]
+    [InlineData(null, "local", ProviderType.OpenAI, "local (llama.cpp)")]
+    [InlineData("Claude Opus 5.5", "claude-opus-5-5", ProviderType.Anthropic, "Claude Opus 5.5 (Anthropic)")]
+    [InlineData(null, "claude-opus-5-5", ProviderType.Anthropic, "claude-opus-5-5 (Anthropic)")]
+    public void Model_line_names_the_model_or_its_id_and_the_provider_kind(string? name, string id, ProviderType provider, string expected) =>
+        Assert.Equal(expected, EnvironmentBlock.ModelLine(new ModelConfig { Provider = "p", Id = id, Name = name }, provider));
+
+    [Fact]
+    public async Task Switching_model_rebuilds_the_model_line()
+    {
+        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
+            "\"providers\": {", "\"providers\": {\n    \"anthropic\": { \"type\": \"anthropic\", \"apiKey\": \"{env:KC_TEST_UNUSED_KEY}\" },").Replace(
+            "\"models\": {", "\"models\": {\n    \"opus\": { \"provider\": \"anthropic\", \"id\": \"claude-opus-5-5\", \"name\": \"Claude Opus 5.5\" },")));
+        h.Provider.Text("a").Text("b");
+        using var session = h.NewSession("build", "local");
+        await session.RunAsync("x", CancellationToken.None);
+        session.SwitchModel("opus");
+        await session.RunAsync("y", CancellationToken.None);
+
+        Assert.Contains("\nModel: Qwen 3.8 27B (llama.cpp)\nGit: ", h.Provider.Requests[0].SystemPrompt);
+        Assert.Contains("\nModel: Claude Opus 5.5 (Anthropic)\nGit: ", h.Provider.Requests[1].SystemPrompt);
+        Assert.DoesNotContain("Qwen", h.Provider.Requests[1].SystemPrompt);
     }
 
     [Fact]

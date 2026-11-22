@@ -27,6 +27,8 @@ public sealed class ModelConfig
 {
     public string Provider { get; set; } = "";
     public string Id { get; set; } = "";
+    /// <summary>The model's own name, for the environment block; the id when not set.</summary>
+    public string? Name { get; set; }
     public int ContextWindow { get; set; } = 131072;
     public int MaxOutputTokens { get; set; } = 32768;
     public PreserveReasoning PreserveReasoning { get; set; } = PreserveReasoning.CurrentTurn;

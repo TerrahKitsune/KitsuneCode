@@ -1,19 +1,25 @@
 using System.Diagnostics;
+using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Core.Agent;
 
 /// <summary>
-/// The short block that ends the system prompt: date, working folder, system and shell, and the git state. Read
-/// when a session starts or resumes and when compaction rebuilds the context, not on every call.
+/// The short block that ends the system prompt: date, working folder, system and shell, model and the git state.
+/// Read when a session starts or resumes, when the agent or model changes and when compaction rebuilds the context,
+/// not on every call.
 /// </summary>
 public static class EnvironmentBlock
 {
-    public static string Build(string workingFolder, string shellName, DateTimeOffset now) => $"""
+    public static string Build(string workingFolder, string shellName, ModelConfig model, ProviderType provider, DateTimeOffset now) => $"""
         Date: {now:yyyy-MM-dd}
         Working folder: {workingFolder}
         System: {SystemName()}, shell: {shellName}
+        Model: {ModelLine(model, provider)}
         Git: {GitLine(workingFolder)}
         """;
+
+    public static string ModelLine(ModelConfig model, ProviderType provider) =>
+        $"{(string.IsNullOrWhiteSpace(model.Name) ? model.Id : model.Name)} ({(provider == ProviderType.Anthropic ? "Anthropic" : "llama.cpp")})";
 
     static string SystemName()
     {

@@ -374,7 +374,8 @@ public sealed partial class AgentSession : IDisposable
     {
         var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
         Environment = Agent.Config.Environment
-            ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), DateTimeOffset.Now)
+            ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
+                _services.Config.App.Providers[ModelConfig.Provider].Type, DateTimeOffset.Now)
             : null;
     }
 
