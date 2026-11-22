@@ -96,7 +96,9 @@ public sealed class McpServers(McpConfig config, string workingFolder, IElicitat
     {
         var c = server.Config;
         if (c.Type == McpTransport.Http)
-            return new HttpClientTransport(new HttpClientTransportOptions { Name = server.Name, Endpoint = new Uri(c.Url!), TransportMode = HttpTransportMode.StreamableHttp });
+            return new HttpClientTransport(
+                new HttpClientTransportOptions { Name = server.Name, Endpoint = new Uri(c.Url!), TransportMode = HttpTransportMode.StreamableHttp },
+                new HttpClient(new ContentLengthHandler()) { Timeout = Timeout.InfiniteTimeSpan }, ownsHttpClient: true);
 
         var env = new Dictionary<string, string?>();
         foreach (var name in envRemove) env[name] = null;
@@ -110,6 +112,19 @@ public sealed class McpServers(McpConfig config, string workingFolder, IElicitat
             EnvironmentVariables = env,
             StandardErrorLines = line => log.Write($"mcp {server.Name} stderr: {line}"),
         });
+    }
+
+    /// <summary>
+    /// Sends request bodies with a Content-Length instead of chunked: the mGBA server can't read chunked requests, and
+    /// the SDK then reports "response completed without a reply".
+    /// </summary>
+    sealed class ContentLengthHandler() : DelegatingHandler(new SocketsHttpHandler())
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Content is { } content) await content.LoadIntoBufferAsync(cancellationToken);
+            return await base.SendAsync(request, cancellationToken);
+        }
     }
 
     async Task RefreshToolsAsync(Server server, CancellationToken cancellationToken)
