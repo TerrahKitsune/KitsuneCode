@@ -23,7 +23,7 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
         Read a file or directory from the local filesystem. If the path does not exist, an error is returned.
 
         Usage:
-        - The filePath parameter should be an absolute path; a path relative to the working folder also works.
+        - The filePath parameter should be an absolute path; a relative path resolves against the working folder.
         - By default, this tool returns up to 2000 lines from the start of the file.
         - The offset parameter is the line number to start from (1-indexed).
         - To read later sections, call this tool again with a larger offset.
@@ -39,7 +39,7 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
         {
           "type": "object",
           "properties": {
-            "filePath": { "type": "string", "description": "The absolute path to the file or directory to read" },
+            "filePath": { "type": "string", "description": "The absolute path to the file or directory to read (a relative path resolves against the working folder)" },
             "offset": { "type": "integer", "description": "The line number to start reading from (1-indexed)" },
             "limit": { "type": "integer", "description": "The maximum number of lines to read (defaults to 2000)" }
           },
@@ -113,7 +113,7 @@ public sealed class WriteTool(FileReadTracker tracker) : ITool, IPathTool
           "type": "object",
           "properties": {
             "content": { "type": "string", "description": "The content to write to the file" },
-            "filePath": { "type": "string", "description": "The absolute path to the file to write (must be absolute, not relative)" }
+            "filePath": { "type": "string", "description": "The absolute path to the file to write (a relative path resolves against the working folder)" }
           },
           "required": ["content", "filePath"]
         }
@@ -158,7 +158,7 @@ public sealed class EditTool(FileReadTracker tracker) : ITool, IPathTool
         {
           "type": "object",
           "properties": {
-            "filePath": { "type": "string", "description": "The absolute path to the file to modify" },
+            "filePath": { "type": "string", "description": "The absolute path to the file to modify (a relative path resolves against the working folder)" },
             "oldString": { "type": "string", "description": "The text to replace" },
             "newString": { "type": "string", "description": "The text to replace it with (must be different from oldString)" },
             "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldString (default false)" }

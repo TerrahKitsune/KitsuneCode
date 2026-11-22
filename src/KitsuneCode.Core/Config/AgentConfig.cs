@@ -13,6 +13,8 @@ public sealed class AgentConfig
     public string? SystemPrompt { get; set; }
     public string? SystemPromptFile { get; set; }
     public List<string> ContextFiles { get; set; } = [];
+    /// <summary>Whether the system prompt ends with the environment block (date, folder, system, git).</summary>
+    public bool Environment { get; set; } = true;
     public Dictionary<string, ToolPermission> Tools { get; set; } = [];
     public Permission ExternalPaths { get; set; } = Permission.Ask;
     public int RepeatLimit { get; set; } = 3;

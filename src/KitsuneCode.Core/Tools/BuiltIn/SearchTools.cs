@@ -13,14 +13,14 @@ public sealed class ListTool : ITool, IPathTool
     public string Name => "list";
 
     public string Description => """
-        Lists files and directories in a given path. The path parameter must be absolute; omit it to use the current workspace directory. You can optionally provide an array of glob patterns to ignore with the ignore parameter. You should generally prefer the glob and grep tools, if you know which directories to search.
+        Lists files and directories in a given path. The path parameter should be absolute (a relative path resolves against the working folder); omit it to use the working folder. You can optionally provide an array of glob patterns to ignore with the ignore parameter. You should generally prefer the glob and grep tools, if you know which directories to search.
         """;
 
     public JsonElement Parameters { get; } = ToolArgs.Schema("""
         {
           "type": "object",
           "properties": {
-            "path": { "type": "string", "description": "The absolute path to the directory to list (must be absolute, not relative)" },
+            "path": { "type": "string", "description": "The absolute path to the directory to list (a relative path resolves against the working folder)" },
             "ignore": { "type": "array", "items": { "type": "string" }, "description": "List of glob patterns to ignore" }
           }
         }
@@ -96,7 +96,7 @@ public sealed class GlobTool : ITool, IPathTool
           "type": "object",
           "properties": {
             "pattern": { "type": "string", "description": "The glob pattern to match files against" },
-            "path": { "type": "string", "description": "The directory to search in. If not specified, the current working directory will be used. IMPORTANT: Omit this field to use the default directory. DO NOT enter \"undefined\" or \"null\" - simply omit it for the default behavior. Must be a valid directory path if provided." }
+            "path": { "type": "string", "description": "The directory to search in. If not specified, the working folder will be used; a relative path resolves against it. IMPORTANT: Omit this field to use the default directory. DO NOT enter \"undefined\" or \"null\" - simply omit it for the default behavior. Must be a valid directory path if provided." }
           },
           "required": ["pattern"]
         }
@@ -144,7 +144,7 @@ public sealed class GrepTool : ITool, IPathTool
           "type": "object",
           "properties": {
             "pattern": { "type": "string", "description": "The regex pattern to search for in file contents" },
-            "path": { "type": "string", "description": "The directory to search in. Defaults to the current working directory." },
+            "path": { "type": "string", "description": "The directory to search in. Defaults to the working folder; a relative path resolves against it." },
             "include": { "type": "string", "description": "File pattern to include in the search (e.g. \"*.js\", \"*.{ts,tsx}\")" }
           },
           "required": ["pattern"]

@@ -113,7 +113,7 @@ public class HookTests
         using var session = h.NewSession("hooked");
         await session.StartAsync("startup", CancellationToken.None);
         await session.RunAsync("go", CancellationToken.None);
-        Assert.Equal("base prompt\n\nYou are on route 104.", h.Provider.Requests[0].SystemPrompt);
+        Assert.StartsWith("base prompt\n\nYou are on route 104.\n\nDate: ", h.Provider.Requests[0].SystemPrompt);
         Assert.Equal("startup", (string?)JsonNode.Parse(File.ReadAllText(Input(h, "start")))!["source"]);
     }
 

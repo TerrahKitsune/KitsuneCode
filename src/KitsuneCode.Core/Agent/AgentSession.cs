@@ -162,6 +162,7 @@ public sealed class AgentSession : IDisposable
         ReasoningEffort = effort;
         _tools = _services.Tools(Agent, this);
         Hooks = new HookRunner(agentConfig, Log);
+        RefreshEnvironment();
         _services.Store.SaveAgentSnapshot(Id, Agent.Snapshot);
         Info.LastAgent = Agent.Name;
         Info.LastModel = model;
@@ -294,8 +295,20 @@ public sealed class AgentSession : IDisposable
         ["timestamp"] = DateTimeOffset.UtcNow.ToString("O"), ["agent"] = Agent.Name, ["model"] = Model.Name,
     };
 
-    /// <summary>The system prompt as sent: the agent's, then what SessionStart hooks added.</summary>
-    public string SystemPrompt => HookContext is null ? Agent.SystemPrompt : $"{Agent.SystemPrompt}\n\n{HookContext}".TrimStart();
+    /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
+    public string? Environment { get; private set; }
+
+    /// <summary>Reads the environment block again (git state included).</summary>
+    public void RefreshEnvironment()
+    {
+        var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
+        Environment = Agent.Config.Environment
+            ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), DateTimeOffset.Now)
+            : null;
+    }
+
+    /// <summary>The system prompt as sent: the agent's, what SessionStart hooks added, then the environment block.</summary>
+    public string SystemPrompt => string.Join("\n\n", new[] { Agent.SystemPrompt, HookContext, Environment }.Where(p => !string.IsNullOrEmpty(p)));
 
     async Task<string?> StopHookAsync(Message reply, bool active, CancellationToken cancellationToken)
     {
