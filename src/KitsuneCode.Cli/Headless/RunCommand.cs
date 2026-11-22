@@ -2,6 +2,7 @@ using System.Text;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
@@ -15,7 +16,7 @@ namespace KitsuneCode.Cli.Headless;
 /// </summary>
 static class RunCommand
 {
-    public const string Usage = "Usage: kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] < prompt.txt";
+    public const string Usage = "Usage: kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt";
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
     {
@@ -54,7 +55,7 @@ static class RunCommand
         var sink = new JsonLinesSink(stdout, stderr);
         using var store = new SqliteSessionStore(paths.Database);
         using var http = ProviderFactory.CreateHttpClient();
-        var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt());
+        var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer(options.Elicitation));
 
         AgentSession session;
         try
@@ -70,6 +71,7 @@ static class RunCommand
         using (session)
         {
             sink.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
+            await session.StartAsync(options.Resume is not null ? "resume" : "startup", cancel.Token);
             var result = await session.RunAsync(prompt, cancel.Token, limits: options.Limits);
             await stdout.FlushAsync();
             return result.ExitCode;
@@ -100,6 +102,7 @@ sealed class RunOptions
     public string? Resume { get; private set; }
     public string Cwd { get; private set; } = Directory.GetCurrentDirectory();
     public RunLimits Limits { get; } = new();
+    public string Elicitation { get; private set; } = "decline";
 
     public static RunOptions Parse(string[] args)
     {
@@ -124,6 +127,9 @@ sealed class RunOptions
                     options.Limits.MaxWallTime = Duration.TryParse(Value(), out var wall) ? wall : throw new UsageException("--max-wall-time takes a duration such as 45m, 90s or 2h.");
                     break;
                 case "--max-tool-calls": options.Limits.MaxToolCalls = Count(Value(), "--max-tool-calls"); break;
+                case "--elicitation":
+                    options.Elicitation = Value() is var answer && answer is "decline" or "cancel" ? answer : throw new UsageException("--elicitation takes decline or cancel.");
+                    break;
                 case "--max-steps": options.Limits.MaxSteps = Count(Value(), "--max-steps"); break;
                 default: throw new UsageException($"unknown argument {args[i]}.");
             }

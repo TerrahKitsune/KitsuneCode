@@ -1,9 +1,12 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Hooks;
+using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Logging;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Storage;
@@ -21,6 +24,8 @@ public sealed class SessionServices
     public required Func<AgentProfile, AgentSession, ToolBox> Tools { get; init; }
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
     public int ProcessId { get; init; } = Environment.ProcessId;
+    /// <summary>Answers MCP elicitations; headless declines.</summary>
+    public IElicitationHandler Elicitation { get; init; } = new FixedElicitationAnswer("decline");
 }
 
 /// <summary>How a run ended.</summary>
@@ -61,6 +66,10 @@ public sealed class AgentSession : IDisposable
     /// <summary>"Always allow" answers and the repeat guard, for the life of this session.</summary>
     public SessionPermissions Permissions { get; } = new();
     public FileReadTracker FilesRead { get; } = new();
+    public McpServers Mcp { get; }
+    public HookRunner Hooks { get; private set; } = null!;
+    /// <summary>What SessionStart hooks added; sent after the system prompt.</summary>
+    public string? HookContext { get; private set; }
 
     AgentSession(SessionServices services, SessionInfo info, IRunEventSink sink, List<Message> messages)
     {
@@ -70,6 +79,7 @@ public sealed class AgentSession : IDisposable
         _messages = messages;
         Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
         LastUsage = services.Store.Usage(info.Id).LastOrDefault();
+        Mcp = new McpServers(services.Config.Mcp, info.Folder, services.Elicitation, Log);
     }
 
     /// <summary>Starts a new session in <paramref name="folder"/>.</summary>
@@ -108,7 +118,18 @@ public sealed class AgentSession : IDisposable
         Info.LivePid = _services.ProcessId;
     }
 
-    public void Dispose() => _services.Store.Release(Id, _services.ProcessId);
+    public void Dispose()
+    {
+        Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _services.Store.Release(Id, _services.ProcessId);
+    }
+
+    /// <summary>Emits a notice for the user (shown in the UI, on stderr headless) and logs it.</summary>
+    public void Notify(string message)
+    {
+        Log.Write(message);
+        _sink.Emit(new Notice(message));
+    }
 
     // ---- agent, model, effort
 
@@ -140,6 +161,7 @@ public sealed class AgentSession : IDisposable
         Model = new ModelRef(model, modelConfig.Provider, modelConfig.Id);
         ReasoningEffort = effort;
         _tools = _services.Tools(Agent, this);
+        Hooks = new HookRunner(agentConfig, Log);
         _services.Store.SaveAgentSnapshot(Id, Agent.Snapshot);
         Info.LastAgent = Agent.Name;
         Info.LastModel = model;
@@ -162,8 +184,10 @@ public sealed class AgentSession : IDisposable
         if (effective.MaxWallTime is { } maxWallTime) wallClock.CancelAfter(maxWallTime);
         var token = wallClock.Token;
         string finish = "stop";
+        int stopContinues = 0;
         try
         {
+            await _tools.PrepareAsync(token);
             AddUserMessage(prompt, synthetic);
             while (true)
             {
@@ -172,8 +196,19 @@ public sealed class AgentSession : IDisposable
                 totals.Steps++;
                 var reply = await CallModelAsync(totals, token);
                 finish = reply.Finish ?? "stop";
-                if (!reply.ToolCalls.Any()) break;
-                await RunToolsAsync(reply, totals, effective.MaxToolCalls, token);
+                if (reply.ToolCalls.Any())
+                {
+                    stopContinues = 0;
+                    await RunToolsAsync(reply, totals, effective.MaxToolCalls, token);
+                    continue;
+                }
+                if (await StopHookAsync(reply, stopContinues > 0, token) is not { } next) break;
+                if (++stopContinues > MaxStopContinues)
+                {
+                    Notify($"A Stop hook asked to continue {MaxStopContinues} times in a row without a tool call; the run ends here.");
+                    break;
+                }
+                AddUserMessage(next, synthetic: true);
             }
             return Done(finish, ExitCode.Ok);
         }
@@ -233,6 +268,76 @@ public sealed class AgentSession : IDisposable
         return line.Length <= 60 ? line : line[..57] + "...";
     }
 
+    // ---- hooks
+
+    /// <summary>How many Stop-hook continues in a row (with no tool call in between) a run allows.</summary>
+    public const int MaxStopContinues = 5;
+
+    /// <summary>
+    /// Runs the SessionStart hooks (source <c>startup</c>, <c>resume</c> or <c>compact</c>). Their context replaces any
+    /// earlier one and is sent after the system prompt from the next call on.
+    /// </summary>
+    public async Task StartAsync(string source, CancellationToken cancellationToken)
+    {
+        if (!Hooks.Has("SessionStart")) return;
+        var input = HookInput("SessionStart");
+        input["source"] = source;
+        var outcome = await Hooks.RunAsync("SessionStart", input, null, cancellationToken);
+        HookContext = outcome.AdditionalContext;
+        if (HookContext is not null) Log.Write($"SessionStart ({source}) added {HookContext.Length} chars of context");
+    }
+
+    /// <summary>The fields every hook gets.</summary>
+    public JsonObject HookInput(string hookEvent) => new()
+    {
+        ["session_id"] = Id, ["cwd"] = WorkingFolder, ["hook_event_name"] = hookEvent,
+        ["timestamp"] = DateTimeOffset.UtcNow.ToString("O"), ["agent"] = Agent.Name, ["model"] = Model.Name,
+    };
+
+    /// <summary>The system prompt as sent: the agent's, then what SessionStart hooks added.</summary>
+    public string SystemPrompt => HookContext is null ? Agent.SystemPrompt : $"{Agent.SystemPrompt}\n\n{HookContext}".TrimStart();
+
+    async Task<string?> StopHookAsync(Message reply, bool active, CancellationToken cancellationToken)
+    {
+        if (!Hooks.Has("Stop")) return null;
+        var input = HookInput("Stop");
+        input["last_assistant_message"] = reply.Text;
+        input["stop_hook_active"] = active;
+        input["finish_reason"] = reply.Finish;
+        var outcome = await Hooks.RunAsync("Stop", input, null, cancellationToken);
+        return outcome.Block ? outcome.Reason : null;
+    }
+
+    async Task<ToolResult?> PreToolUseAsync(ToolCallPart call, CancellationToken cancellationToken)
+    {
+        if (!Hooks.Has("PreToolUse")) return null;
+        var outcome = await Hooks.RunAsync("PreToolUse", ToolHookInput("PreToolUse", call), call.Tool, cancellationToken);
+        return outcome.Block ? ToolResult.Deny(outcome.Reason!) : null;
+    }
+
+    async Task<ToolResult> PostToolUseAsync(ToolCallPart call, ToolResult result, CancellationToken cancellationToken)
+    {
+        if (result.Denied) return result;
+        string hookEvent = result.IsError ? "PostToolUseFailure" : "PostToolUse";
+        if (!Hooks.Has(hookEvent)) return result;
+        var input = ToolHookInput(hookEvent, call);
+        if (result.IsError) input["error"] = result.Output;
+        else input["tool_response"] = new JsonObject { ["llmContent"] = new JsonArray(new JsonObject { ["text"] = result.Output }) };
+        var outcome = await Hooks.RunAsync(hookEvent, input, call.Tool, cancellationToken);
+        if (outcome.AdditionalContext is not { } context) return result;
+        call.HookChanged = true;
+        return result with { Output = $"{result.Output}\n\n{context}" };
+    }
+
+    JsonObject ToolHookInput(string hookEvent, ToolCallPart call)
+    {
+        var input = HookInput(hookEvent);
+        input["tool_name"] = call.Tool;
+        input["tool_input"] = call.Input.ValueKind == JsonValueKind.Undefined ? new JsonObject() : JsonNode.Parse(call.Input.GetRawText());
+        input["tool_use_id"] = call.CallId;
+        return input;
+    }
+
     /// <summary>The messages the model sees: complete ones only; incomplete and interrupted replies stay in storage.</summary>
     public IReadOnlyList<Message> Context() =>
         [.. _messages.Where(m => m.State == MessageState.Complete)];
@@ -245,7 +350,7 @@ public sealed class AgentSession : IDisposable
             var reply = new StreamingReply(this);
             try
             {
-                var request = new ChatRequest(Model, ModelConfig, Agent.SystemPrompt, Context(), _tools.Definitions, EffectiveEffort);
+                var request = new ChatRequest(Model, ModelConfig, SystemPrompt, Context(), _tools.Definitions, EffectiveEffort);
                 var provider = _services.Providers.For(Model.Provider);
                 var timer = new CallTimer();
                 await foreach (var e in provider.StreamAsync(request, cancellationToken))
@@ -341,16 +446,23 @@ public sealed class AgentSession : IDisposable
     {
         if (call.RawInput is not null)
             return ToolResult.Error($"The arguments for {call.Tool} were not valid JSON: {call.RawInput}");
+        if (await PreToolUseAsync(call, cancellationToken) is { } denied)
+        {
+            call.HookChanged = true;
+            return denied;
+        }
         var context = new ToolContext { SessionId = Id, WorkingFolder = WorkingFolder, SessionLogDir = LogDir, CallId = call.CallId };
+        ToolResult result;
         try
         {
-            return await _tools.RunAsync(call.Tool, call.Input, context, cancellationToken);
+            result = await _tools.RunAsync(call.Tool, call.Input, context, cancellationToken);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Log.Write($"tool {call.Tool} threw", e);
-            return ToolResult.Error($"{call.Tool} failed: {e.Message}");
+            result = ToolResult.Error($"{call.Tool} failed: {e.Message}");
         }
+        return await PostToolUseAsync(call, result, cancellationToken);
     }
 
     RunLimits EffectiveLimits(RunLimits? overrides) => new()

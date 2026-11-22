@@ -8,27 +8,24 @@ namespace KitsuneCode.Core.Tools;
 /// An agent's tools with its permissions applied: only listed tools are offered; each call passes the repeat guard,
 /// the tool's allow/ask/deny (bash patterns included) and <c>externalPaths</c>; results are cut to the output limits.
 /// </summary>
-public sealed class GatedToolBox : ToolBox
+public sealed class GatedToolBox(
+    AgentConfig agent, Func<IEnumerable<ITool>> available, SessionPermissions session, IPermissionPrompt prompt,
+    Func<CancellationToken, Task>? prepare = null) : ToolBox(available)
 {
-    readonly AgentConfig _agent;
-    readonly SessionPermissions _session;
-    readonly IPermissionPrompt _prompt;
-    readonly Dictionary<string, ITool> _offered;
+    readonly AgentConfig _agent = agent;
+    readonly SessionPermissions _session = session;
+    readonly IPermissionPrompt _prompt = prompt;
 
     public GatedToolBox(AgentConfig agent, IEnumerable<ITool> available, SessionPermissions session, IPermissionPrompt prompt)
-        : this(agent, [.. available.Where(t => PermissionRules.For(agent.Tools, t.Name) is not null)], session, prompt) { }
+        : this(agent, () => available, session, prompt) { }
 
-    GatedToolBox(AgentConfig agent, List<ITool> offered, SessionPermissions session, IPermissionPrompt prompt) : base(offered)
-    {
-        _agent = agent;
-        _session = session;
-        _prompt = prompt;
-        _offered = offered.ToDictionary(t => t.Name);
-    }
+    protected override IEnumerable<ITool> Offered => base.Offered.Where(t => PermissionRules.For(_agent.Tools, t.Name) is not null);
+
+    public override Task PrepareAsync(CancellationToken cancellationToken) => prepare?.Invoke(cancellationToken) ?? Task.CompletedTask;
 
     public override async Task<ToolResult> RunAsync(string tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
-        if (!_offered.TryGetValue(tool, out var implementation))
+        if (Find(tool) is not { } implementation)
             return await base.RunAsync(tool, input, context, cancellationToken);
 
         if (_agent.RepeatLimit > 0 && _session.CountRepeat(tool, input) >= _agent.RepeatLimit)

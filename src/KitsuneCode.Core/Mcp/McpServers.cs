@@ -1,0 +1,192 @@
+using System.Text;
+using System.Text.Json;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Logging;
+using KitsuneCode.Core.Tools;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+
+namespace KitsuneCode.Core.Mcp;
+
+public enum McpServerState { NotStarted, Connecting, Connected, Failed }
+
+public sealed record McpServerStatus(string Name, McpTransport Transport, McpServerState State, int ToolCount, string? Error);
+
+/// <summary>Answers an MCP server's elicitation (a form for the user).</summary>
+public interface IElicitationHandler
+{
+    ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken);
+}
+
+/// <summary>Headless: answers every elicitation at once with a fixed action (decline by default).</summary>
+public sealed class FixedElicitationAnswer(string action) : IElicitationHandler
+{
+    public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(new ElicitResult { Action = action });
+}
+
+/// <summary>
+/// A session's MCP servers. A server is connected the first time an agent that lists its tools runs, and stays
+/// connected for the session; stdio servers are children of this process and so live in the session's job.
+/// Tools are named <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.
+/// </summary>
+public sealed class McpServers(McpConfig config, string workingFolder, IElicitationHandler elicitation, FileLog log) : IAsyncDisposable
+{
+    readonly Dictionary<string, Server> _servers = config.Servers.ToDictionary(s => s.Key, s => new Server(s.Key, s.Value));
+
+    public IReadOnlyList<McpServerStatus> Status() =>
+        [.. _servers.Values.Select(s => new McpServerStatus(s.Name, s.Config.Type, s.State, s.Tools.Count, s.Error))];
+
+    /// <summary>The tools of every connected server, as they stand now.</summary>
+    public IEnumerable<ITool> Tools => _servers.Values.Where(s => s.State == McpServerState.Connected).SelectMany(s => s.Tools.Values);
+
+    /// <summary>Connects the servers whose tools the agent's <c>tools</c> map could match. Failures are recorded, not thrown.</summary>
+    public async Task EnsureConnectedAsync(AgentConfig agent, Action<string> notice, CancellationToken cancellationToken)
+    {
+        foreach (var server in _servers.Values.Where(s => s.State == McpServerState.NotStarted && Wanted(agent, s.Name)))
+        {
+            await ConnectAsync(server, agent.EnvRemove, cancellationToken);
+            if (server.State == McpServerState.Failed) notice($"MCP server {server.Name} failed to start: {server.Error}");
+        }
+    }
+
+    public async Task<McpServerStatus> ReconnectAsync(string name, AgentConfig agent, CancellationToken cancellationToken)
+    {
+        var server = _servers.TryGetValue(name, out var s) ? s : throw new ArgumentException($"No MCP server named {name}.");
+        await server.DisposeClientAsync();
+        await ConnectAsync(server, agent.EnvRemove, cancellationToken);
+        return Status().Single(st => st.Name == name);
+    }
+
+    static bool Wanted(AgentConfig agent, string server) =>
+        agent.Tools.Keys.Any(k => k.StartsWith($"mcp__{server}__", StringComparison.Ordinal)
+            || (k.Contains('*') && PermissionRules.Wildcard(k).IsMatch($"mcp__{server}__x")));
+
+    async Task ConnectAsync(Server server, IReadOnlyCollection<string> envRemove, CancellationToken cancellationToken)
+    {
+        server.State = McpServerState.Connecting;
+        server.Error = null;
+        try
+        {
+            var options = new McpClientOptions
+            {
+                Handlers = new McpClientHandlers
+                {
+                    ElicitationHandler = (request, ct) => elicitation.ElicitAsync(server.Name, request!, ct),
+                },
+            };
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(server.Config.TimeoutMs));
+            server.Client = await McpClient.CreateAsync(Transport(server, envRemove), options, cancellationToken: timeout.Token);
+            server.Client.RegisterNotificationHandler(NotificationMethods.ToolListChangedNotification, async (_, ct) => await RefreshToolsAsync(server, ct));
+            await RefreshToolsAsync(server, timeout.Token);
+            server.State = McpServerState.Connected;
+            log.Write($"mcp {server.Name}: connected, {server.Tools.Count} tools");
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            server.State = McpServerState.Failed;
+            server.Error = e is OperationCanceledException ? $"no answer within {server.Config.TimeoutMs} ms" : e.Message;
+            log.Write($"mcp {server.Name}: failed", e);
+            await server.DisposeClientAsync();
+        }
+    }
+
+    IClientTransport Transport(Server server, IReadOnlyCollection<string> envRemove)
+    {
+        var c = server.Config;
+        if (c.Type == McpTransport.Http)
+            return new HttpClientTransport(new HttpClientTransportOptions { Name = server.Name, Endpoint = new Uri(c.Url!), TransportMode = HttpTransportMode.StreamableHttp });
+
+        var env = new Dictionary<string, string?>();
+        foreach (var name in envRemove) env[name] = null;
+        foreach (var (name, value) in c.Env) env[name] = SecretRef.TryParse(value, out var secret) ? secret!.Resolve() : value;
+        return new StdioClientTransport(new StdioClientTransportOptions
+        {
+            Name = server.Name,
+            Command = KitsunePaths.Expand(c.Command!),
+            Arguments = [.. c.Args.Select(KitsunePaths.Expand)],
+            WorkingDirectory = workingFolder,
+            EnvironmentVariables = env,
+            StandardErrorLines = line => log.Write($"mcp {server.Name} stderr: {line}"),
+        });
+    }
+
+    async Task RefreshToolsAsync(Server server, CancellationToken cancellationToken)
+    {
+        if (server.Client is not { } client) return;
+        var tools = await client.ListToolsAsync(cancellationToken: cancellationToken);
+        server.Tools = tools.ToDictionary(t => $"mcp__{server.Name}__{t.Name}", t => new McpTool(server, t));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var server in _servers.Values) await server.DisposeClientAsync();
+    }
+
+    sealed class Server(string name, McpServerConfig config)
+    {
+        public string Name { get; } = name;
+        public McpServerConfig Config { get; } = config;
+        public McpServerState State { get; set; }
+        public string? Error { get; set; }
+        public McpClient? Client { get; set; }
+        public Dictionary<string, McpTool> Tools { get; set; } = [];
+
+        public async Task DisposeClientAsync()
+        {
+            Tools = [];
+            if (Client is { } client)
+            {
+                Client = null;
+                try { await client.DisposeAsync(); } catch (Exception) { /* a dead server can't be closed cleanly */ }
+            }
+        }
+    }
+
+    /// <summary>One MCP tool. Its result text is the concatenated text content; other content is named in brackets.</summary>
+    sealed class McpTool(Server server, McpClientTool tool) : ITool
+    {
+        public string Name { get; } = $"mcp__{server.Name}__{tool.Name}";
+        public string Description => tool.Description ?? "";
+        public JsonElement Parameters => tool.JsonSchema;
+
+        public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
+        {
+            if (server.Client is not { } client) return ToolResult.Error($"MCP server {server.Name} is not connected.");
+            var arguments = input.ValueKind == JsonValueKind.Object
+                ? input.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone())
+                : [];
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(server.Config.TimeoutMs));
+            CallToolResult result;
+            try
+            {
+                result = await client.CallToolAsync(tool.Name, arguments, cancellationToken: timeout.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return ToolResult.Error($"{Name} gave no answer within {server.Config.TimeoutMs} ms.");
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                return ToolResult.Error($"{Name} failed: {e.Message}");
+            }
+            var text = new StringBuilder();
+            foreach (var block in result.Content)
+            {
+                if (text.Length > 0) text.Append('\n');
+                text.Append(block switch
+                {
+                    TextContentBlock t => t.Text,
+                    ImageContentBlock i => $"[image {i.MimeType}]",
+                    AudioContentBlock a => $"[audio {a.MimeType}]",
+                    EmbeddedResourceBlock r => $"[resource {r.Resource.Uri}]",
+                    ResourceLinkBlock l => $"[resource link {l.Uri}]",
+                    _ => $"[{block.Type}]",
+                });
+            }
+            return new ToolResult(text.ToString(), result.IsError == true);
+        }
+    }
+}
