@@ -478,10 +478,11 @@ public sealed partial class AgentSession : IDisposable
             _pendingChars += result.Output.Length;
             call.Truncated = result.Truncated;
             call.FullOutputPath = result.FullOutputPath;
+            call.Images = [.. result.Images];
             call.Status = result.Denied ? ToolStatus.Denied : result.IsError ? ToolStatus.Error : ToolStatus.Ok;
             _services.Store.UpdateMessage(reply);
             if (call.StartedAt is not null)
-                _sink.Emit(new ToolFinished(call.CallId, call.Tool, call.Status.ToString().ToLowerInvariant(), call.Output, call.Truncated, ms));
+                _sink.Emit(new ToolFinished(call.CallId, call.Tool, call.Status.ToString().ToLowerInvariant(), call.Output, call.Truncated, ms) { Images = call.Images });
         }
     }
 

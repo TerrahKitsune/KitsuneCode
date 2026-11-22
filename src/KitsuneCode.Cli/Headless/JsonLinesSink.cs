@@ -62,6 +62,11 @@ sealed class JsonLinesSink(TextWriter stdout, TextWriter stderr) : IRunEventSink
             },
             _ => new JsonObject { ["type"] = e.GetType().Name },
         };
+        if (e is ToolFinished { Images.Count: > 0 } finished)
+            json["images"] = new JsonArray([.. finished.Images.Select(i => (JsonNode)new JsonObject
+            {
+                ["path"] = i.Path, ["mimeType"] = i.MimeType, ["width"] = i.Width, ["height"] = i.Height,
+            })]);
         json["ts"] = e.Ts.ToString("O");
         return json;
     }

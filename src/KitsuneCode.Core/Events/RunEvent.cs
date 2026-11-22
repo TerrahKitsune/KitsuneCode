@@ -19,7 +19,10 @@ public sealed record TextDelta(string Text) : RunEvent;
 
 public sealed record ToolStarted(string CallId, string Tool, JsonElement Input) : RunEvent;
 
-public sealed record ToolFinished(string CallId, string Tool, string Status, string Output, bool Truncated, long Ms) : RunEvent;
+public sealed record ToolFinished(string CallId, string Tool, string Status, string Output, bool Truncated, long Ms) : RunEvent
+{
+    public IReadOnlyList<Tools.ToolImage> Images { get; init; } = [];
+}
 
 public sealed record UsageReported(UsageRecord Usage) : RunEvent;
 

@@ -44,7 +44,8 @@ Times are UTC ISO 8601 with milliseconds. Fields whose value is unknown are `nul
         { "type": "reasoning", "text": "…", "signature": null, "redacted": null },
         { "type": "tool", "callId": "…", "tool": "read", "input": { }, "rawInput": null, "output": "…",
           "status": "ok | error | denied", "startedAt": "…", "durationMs": 12,
-          "hookChanged": false, "truncated": false, "fullOutputPath": null },
+          "hookChanged": false, "truncated": false, "fullOutputPath": null,
+          "images": [ { "path": "…\images\<callId>-1.png", "mimeType": "image/png", "width": 240, "height": 160, "bytes": 4120 } ] },
         { "type": "compaction", "trigger": "auto | manual | overflow", "summary": "…", "keepFromSeq": 7 }
       ]
     }

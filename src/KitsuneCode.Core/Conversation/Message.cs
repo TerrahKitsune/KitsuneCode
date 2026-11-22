@@ -76,6 +76,8 @@ public sealed class ToolCallPart : Part
     public bool Truncated { get; set; }
     /// <summary>The untruncated output, saved in the session's log folder.</summary>
     public string? FullOutputPath { get; set; }
+    /// <summary>Images the tool returned, saved in the session's log folder.</summary>
+    public List<Tools.ToolImage> Images { get; set; } = [];
 }
 
 /// <summary>

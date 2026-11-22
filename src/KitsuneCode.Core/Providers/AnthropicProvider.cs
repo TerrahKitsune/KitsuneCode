@@ -217,13 +217,24 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
             foreach (var c in m.ToolCalls)
                 UserContent().Add(new JsonObject
                 {
-                    ["type"] = "tool_result", ["tool_use_id"] = c.CallId, ["content"] = c.Output,
+                    ["type"] = "tool_result", ["tool_use_id"] = c.CallId, ["content"] = ToolResultContent(c, request.Config.Vision),
                     ["is_error"] = c.Status != ToolStatus.Ok,
                 });
         }
         // Cache the conversation so far: a breakpoint on the last block of the last message.
         if (messages.LastOrDefault()?["content"] is JsonArray { Count: > 0 } last) last[^1]!["cache_control"] = Ephemeral();
         return messages;
+    }
+
+    /// <summary>A tool result's content: its text, and for a vision model image blocks with the images.</summary>
+    static JsonNode ToolResultContent(ToolCallPart call, bool vision)
+    {
+        if (!vision || call.Images.Count == 0) return JsonValue.Create(call.Output);
+        var sendable = ToolImages.For(call);
+        var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = sendable.Text });
+        foreach (var (mime, data) in sendable.Images)
+            content.Add(new JsonObject { ["type"] = "image", ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = mime, ["data"] = data } });
+        return content;
     }
 
     ProviderException ConnectionFailure(HttpRequestException e) =>

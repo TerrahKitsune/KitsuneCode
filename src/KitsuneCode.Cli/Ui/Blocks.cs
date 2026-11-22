@@ -62,6 +62,7 @@ public sealed class TranscriptBuilder(List<Block> blocks)
                 if (call is null) return false;
                 call.Status = $"{StatusMark(f.Status)} {f.Ms:N0} ms{(f.Truncated ? " · truncated" : "")}";
                 call.Body.Append("\n── result ──\n").Append(ForDisplay(f.Output));
+                foreach (var image in f.Images) call.Body.Append($"\n[image {image.Size}]");
                 return true;
             case UsageReported u when u.Usage.Finish == "length":
                 Notice("Reply cut off by the output limit.");
@@ -109,6 +110,7 @@ public sealed class TranscriptBuilder(List<Block> blocks)
                     case ToolCallPart c:
                         var tool = Add(new Block(BlockKind.Tool, ToolTitle(c.Tool, c.Input)) { CallId = c.CallId, Status = $"{StatusMark(c.Status.ToString().ToLowerInvariant())} {c.Ms ?? 0:N0} ms" });
                         tool.Body.Append(Pretty(c.Input)).Append("\n── result ──\n").Append(ForDisplay(c.Output));
+                        foreach (var image in c.Images) tool.Body.Append($"\n[image {image.Size}]");
                         break;
                     case CompactionPart k:
                         var compacted = Add(new Block(BlockKind.Compaction, $"Compacted ({k.Trigger})") { Status = $"{k.Summary.Length:N0} chars" });

@@ -163,7 +163,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             }
             messages.Add(assistant);
             foreach (var c in calls)
-                messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = c.CallId, ["content"] = c.Output });
+                messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = c.CallId, ["content"] = ToolContent(c, request.Config.Vision) });
         }
 
         var body = new JsonObject
@@ -188,6 +188,20 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         if (request.ReasoningEffort is { } effort)
             body["chat_template_kwargs"] = new JsonObject { ["reasoning_effort"] = effort };
         return body;
+    }
+
+    /// <summary>
+    /// A tool result as llama.cpp takes it: plain text, or for a vision model text plus <c>image_url</c> parts with
+    /// <c>data:</c> URIs (llama.cpp accepts images inside the <c>tool</c> message itself).
+    /// </summary>
+    static JsonNode ToolContent(ToolCallPart call, bool vision)
+    {
+        if (!vision || call.Images.Count == 0) return JsonValue.Create(call.Output);
+        var sendable = ToolImages.For(call);
+        var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = sendable.Text });
+        foreach (var (mime, data) in sendable.Images)
+            content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{data}" } });
+        return content;
     }
 
     static string ArgumentsText(ToolCallPart call) =>

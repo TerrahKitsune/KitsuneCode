@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Storage;
+using KitsuneCode.Core.Tools;
 using Microsoft.Data.Sqlite;
 
 namespace KitsuneCode.Storage.Sqlite;
@@ -307,6 +308,7 @@ static class PartCodec
             ["rawInput"] = c.RawInput, ["status"] = c.Status.ToString().ToLowerInvariant(),
             ["startedAt"] = c.StartedAt?.ToString("O"), ["ms"] = c.Ms, ["hookChanged"] = c.HookChanged,
             ["truncated"] = c.Truncated, ["fullOutputPath"] = c.FullOutputPath,
+            ["images"] = c.Images.Count == 0 ? null : JsonSerializer.SerializeToNode(c.Images, Options),
         }.ToJsonString()),
         CompactionPart k => ("compaction", k.Summary, new JsonObject { ["trigger"] = k.Trigger, ["keepFromSeq"] = k.KeepFromSeq }.ToJsonString()),
         _ => throw new NotSupportedException(part.GetType().Name),
@@ -327,6 +329,7 @@ static class PartCodec
                 StartedAt = d["startedAt"] is { } at ? DateTimeOffset.Parse((string)at!, CultureInfo.InvariantCulture) : null,
                 Ms = (long?)d["ms"], HookChanged = (bool?)d["hookChanged"] ?? false, Truncated = (bool?)d["truncated"] ?? false,
                 FullOutputPath = (string?)d["fullOutputPath"],
+                Images = d["images"] is JsonArray images ? images.Deserialize<List<ToolImage>>(Options)! : [],
             },
             "compaction" => new CompactionPart { Id = id, Summary = text, Trigger = (string?)d?["trigger"] ?? "manual", KeepFromSeq = (int?)d?["keepFromSeq"] ?? 0 },
             _ => throw new NotSupportedException($"unknown part kind '{kind}'"),

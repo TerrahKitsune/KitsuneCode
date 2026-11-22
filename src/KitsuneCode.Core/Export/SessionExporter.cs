@@ -84,6 +84,10 @@ public static class SessionExporter
             ["rawInput"] = c.RawInput, ["output"] = c.Output, ["status"] = c.Status.ToString().ToLowerInvariant(),
             ["startedAt"] = c.StartedAt is { } s ? Time(s) : null, ["durationMs"] = c.Ms, ["hookChanged"] = c.HookChanged,
             ["truncated"] = c.Truncated, ["fullOutputPath"] = c.FullOutputPath,
+            ["images"] = new JsonArray([.. c.Images.Select(i => (JsonNode)new JsonObject
+            {
+                ["path"] = i.Path, ["mimeType"] = i.MimeType, ["width"] = i.Width, ["height"] = i.Height, ["bytes"] = i.Bytes,
+            })]),
         },
         CompactionPart k => new JsonObject { ["type"] = "compaction", ["trigger"] = k.Trigger, ["summary"] = k.Summary, ["keepFromSeq"] = k.KeepFromSeq },
         _ => throw new NotSupportedException(part.GetType().Name),
