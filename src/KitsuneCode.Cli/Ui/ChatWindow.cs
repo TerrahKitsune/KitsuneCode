@@ -179,6 +179,7 @@ sealed partial class ChatWindow : Window
             int count = _completionItems.Count;
             int index = (_completions.SelectedItem ?? 0) + (key == Key.CursorUp ? -1 : 1);
             _completions.SelectedItem = (index + count) % count;
+            _completionMoved = true;
             key.Handled = true;
         }
         else if (key == Key.Tab && _completions.Visible)
@@ -197,7 +198,8 @@ sealed partial class ChatWindow : Window
         else if (key == Key.Enter)
         {
             key.Handled = true;
-            Submit();
+            if (_completions.Visible) TakeCompletion();
+            else Submit();
         }
         else if (key == Key.Enter.WithShift)
         {
@@ -215,6 +217,31 @@ sealed partial class ChatWindow : Window
             key.Handled = true;
             if (_app.Clipboard is { } clipboard && clipboard.TryGetClipboardData(out var text) && !string.IsNullOrEmpty(text)) Insert(text);
         }
+    }
+
+    /// <summary>Commands that can't run without an argument: Enter on them fills in the name and waits for the rest.</summary>
+    static readonly string[] NeedsArgument = ["/title"];
+
+    bool _completionMoved;
+
+    /// <summary>
+    /// Enter while the completion list shows takes the highlighted entry (the first unless the user moved, or the one typed in
+    /// full) instead of sending the partial text: it runs at once, or for a command that needs an argument it fills in
+    /// the name and a space.
+    /// </summary>
+    void TakeCompletion()
+    {
+        string typed = _input.Text.Trim();
+        string highlighted = _completionItems[_completions.SelectedItem ?? 0].Split(' ')[0];
+        string chosen = !_completionMoved && _completionItems.Select(i => i.Split(' ')[0]).FirstOrDefault(n => n.Equals(typed, StringComparison.OrdinalIgnoreCase)) is { } exact ? exact : highlighted;
+        if (NeedsArgument.Contains(chosen, StringComparer.OrdinalIgnoreCase))
+        {
+            _input.Text = chosen + " ";
+            _input.CaretOffset = _input.Text.Length;
+            return;
+        }
+        _input.Text = chosen;
+        Submit();
     }
 
     /// <summary>Lines the input shows, wrapped lines included.</summary>
@@ -247,6 +274,7 @@ sealed partial class ChatWindow : Window
         {
             _completions.Height = Math.Min(_completionItems.Count, 8);
             _completions.SelectedItem = 0;
+            _completionMoved = false;
         }
         ResizeInput();
     }

@@ -253,6 +253,29 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void Enter_on_the_completion_list_runs_the_highlighted_command_or_fills_in_one_that_needs_an_argument()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/se", enter: false);
+            await OnUi(app, () => app.InjectKey(Key.Enter));
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("No sessions in")), "/sessions to run");
+            await Until(app, () => window.Input.Text == "", "the input to be cleared");
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Body.ToString().StartsWith("Unknown command"));
+
+            await Type(app, "/he", enter: false);
+            await OnUi(app, () => app.InjectKey(Key.Enter));
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("/compact")), "/help to run");
+
+            await Type(app, "/ti", enter: false);
+            await OnUi(app, () => app.InjectKey(Key.Enter));
+            await Until(app, () => window.Input.Text == "/title ", "/title to be filled in");
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Body.ToString().Contains("needs an argument"));
+        });
+    }
+
+    [Fact]
     public void Esc_twice_cancels_a_run()
     {
         using var h = new SessionHarness();
