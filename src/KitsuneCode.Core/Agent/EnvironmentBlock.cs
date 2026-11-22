@@ -10,16 +10,24 @@ namespace KitsuneCode.Core.Agent;
 /// </summary>
 public static class EnvironmentBlock
 {
-    public static string Build(string workingFolder, string shellName, ModelConfig model, ProviderType provider, DateTimeOffset now) => $"""
+    public static string Build(string workingFolder, string shellName, ModelConfig model, ProviderType provider, string? loadedModelName, DateTimeOffset now) => $"""
         Date: {now:yyyy-MM-dd}
         Working folder: {workingFolder}
         System: {SystemName()}, shell: {shellName}
-        Model: {ModelLine(model, provider)}
+        Model: {ModelLine(model, provider, loadedModelName)}
         Git: {GitLine(workingFolder)}
         """;
 
-    public static string ModelLine(ModelConfig model, ProviderType provider) =>
-        $"You are {(string.IsNullOrWhiteSpace(model.Name) ? model.Id : model.Name)}, running on {(provider == ProviderType.Anthropic ? "Anthropic" : "llama.cpp")}.";
+    /// <summary>
+    /// The model's name, in order: the configured name, the model the llama.cpp server reports, the Anthropic model
+    /// id. Without one the line says the model is unspecified; the config alias is never offered as a name.
+    /// </summary>
+    public static string ModelLine(ModelConfig model, ProviderType provider, string? loadedModelName)
+    {
+        string kind = provider == ProviderType.Anthropic ? "Anthropic" : "llama.cpp";
+        string? name = new[] { model.Name, provider == ProviderType.Anthropic ? model.Id : loadedModelName }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+        return name is null ? $"unspecified model, running on {kind}." : $"You are {name}, running on {kind}.";
+    }
 
     static string SystemName()
     {

@@ -196,6 +196,34 @@ public class OpenAIProviderTests
         Assert.Equal(TimeSpan.Zero, error.RetryAfter);
     }
 
+    [Theory]
+    [InlineData("""{"model_path":"C:\\AI\\Models\\Qwen3.8-27B-UD-Q4_K_M.gguf","model_alias":"local"}""", "Qwen3.8-27B-UD-Q4_K_M")]
+    [InlineData("""{"model_path":"/models/llama-3.1-8b.GGUF"}""", "llama-3.1-8b")]
+    [InlineData("""{"model_path":"plain-name"}""", "plain-name")]
+    [InlineData("""{"model_alias":"local"}""", null)]
+    [InlineData("""{"model_path":""}""", null)]
+    public async Task The_loaded_model_is_the_gguf_file_name_from_props_at_the_server_root(string props, string? expected)
+    {
+        var http = new FakeHttp().Respond(HttpStatusCode.OK, props);
+        var provider = new OpenAIProvider("llama", Llama, http.Client());
+
+        Assert.Equal(expected, await provider.LoadedModelNameAsync(CancellationToken.None));
+        Assert.Equal("http://127.0.0.1:9931/props", http.Requests[0].RequestUri!.ToString());
+    }
+
+    [Fact]
+    public async Task The_props_request_carries_the_api_key_and_an_error_status_says_nothing()
+    {
+        using var dir = new TempDir();
+        var http = new FakeHttp().Respond(HttpStatusCode.Unauthorized, "{}").Respond(HttpStatusCode.OK, """{"model_path":"m.gguf"}""");
+        var keyed = new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://127.0.0.1:9931/v1", ApiKey = SecretRef.Parse($"{{file:{dir.File("key.txt", "test-key")}}}") };
+        var provider = new OpenAIProvider("llama", keyed, http.Client());
+
+        Assert.Null(await provider.LoadedModelNameAsync(CancellationToken.None));
+        Assert.Equal("m", await provider.LoadedModelNameAsync(CancellationToken.None));
+        Assert.Equal("Bearer", http.Requests[0].Headers.Authorization!.Scheme);
+    }
+
     [Fact]
     public async Task A_stream_that_stops_early_is_a_retryable_drop()
     {

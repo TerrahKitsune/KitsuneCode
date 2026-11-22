@@ -14,6 +14,13 @@ public interface IChatProvider
     IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, CancellationToken cancellationToken);
 }
 
+/// <summary>A provider whose server can say which model it has loaded (llama.cpp).</summary>
+public interface ILoadedModelLookup
+{
+    /// <summary>The loaded model's name, or null when the server doesn't report one. Throws when the server can't be asked.</summary>
+    Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// One model call. <see cref="Messages"/> is the context as the agent loop decided it (compaction applied); each
 /// provider decides which reasoning to send back, from <see cref="Model"/> and its own rules.

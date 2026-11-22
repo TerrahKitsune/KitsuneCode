@@ -10,10 +10,20 @@ using KitsuneCode.Storage.Sqlite;
 namespace KitsuneCode.Tests.Agent;
 
 /// <summary>A provider that plays back scripted calls and keeps every request.</summary>
-sealed class ScriptedProvider : IChatProvider, IProviderFactory
+sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLookup
 {
     readonly Queue<Func<CancellationToken, IAsyncEnumerable<ProviderEvent>>> _calls = new();
     public List<ChatRequest> Requests { get; } = [];
+    /// <summary>What the server reports as loaded; null means it doesn't say, and <see cref="LookupFails"/> means it can't be asked.</summary>
+    public string? LoadedModel { get; set; }
+    public bool LookupFails { get; set; }
+    public int Lookups { get; private set; }
+
+    public Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken)
+    {
+        Lookups++;
+        return LookupFails ? throw new HttpRequestException("connection refused") : Task.FromResult(LoadedModel);
+    }
 
     public IChatProvider For(string providerName) => this;
 

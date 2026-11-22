@@ -15,7 +15,7 @@ namespace KitsuneCode.Core.Providers;
 /// OpenAI-compatible chat completions (llama.cpp): SSE streaming, <c>reasoning_content</c>, optional
 /// <c>&lt;think&gt;</c> tags, <c>chat_template_kwargs.reasoning_effort</c>, usage and llama.cpp <c>timings</c>.
 /// </summary>
-public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClient http) : IChatProvider
+public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClient http) : IChatProvider, ILoadedModelLookup
 {
     readonly string _baseUrl = config.BaseUrl!.TrimEnd('/');
 
@@ -25,13 +25,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         {
             Content = new StringContent(BuildBody(request).ToJsonString(), Encoding.UTF8, "application/json"),
         };
-        if (config.ApiKey is { } key)
-        {
-            string value;
-            try { value = key.Resolve(); }
-            catch (SecretException e) { throw new ProviderException(ProviderErrorKind.Config, $"Provider {name}: {e.Message}"); }
-            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
-        }
+        Authorize(message);
 
         HttpResponseMessage response;
         try
@@ -83,6 +77,31 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
                 throw new ProviderException(ProviderErrorKind.StreamDropped, $"The stream from {name} ended before the reply finished.");
             yield return new CallFinished(NormalizeFinish(finish), ReadUsage(usage, timings));
         }
+    }
+
+    void Authorize(HttpRequestMessage message)
+    {
+        if (config.ApiKey is not { } key) return;
+        string value;
+        try { value = key.Resolve(); }
+        catch (SecretException e) { throw new ProviderException(ProviderErrorKind.Config, $"Provider {name}: {e.Message}"); }
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
+    }
+
+    /// <summary>
+    /// The GGUF file name, without <c>.gguf</c>, that the server reports in <c>GET /props</c> (<c>model_path</c>);
+    /// null when the server doesn't say. <c>/props</c> sits at the server root, outside <c>/v1</c>.
+    /// </summary>
+    public async Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(_baseUrl), "/props"));
+        Authorize(message);
+        using var response = await http.SendAsync(message, cancellationToken);
+        if (!response.IsSuccessStatusCode) return null;
+        var path = (string?)JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?["model_path"];
+        string file = path?[(path.LastIndexOfAny(['/', '\\']) + 1)..] ?? "";
+        if (file.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) file = file[..^5];
+        return file.Length > 0 ? file : null;
     }
 
     /// <summary>One <c>data:</c> chunk's events. A chunk that can't be read is a retryable provider error.</summary>

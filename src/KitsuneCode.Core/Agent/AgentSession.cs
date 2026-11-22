@@ -200,6 +200,7 @@ public sealed partial class AgentSession : IDisposable
         ReasoningEffort = effort;
         _tools = _services.Tools(Agent, this);
         Hooks = new HookRunner(agentConfig, Log, () => WorkingFolder);
+        LookUpLoadedModel(model);
         RefreshEnvironment();
         _services.Store.SaveAgentSnapshot(Id, Agent.Snapshot);
         Info.LastAgent = Agent.Name;
@@ -366,6 +367,31 @@ public sealed partial class AgentSession : IDisposable
         ["timestamp"] = DateTimeOffset.UtcNow.ToString("O"), ["agent"] = Agent.Name, ["model"] = Model.Name,
     };
 
+    string? _loadedModelName;
+    string? _loadedModelFor;
+
+    /// <summary>
+    /// Asks the llama.cpp server which model it has loaded, once per model chosen in the session; a model with a
+    /// configured name needs no answer. A failed lookup leaves no name and isn't retried until the model changes.
+    /// </summary>
+    void LookUpLoadedModel(string modelAlias)
+    {
+        if (modelAlias == _loadedModelFor) return;
+        _loadedModelFor = modelAlias;
+        _loadedModelName = null;
+        if (!string.IsNullOrWhiteSpace(ModelConfig.Name) || _services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic) return;
+        if (_services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            _loadedModelName = Task.Run(() => lookup.LoadedModelNameAsync(timeout.Token)).GetAwaiter().GetResult();
+        }
+        catch (Exception e)
+        {
+            Log.Write($"could not read the loaded model from {ModelConfig.Provider}: {e.Message}");
+        }
+    }
+
     /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
     public string? Environment { get; private set; }
 
@@ -375,7 +401,7 @@ public sealed partial class AgentSession : IDisposable
         var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
         Environment = Agent.Config.Environment
             ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
-                _services.Config.App.Providers[ModelConfig.Provider].Type, DateTimeOffset.Now)
+                _services.Config.App.Providers[ModelConfig.Provider].Type, _loadedModelName, DateTimeOffset.Now)
             : null;
     }
 

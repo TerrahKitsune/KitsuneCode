@@ -69,13 +69,15 @@ public class SecretRefTests
             { "providers": { "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9/v1", "apiKey": "{file:{{file.Replace('\\', '/')}}}" } },
               "models": { "local": { "provider": "llama", "id": "local" } }, "defaults": { "model": "local" } }
             """));
-        var http = new Providers.FakeHttp().Respond(System.Net.HttpStatusCode.Unauthorized, """{"error":{"message":"bad key"}}""");
+        var http = new Providers.FakeHttp()
+            .Respond(System.Net.HttpStatusCode.Unauthorized, """{"error":{"message":"bad key"}}""") // the loaded-model lookup at session start
+            .Respond(System.Net.HttpStatusCode.Unauthorized, """{"error":{"message":"bad key"}}""");
         var services = h.Services();
         var real = new Core.Agent.SessionServices { Config = services.Config, Store = services.Store, Tools = services.Tools, Providers = new Core.Providers.ProviderFactory(services.Config.App, http.Client()) };
         using (var session = Core.Agent.AgentSession.Create(real, h.Sink, h.Folder, null, null))
         {
             await session.RunAsync("hi", TestContext.Current.CancellationToken);
-            Assert.Equal($"Bearer {Value}", http.Requests[0].Headers.Authorization!.ToString());
+            Assert.All(http.Requests, r => Assert.Equal($"Bearer {Value}", r.Headers.Authorization!.ToString()));
         }
         Assert.Equal("API key rejected for provider llama.", h.Sink.Of<Core.Events.RunError>().Single().Message);
         foreach (var path in Directory.EnumerateFiles(h.Dir, "*", SearchOption.AllDirectories).Where(p => !p.EndsWith("key.txt")))

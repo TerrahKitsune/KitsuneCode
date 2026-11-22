@@ -31,7 +31,7 @@ public class EnvironmentBlockTests
     public void Block_names_date_folder_system_and_shell()
     {
         using var dir = new TempDir();
-        var block = EnvironmentBlock.Build(dir.Path, "Git Bash", new ModelConfig { Provider = "llama", Id = "local", Name = "Qwen 3.8 27B" }, ProviderType.OpenAI, new DateTimeOffset(2026, 11, 22, 10, 0, 0, TimeSpan.Zero)).Split('\n');
+        var block = EnvironmentBlock.Build(dir.Path, "Git Bash", new ModelConfig { Provider = "llama", Id = "local", Name = "Qwen 3.8 27B" }, ProviderType.OpenAI, null, new DateTimeOffset(2026, 11, 22, 10, 0, 0, TimeSpan.Zero)).Split('\n');
         Assert.Equal("Date: 2026-11-22", block[0]);
         Assert.Equal($"Working folder: {dir.Path}", block[1]);
         Assert.Matches(@"^System: Windows 1[01] \(10\.0\.\d+\), shell: Git Bash$", block[2]);
@@ -40,12 +40,14 @@ public class EnvironmentBlockTests
     }
 
     [Theory]
-    [InlineData("Qwen 3.8 27B", "local", ProviderType.OpenAI, "You are Qwen 3.8 27B, running on llama.cpp.")]
-    [InlineData(null, "local", ProviderType.OpenAI, "You are local, running on llama.cpp.")]
-    [InlineData("Claude Opus 5.5", "claude-opus-5-5", ProviderType.Anthropic, "You are Claude Opus 5.5, running on Anthropic.")]
-    [InlineData(null, "claude-opus-5-5", ProviderType.Anthropic, "You are claude-opus-5-5, running on Anthropic.")]
-    public void Model_line_names_the_model_or_its_id_and_the_provider_kind(string? name, string id, ProviderType provider, string expected) =>
-        Assert.Equal(expected, EnvironmentBlock.ModelLine(new ModelConfig { Provider = "p", Id = id, Name = name }, provider));
+    [InlineData("Qwen 3.8 27B", "Server-Model", "local", ProviderType.OpenAI, "You are Qwen 3.8 27B, running on llama.cpp.")]
+    [InlineData(null, "Qwen3.8-27B-UD-Q4_K_M", "local", ProviderType.OpenAI, "You are Qwen3.8-27B-UD-Q4_K_M, running on llama.cpp.")]
+    [InlineData(null, null, "local", ProviderType.OpenAI, "unspecified model, running on llama.cpp.")]
+    [InlineData("  ", " ", "local", ProviderType.OpenAI, "unspecified model, running on llama.cpp.")]
+    [InlineData("Claude Opus 5.5", null, "claude-opus-5-5", ProviderType.Anthropic, "You are Claude Opus 5.5, running on Anthropic.")]
+    [InlineData(null, null, "claude-opus-5-5", ProviderType.Anthropic, "You are claude-opus-5-5, running on Anthropic.")]
+    public void Model_line_takes_the_configured_name_then_the_loaded_model_then_the_anthropic_id(string? name, string? loaded, string id, ProviderType provider, string expected) =>
+        Assert.Equal(expected, EnvironmentBlock.ModelLine(new ModelConfig { Provider = "p", Id = id, Name = name }, provider, loaded));
 
     [Fact]
     public async Task Switching_model_rebuilds_the_model_line()
@@ -62,6 +64,72 @@ public class EnvironmentBlockTests
         Assert.Contains("\nModel: You are Qwen 3.8 27B, running on llama.cpp.\nGit: ", h.Provider.Requests[0].SystemPrompt);
         Assert.Contains("\nModel: You are Claude Opus 5.5, running on Anthropic.\nGit: ", h.Provider.Requests[1].SystemPrompt);
         Assert.DoesNotContain("Qwen", h.Provider.Requests[1].SystemPrompt);
+    }
+
+    static SessionHarness Unnamed(string? loadedModel, bool lookupFails = false)
+    {
+        var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"name\": \"Qwen 3.8 27B\", ", "").Replace(
+            "\"models\": {", "\"models\": {\n    \"other\": { \"provider\": \"llama\", \"id\": \"other\" },")));
+        h.Provider.LoadedModel = loadedModel;
+        h.Provider.LookupFails = lookupFails;
+        return h;
+    }
+
+    [Fact]
+    public async Task Without_a_configured_name_the_model_line_names_what_the_server_has_loaded()
+    {
+        using var h = Unnamed("Qwen3.8-27B-UD-Q4_K_M");
+        h.Provider.Text("a");
+        using var session = h.NewSession("build", "local");
+        await session.RunAsync("x", CancellationToken.None);
+
+        Assert.Contains("\nModel: You are Qwen3.8-27B-UD-Q4_K_M, running on llama.cpp.\nGit: ", h.Provider.Requests[0].SystemPrompt);
+    }
+
+    [Fact]
+    public void A_configured_name_wins_and_the_server_is_not_asked()
+    {
+        using var h = new SessionHarness();
+        h.Provider.LoadedModel = "Server-Model";
+        using var session = h.NewSession("build", "local");
+
+        Assert.Contains("Model: You are Qwen 3.8 27B, running on llama.cpp.", session.Environment);
+        Assert.Equal(0, h.Provider.Lookups);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task When_nothing_names_the_model_the_line_says_unspecified_and_never_the_alias(bool lookupFails)
+    {
+        using var h = Unnamed(null, lookupFails);
+        h.Provider.Text("a");
+        using var session = h.NewSession("build", "local");
+        await session.RunAsync("x", CancellationToken.None);
+
+        Assert.Contains("\nModel: unspecified model, running on llama.cpp.\nGit: ", h.Provider.Requests[0].SystemPrompt);
+        Assert.DoesNotContain("You are local", h.Provider.Requests[0].SystemPrompt);
+    }
+
+    [Fact]
+    public async Task The_server_is_asked_once_per_model_and_a_failed_lookup_is_not_retried()
+    {
+        using var h = Unnamed(null, lookupFails: true);
+        h.Provider.Text("a").Text("b");
+        using var session = h.NewSession("build", "local");
+        await session.RunAsync("x", CancellationToken.None);
+        session.SwitchAgent("build");
+        session.RefreshEnvironment();
+        h.Provider.LookupFails = false;
+        h.Provider.LoadedModel = "Late-Model";
+        await session.RunAsync("y", CancellationToken.None);
+
+        Assert.Equal(1, h.Provider.Lookups);
+        Assert.Contains("unspecified model", h.Provider.Requests[1].SystemPrompt);
+
+        session.SwitchModel("other");
+        Assert.Equal(2, h.Provider.Lookups);
+        Assert.Contains("You are Late-Model, running on llama.cpp.", session.Environment);
     }
 
     [Fact]
