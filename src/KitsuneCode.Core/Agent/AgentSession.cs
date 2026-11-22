@@ -138,8 +138,8 @@ public sealed partial class AgentSession : IDisposable
         _titleCancel?.Cancel();
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _services.Store.Release(Id, _services.ProcessId);
-        // A session nobody wrote to or named is not kept.
-        if (_messages.Count == 0 && string.IsNullOrEmpty(Info.Title)) _services.Store.DeleteSession(Id);
+        // A session in which nothing was ever sent is not kept.
+        if (_messages.Count == 0 && _services.Store.GetSession(Id) is { MessageCount: 0 }) _services.Store.DeleteSession(Id);
     }
 
     /// <summary>Emits a notice for the user (shown in the UI, on stderr headless) and logs it.</summary>

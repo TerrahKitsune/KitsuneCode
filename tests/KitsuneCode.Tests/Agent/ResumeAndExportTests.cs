@@ -87,11 +87,9 @@ public class ResumeAndExportTests
         using (var session = h.NewSession())
         {
             id = session.Id;
-            session.Info.Title = "named";
-            h.Store.UpdateSession(session.Info);
+            h.Store.AppendMessage(new Message { SessionId = id, Role = Role.User, AgentHash = "a", Model = new ModelRef("local", "llama", "local"), Parts = { new TextPart { Text = "go" } } });
         }
         var local = new ModelRef("local", "llama", "local");
-        h.Store.AppendMessage(new Message { SessionId = id, Role = Role.User, AgentHash = "a", Model = local, Parts = { new TextPart { Text = "go" } } });
         h.Store.AppendMessage(new Message { SessionId = id, Role = Role.Assistant, AgentHash = "a", Model = local, State = MessageState.Streaming, Parts = { new TextPart { Text = "half a rep" } } });
         h.Store.AppendMessage(new Message
         {
@@ -119,8 +117,7 @@ public class ResumeAndExportTests
         using (var session = h.NewSession())
         {
             id = session.Id;
-            session.Info.Title = "named";
-            h.Store.UpdateSession(session.Info);
+            h.Store.AppendMessage(new Message { SessionId = id, Role = Role.User, AgentHash = "a", Model = new ModelRef("local", "llama", "local"), Parts = { new TextPart { Text = "go" } } });
         }
         var info = h.Store.GetSession(id)!;
         info.Folder = Path.Combine(h.Dir, "gone");
@@ -151,8 +148,7 @@ public class ResumeAndExportTests
             var services = new SessionServices { Config = Core.Config.ConfigLoader.Load(paths), Store = store, Providers = new ScriptedProvider(), Tools = (_, _) => new ToolBox([]) };
             using var session = AgentSession.Create(services, new RecordingSink(), work, null, null);
             id = session.Id;
-            session.Info.Title = "named";
-            store.UpdateSession(session.Info);
+            store.AppendMessage(new Message { SessionId = id, Role = Role.User, AgentHash = "a", Model = new ModelRef("local", "llama", "local"), Parts = { new TextPart { Text = "go" } } });
         }
 
         string Kc(params string[] args)

@@ -141,11 +141,11 @@ public class TitleTests
     }
 
     [Fact]
-    public async Task A_session_with_messages_or_a_user_title_is_kept()
+    public async Task A_session_with_messages_is_kept_and_a_title_alone_does_not_keep_one()
     {
         using var h = new SessionHarness();
         h.Provider.Text("answer");
-        string written, named;
+        string written, titled;
         using (var session = h.NewSession())
         {
             written = session.Id;
@@ -153,16 +153,18 @@ public class TitleTests
         }
         using (var session = h.NewSession())
         {
-            named = session.Id;
-            session.Info.Title = "kept";
+            titled = session.Id;
+            session.Info.Title = "named but empty";
             h.Store.UpdateSession(session.Info);
+            Assert.DoesNotContain(h.Store.ListSessions(h.Folder), s => s.Id == titled);
         }
-        Assert.Equal(new[] { named, written }.Order(), h.Store.ListSessions(h.Folder).Select(s => s.Id).Order());
+        Assert.Equal([written], h.Store.ListSessions(h.Folder).Select(s => s.Id));
+        Assert.Null(h.Store.GetSession(titled));
         Assert.Single(h.Store.ListProjects());
     }
 
     [Fact]
-    public void Opening_the_store_once_removes_empty_unnamed_sessions_and_nothing_else()
+    public void Opening_the_store_once_removes_all_sessions_without_messages_and_nothing_else()
     {
         using var dir = new TempDir();
         string db = dir.Combine("sessions.db");
@@ -172,7 +174,7 @@ public class TitleTests
             connection.Open();
             void Run(string sql) { using var c = connection.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
             Run("ALTER TABLE usage DROP COLUMN purpose");
-            Run("DELETE FROM schema_version WHERE version = 2");
+            Run("DELETE FROM schema_version WHERE version IN (2, 3)");
             string Row(string id, string title) => $"INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at) VALUES ('{id}', 'C:\\f', 'c:\\f', '{title}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')";
             Run(Row("empty", ""));
             Run(Row("named", "mine"));
@@ -181,7 +183,7 @@ public class TitleTests
         }
         using var reopened = new SqliteSessionStore(db);
         Assert.Null(reopened.GetSession("empty"));
-        Assert.NotNull(reopened.GetSession("named"));
+        Assert.Null(reopened.GetSession("named"));
         Assert.NotNull(reopened.GetSession("written"));
     }
 }

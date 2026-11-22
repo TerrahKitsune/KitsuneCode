@@ -65,8 +65,8 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate) return Query($"SELECT {SessionColumns} FROM sessions s WHERE s.id = $id", ReadSession, ("$id", id)).FirstOrDefault();
     }
 
-    /// <summary>A session with no messages and no title is never listed (it is removed when closed, and once when the store is first opened with this schema).</summary>
-    const string Kept = "(s.title <> '' OR EXISTS (SELECT 1 FROM messages km WHERE km.session_id = s.id))";
+    /// <summary>A session in which no message was ever sent is never listed (it is removed when closed, and once by migration 003).</summary>
+    const string Kept = "EXISTS (SELECT 1 FROM messages km WHERE km.session_id = s.id)";
 
     public IReadOnlyList<SessionInfo> ListSessions(string? folder)
     {
