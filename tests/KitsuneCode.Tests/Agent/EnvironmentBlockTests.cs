@@ -35,15 +35,15 @@ public class EnvironmentBlockTests
         Assert.Equal("Date: 2026-11-22", block[0]);
         Assert.Equal($"Working folder: {dir.Path}", block[1]);
         Assert.Matches(@"^System: Windows 1[01] \(10\.0\.\d+\), shell: Git Bash$", block[2]);
-        Assert.Equal("Model: Qwen 3.8 27B (llama.cpp)", block[3]);
+        Assert.Equal("Model: You are Qwen 3.8 27B, running on llama.cpp.", block[3]);
         Assert.StartsWith("Git: not a repository", block[4]);
     }
 
     [Theory]
-    [InlineData("Qwen 3.8 27B", "local", ProviderType.OpenAI, "Qwen 3.8 27B (llama.cpp)")]
-    [InlineData(null, "local", ProviderType.OpenAI, "local (llama.cpp)")]
-    [InlineData("Claude Opus 5.5", "claude-opus-5-5", ProviderType.Anthropic, "Claude Opus 5.5 (Anthropic)")]
-    [InlineData(null, "claude-opus-5-5", ProviderType.Anthropic, "claude-opus-5-5 (Anthropic)")]
+    [InlineData("Qwen 3.8 27B", "local", ProviderType.OpenAI, "You are Qwen 3.8 27B, running on llama.cpp.")]
+    [InlineData(null, "local", ProviderType.OpenAI, "You are local, running on llama.cpp.")]
+    [InlineData("Claude Opus 5.5", "claude-opus-5-5", ProviderType.Anthropic, "You are Claude Opus 5.5, running on Anthropic.")]
+    [InlineData(null, "claude-opus-5-5", ProviderType.Anthropic, "You are claude-opus-5-5, running on Anthropic.")]
     public void Model_line_names_the_model_or_its_id_and_the_provider_kind(string? name, string id, ProviderType provider, string expected) =>
         Assert.Equal(expected, EnvironmentBlock.ModelLine(new ModelConfig { Provider = "p", Id = id, Name = name }, provider));
 
@@ -59,8 +59,8 @@ public class EnvironmentBlockTests
         session.SwitchModel("opus");
         await session.RunAsync("y", CancellationToken.None);
 
-        Assert.Contains("\nModel: Qwen 3.8 27B (llama.cpp)\nGit: ", h.Provider.Requests[0].SystemPrompt);
-        Assert.Contains("\nModel: Claude Opus 5.5 (Anthropic)\nGit: ", h.Provider.Requests[1].SystemPrompt);
+        Assert.Contains("\nModel: You are Qwen 3.8 27B, running on llama.cpp.\nGit: ", h.Provider.Requests[0].SystemPrompt);
+        Assert.Contains("\nModel: You are Claude Opus 5.5, running on Anthropic.\nGit: ", h.Provider.Requests[1].SystemPrompt);
         Assert.DoesNotContain("Qwen", h.Provider.Requests[1].SystemPrompt);
     }
 

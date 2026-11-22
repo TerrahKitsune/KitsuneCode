@@ -19,7 +19,7 @@ public static class EnvironmentBlock
         """;
 
     public static string ModelLine(ModelConfig model, ProviderType provider) =>
-        $"{(string.IsNullOrWhiteSpace(model.Name) ? model.Id : model.Name)} ({(provider == ProviderType.Anthropic ? "Anthropic" : "llama.cpp")})";
+        $"You are {(string.IsNullOrWhiteSpace(model.Name) ? model.Id : model.Name)}, running on {(provider == ProviderType.Anthropic ? "Anthropic" : "llama.cpp")}.";
 
     static string SystemName()
     {
