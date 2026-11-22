@@ -142,6 +142,31 @@ public sealed partial class AgentSession : IDisposable
 
     public void SwitchModel(string name) => Select(Agent.Name, name, ReasoningEffort);
 
+    /// <summary>
+    /// Moves the session to another folder (<c>/cd</c>): the process's working folder, the session's folder in the
+    /// store, the system prompt (context files and environment block) and a synthetic note for the model. Relative
+    /// paths resolve against the current folder; <c>%USERPROFILE%</c> and a leading <c>~</c> expand. MCP servers keep
+    /// running. Returns the new folder.
+    /// </summary>
+    public string ChangeFolder(string folder)
+    {
+        string expanded = KitsunePaths.Expand(folder.Trim().Trim('"'));
+        if (expanded == "~" || expanded.StartsWith("~/") || expanded.StartsWith("~\\"))
+            expanded = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile) + expanded[1..];
+        string target = Folders.Normalize(Path.IsPathRooted(expanded) ? expanded : Path.Combine(WorkingFolder, expanded));
+        if (!Directory.Exists(target)) throw new SessionException($"Folder {target} does not exist.");
+        string old = WorkingFolder;
+        if (Folders.Key(old) == Folders.Key(target)) return target;
+
+        Directory.SetCurrentDirectory(target);
+        Info.Folder = target;
+        _services.Store.UpdateSession(Info);
+        Select(Agent.Name, Model.Name, ReasoningEffort);
+        AddUserMessage($"Working folder changed from {old} to {target}.", synthetic: true);
+        Log.Write($"working folder changed from {old} to {target}");
+        return target;
+    }
+
     public void SetReasoningEffort(string? effort)
     {
         if (effort is not null && ModelConfig.ReasoningLevels is { } levels && !levels.Names.Contains(effort))

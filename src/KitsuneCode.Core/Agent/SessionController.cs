@@ -13,6 +13,8 @@ public sealed record SwitchModel(string Name) : SessionCommand;
 
 public sealed record SetEffort(string? Level) : SessionCommand;
 
+public sealed record ChangeFolder(string Folder) : SessionCommand;
+
 /// <summary>
 /// Runs commands against one session: one run at a time, cancellable. Results arrive as the session's events.
 /// </summary>
@@ -47,6 +49,10 @@ public sealed class SessionController(AgentSession session)
                 return;
             case SetEffort effort:
                 Session.SetReasoningEffort(effort.Level);
+                return;
+            case ChangeFolder change:
+                if (Running) throw new SessionException("A run is in progress; the folder can change between turns.");
+                Session.ChangeFolder(change.Folder);
                 return;
             default:
                 throw new ArgumentException($"Unknown command {command.GetType().Name}.", nameof(command));

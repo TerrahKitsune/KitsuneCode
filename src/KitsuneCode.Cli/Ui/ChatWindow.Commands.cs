@@ -21,6 +21,7 @@ sealed partial class ChatWindow
         new("/model", "switch model (picker without an id)"),
         new("/effort", "set reasoning effort"),
         new("/new", "new session in this folder"),
+        new("/cd", "change the session's working folder: /cd <folder>; alone shows the current one"),
         new("/sessions", "this folder's sessions: open, delete, move"),
         new("/projects", "all folders with sessions, missing ones marked"),
         new("/resume", "switch to a session: /resume <id>"),
@@ -67,6 +68,7 @@ sealed partial class ChatWindow
                 case "/model": SwitchModel(arg); break;
                 case "/effort": SetEffort(arg); break;
                 case "/new": NewSession(); break;
+                case "/cd": ChangeFolder(arg); break;
                 case "/sessions": ShowSessions(_host.Session!.WorkingFolder); break;
                 case "/projects": ShowProjects(); break;
                 case "/resume" when arg.Length > 0: OpenSession(arg); break;
@@ -142,6 +144,23 @@ sealed partial class ChatWindow
         }
         _host.Controller!.Execute(new SetEffort(level));
         Notice($"Reasoning effort: {level}.");
+        UpdateInfo();
+    }
+
+    void ChangeFolder(string folder)
+    {
+        var session = _host.Session!;
+        if (folder.Length == 0)
+        {
+            Notice($"Working folder: {session.WorkingFolder}");
+            return;
+        }
+        if (RefuseWhileRunning()) return;
+        string old = session.WorkingFolder;
+        _host.Controller!.Execute(new Core.Agent.ChangeFolder(folder));
+        if (session.WorkingFolder == old) { Notice($"Already in {old}."); return; }
+        Notice($"Working folder: {session.WorkingFolder} (was {old}). The session moved with it; the model is told.");
+        ShowFolder();
         UpdateInfo();
     }
 

@@ -162,6 +162,27 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void Cd_changes_the_folder_shown_in_the_title()
+    {
+        string processFolder = Directory.GetCurrentDirectory();
+        using var h = new SessionHarness();
+        string repo = Path.Combine(h.Dir, "repo");
+        Directory.CreateDirectory(repo);
+        try
+        {
+            Drive(h, async (app, window) =>
+            {
+                await Type(app, "/cd");
+                await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == $"Working folder: {h.Folder}"), "the current folder");
+                await Type(app, "/cd ../repo");
+                await Until(app, () => window.Title.Contains(repo), "the title to show the new folder");
+                Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString().StartsWith($"Working folder: {repo} (was {h.Folder})"));
+            });
+        }
+        finally { Directory.SetCurrentDirectory(processFolder); }
+    }
+
+    [Fact]
     public void Typing_a_slash_shows_matching_commands_and_tab_completes()
     {
         using var h = new SessionHarness();

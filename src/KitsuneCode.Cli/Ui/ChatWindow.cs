@@ -49,7 +49,6 @@ sealed partial class ChatWindow : Window
         _host = host;
         _builder = new TranscriptBuilder(_transcript.Blocks);
         sink.Target = OnEvent;
-        Title = "KitsuneCode  (Tab: transcript/input · ↑↓ Enter: expand · /help)";
         BorderStyle = LineStyle.Rounded;
 
         _transcript.X = 0; _transcript.Y = 0; _transcript.Width = Dim.Fill(); _transcript.Height = Dim.Fill(3);
@@ -92,10 +91,14 @@ sealed partial class ChatWindow : Window
         _builder.Restore(session.Messages);
         _sessionOutputTokens = _host.Store.Usage(session.Id).Sum(u => u.OutputTokens);
         _builder.Notice($"Session {session.Id} in {session.WorkingFolder}{(session.Messages.Count > 0 ? $" — {session.Info.Title}" : "")}. /help for commands.");
+        ShowFolder();
         _transcript.Changed();
         UpdateInfo();
         if (session.FolderMissing) OfferMove(session);
     }
+
+    /// <summary>The title names the session's folder, so a /cd shows at a glance.</summary>
+    void ShowFolder() => Title = $"KitsuneCode — {_host.Session!.WorkingFolder}  (Tab: transcript/input · ↑↓ Enter: expand · /help)";
 
     void OfferMove(AgentSession session)
     {
