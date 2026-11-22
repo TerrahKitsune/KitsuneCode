@@ -29,7 +29,8 @@ static class KcApp
             return ExitCode.Ok;
         }
         if (args is ["run", ..]) return await Headless.RunCommand.RunAsync(paths, args[1..]);
-        Console.Error.WriteLine("kc: unknown command. Try kc --version or kc run.");
+        if (args is ["sessions" or "projects" or "export" or "compact", ..]) return await Commands.SessionCommands.RunAsync(paths, args);
+        Console.Error.WriteLine("kc: unknown command. Try kc run, kc sessions, kc projects, kc export or kc compact.");
         return ExitCode.Usage;
     }
 

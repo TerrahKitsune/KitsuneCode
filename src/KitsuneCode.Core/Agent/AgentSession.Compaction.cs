@@ -1,0 +1,218 @@
+using System.Text;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Storage;
+
+namespace KitsuneCode.Core.Agent;
+
+/// <summary>
+/// Compaction: when the context fills up, the model sees the system prompt, a summary of the earlier conversation and
+/// the last turns verbatim. Nothing is deleted; a marker message records the summary and where the kept turns start.
+/// </summary>
+public sealed partial class AgentSession
+{
+    public const string DefaultCompactionPrompt = """
+        Your context is full, so the conversation so far will be replaced by your summary of it. Write that summary
+        for yourself, to carry on the work without the earlier messages. Keep:
+        - the user's goal and every instruction or preference they gave;
+        - decisions made and why;
+        - files, paths and commands that matter, and what was changed;
+        - what was tried and what happened, including errors;
+        - where things stand now and the next steps.
+        Be concise and factual, in plain bullet points. Don't call any tools; reply with the summary only.
+        """;
+
+    long _contextTokens;
+    long _pendingChars;
+
+    Message? LastCompaction => _messages.LastOrDefault(IsCompaction);
+
+    /// <summary>
+    /// On resume: a reply that was still streaming when its process died is marked interrupted (kept, not sent again),
+    /// and tool calls that never finished get an error result so the history stays well-formed. Nothing is replayed.
+    /// </summary>
+    void MarkInterrupted()
+    {
+        bool any = false;
+        foreach (var message in _messages)
+        {
+            bool changed = false;
+            if (message.State == MessageState.Streaming)
+            {
+                message.State = MessageState.Interrupted;
+                message.Error ??= "Interrupted: KitsuneCode stopped during this reply.";
+                changed = true;
+            }
+            foreach (var call in message.ToolCalls.Where(c => c.Status == ToolStatus.Running))
+            {
+                call.Status = ToolStatus.Error;
+                call.Output = "Interrupted: KitsuneCode stopped before this tool call finished.";
+                changed = true;
+            }
+            if (!changed) continue;
+            _services.Store.UpdateMessage(message);
+            any = true;
+        }
+        if (any) Notify("The last run of this session was interrupted; its partial reply is kept and marked.");
+    }
+
+    static bool IsCompaction(Message m) => m.Parts.Any(p => p is CompactionPart);
+
+    static Message SummaryMessage(CompactionPart compaction) => new()
+    {
+        SessionId = "", Role = Role.User, AgentHash = "", Model = new ModelRef("", "", ""), Synthetic = true,
+        Parts = { new TextPart { Text = $"This conversation was compacted. Summary of the earlier part:\n\n{compaction.Summary}" } },
+    };
+
+    /// <summary>The share of the context window at which compaction starts: agent, else model, else defaults.</summary>
+    public double CompactAt => Agent.Config.Compaction.At ?? ModelConfig.CompactAt ?? _services.Config.App.Defaults.CompactAt;
+
+    /// <summary>A rough count of the context the next call sends: the last call's prompt and reply, plus what came since.</summary>
+    public long ContextEstimate => _contextTokens + _pendingChars / 4;
+
+    void InitContextEstimate()
+    {
+        var last = _messages.LastOrDefault(m => m.State == MessageState.Complete);
+        if (LastUsage is { } usage && last is not null && !IsCompaction(last) && usage.MessageId == last.Id)
+        {
+            _contextTokens = usage.PromptTokens + usage.OutputTokens;
+            _pendingChars = 0;
+        }
+        else
+        {
+            _contextTokens = 0;
+            _pendingChars = SystemPrompt.Length + Context().Sum(MessageChars);
+        }
+    }
+
+    static long MessageChars(Message m) => m.Parts.Sum(p => p switch
+    {
+        TextPart t => t.Text.Length,
+        ReasoningPart r => r.Text.Length,
+        ToolCallPart c => c.Output.Length + (c.RawInput?.Length ?? c.Input.ToString().Length),
+        _ => 0,
+    });
+
+    async Task CompactIfNeededAsync(CancellationToken cancellationToken)
+    {
+        if (ContextEstimate < CompactAt * ModelConfig.ContextWindow) return;
+        await CompactAsync("auto", cancellationToken);
+    }
+
+    /// <summary>
+    /// Compacts now (<paramref name="trigger"/>: auto, manual or overflow). Returns false when there is nothing earlier
+    /// than the kept turns to summarize.
+    /// </summary>
+    public async Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken)
+    {
+        var context = Context();
+        int keepFrom = KeptTurnsStart(context, Math.Max(1, Agent.Config.Compaction.KeepTurns));
+        if (keepFrom <= 0) keepFrom = KeptTurnsStart(context, 1);
+        if (keepFrom <= 0)
+        {
+            Notify("Nothing to compact yet: the conversation is a single turn.");
+            return false;
+        }
+
+        string instructions = await CompactionInstructionsAsync(trigger, cancellationToken);
+        var toSummarize = context.Take(keepFrom).ToList();
+        toSummarize.Add(new Message
+        {
+            SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true,
+            Parts = { new TextPart { Text = instructions } },
+        });
+        var request = new ChatRequest(Model, ModelConfig, SystemPrompt, toSummarize, _tools.Definitions, EffectiveEffort);
+        var (summary, reasoning, finished, timer) = await SummarizeAsync(request, cancellationToken);
+
+        var marker = new Message
+        {
+            SessionId = Id, Role = Role.Assistant, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true,
+            Finish = finished.Finish, CompletedAt = DateTimeOffset.UtcNow,
+        };
+        if (reasoning.Length > 0) marker.Parts.Add(new ReasoningPart { Text = reasoning });
+        marker.Parts.Add(new CompactionPart { Summary = summary, Trigger = trigger, KeepFromSeq = context[keepFrom].Seq });
+        _services.Store.AppendMessage(marker);
+        _messages.Add(marker);
+        _services.Store.AddUsage(new UsageRecord
+        {
+            SessionId = Id, MessageId = marker.Id, Model = Model, AgentHash = Agent.Snapshot.Hash,
+            PromptTokens = finished.Usage.Prompt, CachedTokens = finished.Usage.Cached, OutputTokens = finished.Usage.Output,
+            ReasoningTokens = finished.Usage.Reasoning, CacheWriteTokens = finished.Usage.CacheWrite, Finish = finished.Finish,
+            DurationMs = timer.ElapsedMs, TimeToFirstTokenMs = timer.FirstTokenMs, Timings = finished.Usage.Timings,
+        });
+        Log.Write($"compacted ({trigger}): {context.Count} messages → summary of {summary.Length} chars + {context.Count - keepFrom} kept");
+        _sink.Emit(new CompactionHappened(trigger, summary));
+
+        if (Hooks.Has("PostCompact"))
+        {
+            var input = HookInput("PostCompact");
+            input["trigger"] = trigger;
+            input["compact_summary"] = summary;
+            await Hooks.RunAsync("PostCompact", input, null, cancellationToken);
+        }
+        RefreshEnvironment();
+        await StartAsync("compact", cancellationToken);
+        _contextTokens = 0;
+        _pendingChars = SystemPrompt.Length + Context().Sum(MessageChars);
+        return true;
+    }
+
+    /// <summary>Index in <paramref name="context"/> of the first message of the last <paramref name="turns"/> turns (a turn starts at a user message).</summary>
+    static int KeptTurnsStart(IReadOnlyList<Message> context, int turns)
+    {
+        int seen = 0;
+        for (int i = context.Count - 1; i >= 0; i--)
+            if (context[i].Role == Role.User && context[i].Seq > 0 && ++seen == turns) return i;
+        return 0;
+    }
+
+    async Task<string> CompactionInstructionsAsync(string trigger, CancellationToken cancellationToken)
+    {
+        if (Hooks.Has("PreCompact"))
+        {
+            var input = HookInput("PreCompact");
+            input["trigger"] = trigger;
+            if ((await Hooks.RunAsync("PreCompact", input, null, cancellationToken)).AdditionalContext is { } fromHook) return fromHook;
+        }
+        var compaction = Agent.Config.Compaction;
+        if (compaction.PromptFile is { } file)
+        {
+            string path = KitsunePaths.Expand(file);
+            if (!File.Exists(path)) throw new ConfigException(path, null, $"compaction prompt file of agent '{Agent.Name}' not found");
+            return File.ReadAllText(path).Trim();
+        }
+        return compaction.Prompt ?? DefaultCompactionPrompt;
+    }
+
+    async Task<(string Summary, string Reasoning, CallFinished Finished, CallTimer Timer)> SummarizeAsync(ChatRequest request, CancellationToken cancellationToken)
+    {
+        int attempts = Math.Max(1, _services.Config.App.Retries);
+        for (int attempt = 1; ; attempt++)
+        {
+            var text = new StringBuilder();
+            var reasoning = new StringBuilder();
+            var timer = new CallTimer();
+            try
+            {
+                await foreach (var e in _services.Providers.For(Model.Provider).StreamAsync(request, cancellationToken))
+                {
+                    timer.Token();
+                    switch (e)
+                    {
+                        case TextChunk t: text.Append(t.Text); break;
+                        case ReasoningChunk r: reasoning.Append(r.Text); break;
+                        case CallFinished f: return (text.ToString().Trim(), reasoning.ToString(), f, timer);
+                    }
+                }
+                throw new ProviderException(ProviderErrorKind.StreamDropped, "The stream ended without a finish reason.");
+            }
+            catch (ProviderException e) when (e.Retryable && attempt < attempts)
+            {
+                _sink.Emit(new RunError($"Retrying (summary {attempt + 1}/{attempts})… {e.Message}", true));
+                await _services.Delay(e.RetryAfter ?? TimeSpan.FromSeconds(Math.Pow(2, attempt - 1)), cancellationToken);
+            }
+        }
+    }
+}

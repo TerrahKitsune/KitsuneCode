@@ -1,0 +1,93 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Storage;
+
+namespace KitsuneCode.Core.Export;
+
+/// <summary>
+/// One session as provider-neutral JSON, shaped like opencode's export (messages with <c>info</c> and typed
+/// <c>parts</c>). The shape is documented in <c>docs/export-format.md</c>; it never contains secrets.
+/// </summary>
+public static class SessionExporter
+{
+    public const int FormatVersion = 1;
+
+    public static JsonObject Export(ISessionStore store, string sessionId)
+    {
+        var session = store.GetSession(sessionId) ?? throw new ArgumentException($"No session {sessionId}.");
+        var messages = store.Messages(sessionId);
+        var usage = store.Usage(sessionId).Where(u => u.MessageId is not null).ToDictionary(u => u.MessageId!);
+        var snapshots = store.AgentSnapshots(sessionId);
+        var names = snapshots.ToDictionary(s => s.Hash, s => s.Name);
+
+        var agents = new JsonObject();
+        foreach (var snapshot in snapshots)
+            agents[snapshot.Hash] = new JsonObject { ["name"] = snapshot.Name, ["config"] = JsonNode.Parse(snapshot.Json) };
+
+        return new JsonObject
+        {
+            ["formatVersion"] = FormatVersion,
+            ["session"] = new JsonObject
+            {
+                ["id"] = session.Id,
+                ["folder"] = session.Folder,
+                ["title"] = session.Title,
+                ["createdAt"] = Time(session.CreatedAt),
+                ["startedAt"] = messages.Count > 0 ? Time(messages[0].CreatedAt) : null,
+                ["endedAt"] = messages.Count > 0 ? Time(messages.Max(m => m.CompletedAt ?? m.CreatedAt)) : null,
+                ["lastAgent"] = session.LastAgent,
+                ["lastModel"] = session.LastModel,
+            },
+            ["agents"] = agents,
+            ["messages"] = new JsonArray([.. messages.Select(m => (JsonNode)Message(m, names, usage))]),
+        };
+    }
+
+    static JsonObject Message(Message m, Dictionary<string, string> agentNames, Dictionary<string, UsageRecord> usage)
+    {
+        var info = new JsonObject
+        {
+            ["id"] = m.Id,
+            ["seq"] = m.Seq,
+            ["role"] = m.Role == Role.User ? "user" : "assistant",
+            ["agent"] = m.AgentHash,
+            ["agentName"] = agentNames.GetValueOrDefault(m.AgentHash),
+            ["model"] = new JsonObject { ["name"] = m.Model.Name, ["provider"] = m.Model.Provider, ["id"] = m.Model.Id },
+            ["createdAt"] = Time(m.CreatedAt),
+            ["completedAt"] = m.CompletedAt is { } c ? Time(c) : null,
+            ["state"] = m.State.ToString().ToLowerInvariant(),
+            ["synthetic"] = m.Synthetic,
+            ["finish"] = m.Finish,
+            ["error"] = m.Error,
+        };
+        if (usage.TryGetValue(m.Id, out var u))
+        {
+            info["usage"] = new JsonObject
+            {
+                ["prompt"] = u.PromptTokens, ["cached"] = u.CachedTokens, ["output"] = u.OutputTokens, ["reasoning"] = u.ReasoningTokens,
+                ["cacheWrite"] = u.CacheWriteTokens, ["finish"] = u.Finish, ["durationMs"] = u.DurationMs,
+                ["timeToFirstTokenMs"] = u.TimeToFirstTokenMs, ["timings"] = u.Timings is { } t ? JsonNode.Parse(t) : null,
+            };
+        }
+        return new JsonObject { ["info"] = info, ["parts"] = new JsonArray([.. m.Parts.Select(Part)]) };
+    }
+
+    static JsonNode Part(Part part) => part switch
+    {
+        TextPart t => new JsonObject { ["type"] = "text", ["text"] = t.Text },
+        ReasoningPart r => new JsonObject { ["type"] = "reasoning", ["text"] = r.Text, ["signature"] = r.Signature, ["redacted"] = r.Redacted },
+        ToolCallPart c => new JsonObject
+        {
+            ["type"] = "tool", ["callId"] = c.CallId, ["tool"] = c.Tool,
+            ["input"] = c.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(c.Input.GetRawText()),
+            ["rawInput"] = c.RawInput, ["output"] = c.Output, ["status"] = c.Status.ToString().ToLowerInvariant(),
+            ["startedAt"] = c.StartedAt is { } s ? Time(s) : null, ["durationMs"] = c.Ms, ["hookChanged"] = c.HookChanged,
+            ["truncated"] = c.Truncated, ["fullOutputPath"] = c.FullOutputPath,
+        },
+        CompactionPart k => new JsonObject { ["type"] = "compaction", ["trigger"] = k.Trigger, ["summary"] = k.Summary, ["keepFromSeq"] = k.KeepFromSeq },
+        _ => throw new NotSupportedException(part.GetType().Name),
+    };
+
+    static string Time(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+}

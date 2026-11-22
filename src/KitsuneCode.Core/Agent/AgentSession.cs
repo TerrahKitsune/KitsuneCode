@@ -44,7 +44,7 @@ public static class ExitCode
 /// One live session: its agent, model and conversation, and the agent loop. Every message is saved as it goes, so a
 /// killed run leaves its record.
 /// </summary>
-public sealed class AgentSession : IDisposable
+public sealed partial class AgentSession : IDisposable
 {
     readonly SessionServices _services;
     readonly IRunEventSink _sink;
@@ -54,6 +54,8 @@ public sealed class AgentSession : IDisposable
     public SessionInfo Info { get; }
     public string Id => Info.Id;
     public string WorkingFolder => Info.Folder;
+    /// <summary>A session whose folder is gone can be read but not run until it is moved.</summary>
+    public bool FolderMissing => !Directory.Exists(WorkingFolder);
     public AgentProfile Agent { get; private set; } = null!;
     public ModelRef Model { get; private set; } = null!;
     public ModelConfig ModelConfig { get; private set; } = null!;
@@ -92,6 +94,7 @@ public sealed class AgentSession : IDisposable
         try
         {
             session.Select(agent ?? services.Config.App.Defaults.Agent, model, effort: null);
+            session.InitContextEstimate();
         }
         catch
         {
@@ -107,7 +110,9 @@ public sealed class AgentSession : IDisposable
         var info = services.Store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
         var session = new AgentSession(services, info, sink, [.. services.Store.Messages(sessionId)]);
         session.Claim();
+        session.MarkInterrupted();
         session.Select(agent ?? info.LastAgent ?? services.Config.App.Defaults.Agent, model ?? info.LastModel, info.ReasoningEffort);
+        session.InitContextEstimate();
         return session;
     }
 
@@ -186,6 +191,11 @@ public sealed class AgentSession : IDisposable
         var token = wallClock.Token;
         string finish = "stop";
         int stopContinues = 0;
+        if (FolderMissing)
+        {
+            _sink.Emit(new RunError($"The session's folder {WorkingFolder} no longer exists. Move the session to another folder before running it (kc sessions move {Id} <folder>).", false));
+            return Done("error", ExitCode.Failure);
+        }
         try
         {
             await _tools.PrepareAsync(token);
@@ -195,7 +205,16 @@ public sealed class AgentSession : IDisposable
                 token.ThrowIfCancellationRequested();
                 if (totals.Steps >= effective.MaxSteps) throw new LimitReachedException("maxSteps");
                 totals.Steps++;
-                var reply = await CallModelAsync(totals, token);
+                await CompactIfNeededAsync(token);
+                Message reply;
+                try { reply = await CallModelAsync(totals, token); }
+                catch (ProviderException e) when (e.Kind == ProviderErrorKind.ContextOverflow)
+                {
+                    Log.Write("context overflow; compacting and retrying once", e);
+                    if (!await CompactAsync("overflow", token)) throw;
+                    totals.Steps++;
+                    reply = await CallModelAsync(totals, token);
+                }
                 finish = reply.Finish ?? "stop";
                 if (reply.ToolCalls.Any())
                 {
@@ -261,6 +280,7 @@ public sealed class AgentSession : IDisposable
         };
         _services.Store.AppendMessage(message);
         _messages.Add(message);
+        _pendingChars += text.Length;
     }
 
     static string TitleFrom(string prompt)
@@ -352,8 +372,13 @@ public sealed class AgentSession : IDisposable
     }
 
     /// <summary>The messages the model sees: complete ones only; incomplete and interrupted replies stay in storage.</summary>
-    public IReadOnlyList<Message> Context() =>
-        [.. _messages.Where(m => m.State == MessageState.Complete)];
+    public IReadOnlyList<Message> Context()
+    {
+        var marker = LastCompaction;
+        if (marker is null) return [.. _messages.Where(m => m.State == MessageState.Complete)];
+        var compaction = marker.Parts.OfType<CompactionPart>().Single();
+        return [SummaryMessage(compaction), .. _messages.Where(m => m.State == MessageState.Complete && m.Seq >= compaction.KeepFromSeq && !IsCompaction(m))];
+    }
 
     async Task<Message> CallModelAsync(Totals totals, CancellationToken cancellationToken)
     {
@@ -411,6 +436,8 @@ public sealed class AgentSession : IDisposable
         };
         _services.Store.AddUsage(usage);
         LastUsage = usage;
+        _contextTokens = usage.PromptTokens + usage.OutputTokens;
+        _pendingChars = 0;
         totals.Add(usage);
         _sink.Emit(new UsageReported(usage));
     }
@@ -446,6 +473,7 @@ public sealed class AgentSession : IDisposable
         {
             call.Ms = ms;
             call.Output = result.Output;
+            _pendingChars += result.Output.Length;
             call.Truncated = result.Truncated;
             call.FullOutputPath = result.FullOutputPath;
             call.Status = result.Denied ? ToolStatus.Denied : result.IsError ? ToolStatus.Error : ToolStatus.Ok;

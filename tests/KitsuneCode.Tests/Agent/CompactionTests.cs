@@ -1,0 +1,108 @@
+using System.Text.Json.Nodes;
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Export;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Setup;
+
+namespace KitsuneCode.Tests.Agent;
+
+public class CompactionTests
+{
+    /// <summary>A harness whose model has a 1000-token window, compacting at 50% and keeping one turn.</summary>
+    static SessionHarness TinyWindow(string hooks = "{}") => new(paths =>
+    {
+        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
+        File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), $$"""
+            { "name": "small", "systemPrompt": "sys", "environment": false, "compaction": { "at": 0.5, "keepTurns": 1 }, "hooks": {{hooks}} }
+            """);
+    });
+
+    static ProviderEvent[] Reply(string text, long prompt) =>
+        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
+
+    [Fact]
+    public async Task A_full_context_compacts_before_the_next_call_and_keeps_history()
+    {
+        using var h = TinyWindow();
+        h.Provider.Reply(Reply("one", 100)).Reply(Reply("two", 600))
+            .Reply(Reply("SUMMARY OF ONE AND TWO", 700)).Reply(Reply("three", 200));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        await session.RunAsync("third", CancellationToken.None);
+
+        var summaryRequest = h.Provider.Requests[2];
+        Assert.Equal(["first", "one", "second", "two", AgentSession.DefaultCompactionPrompt], summaryRequest.Messages.Select(m => m.Text));
+        var after = h.Provider.Requests[3].Messages;
+        Assert.Equal(2, after.Count);
+        Assert.StartsWith("This conversation was compacted. Summary of the earlier part:\n\nSUMMARY OF ONE AND TWO", after[0].Text);
+        Assert.Equal("third", after[1].Text);
+
+        var stored = h.Store.Messages(session.Id);
+        Assert.Equal(["first", "one", "second", "two", "third", "", "three"], stored.Select(m => m.Text));
+        var compaction = stored[5].Parts.OfType<CompactionPart>().Single();
+        Assert.Equal(("auto", 5), (compaction.Trigger, compaction.KeepFromSeq));
+        Assert.Equal("auto", h.Sink.Of<CompactionHappened>().Single().Trigger);
+
+        var export = SessionExporter.Export(h.Store, session.Id);
+        var parts = export["messages"]!.AsArray().SelectMany(m => m!["parts"]!.AsArray()).ToList();
+        Assert.Contains(parts, p => (string?)p!["type"] == "compaction" && (string?)p["summary"] == "SUMMARY OF ONE AND TWO");
+        Assert.Equal(7, export["messages"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task Hooks_supply_instructions_and_receive_the_summary()
+    {
+        string bash = ShellDetector.Detect().Path!.Replace("\\", "\\\\");
+        using var dir = new TempDir();
+        string log = dir.Combine("post.json").Replace('\\', '/');
+        string pre = dir.File("pre.sh", "#!/bin/bash\necho '{\"hookSpecificOutput\":{\"hookEventName\":\"PreCompact\",\"additionalContext\":\"KEEP THE QUEST\"}}'\n").Replace('\\', '/');
+        string post = dir.File("post.sh", $"#!/bin/bash\ncat > {log}\n").Replace('\\', '/');
+        string start = dir.File("start.sh", "#!/bin/bash\ngrep -q '\"source\":\"compact\"' && echo '{\"hookSpecificOutput\":{\"additionalContext\":\"AFTER COMPACT\"}}'\n").Replace('\\', '/');
+        using var h = TinyWindow($$"""
+            { "PreCompact": [ { "command": "\"{{bash}}\" {{pre}}" } ], "PostCompact": [ { "command": "\"{{bash}}\" {{post}}" } ],
+              "SessionStart": [ { "command": "\"{{bash}}\" {{start}}" } ] }
+            """);
+        h.Provider.Reply(Reply("one", 100)).Reply(Reply("two", 100)).Reply(Reply("THE SUMMARY", 100)).Reply(Reply("three", 100));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        Assert.True(await session.CompactAsync("manual", CancellationToken.None));
+        await session.RunAsync("third", CancellationToken.None);
+
+        Assert.Equal("KEEP THE QUEST", h.Provider.Requests[2].Messages[^1].Text);
+        var input = JsonNode.Parse(File.ReadAllText(log))!;
+        Assert.Equal(("PostCompact", "manual", "THE SUMMARY"), ((string?)input["hook_event_name"], (string?)input["trigger"], (string?)input["compact_summary"]));
+        Assert.Equal("sys\n\nAFTER COMPACT", h.Provider.Requests[3].SystemPrompt);
+    }
+
+    [Fact]
+    public async Task Overflow_compacts_and_retries_once()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("one").Text("two")
+            .Fail(new ProviderException(ProviderErrorKind.ContextOverflow, "the request exceeds the available context size"))
+            .Text("SUMMARY").Text("three");
+        using var session = h.NewSession();
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        var result = await session.RunAsync("third", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("overflow", h.Sink.Of<CompactionHappened>().Single().Trigger);
+        Assert.Equal("three", h.Store.Messages(session.Id)[^1].Text);
+    }
+
+    [Fact]
+    public async Task A_single_turn_has_nothing_to_compact()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("one");
+        using var session = h.NewSession();
+        await session.RunAsync("first", CancellationToken.None);
+        Assert.False(await session.CompactAsync("manual", CancellationToken.None));
+        Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.StartsWith("Nothing to compact"));
+    }
+}
