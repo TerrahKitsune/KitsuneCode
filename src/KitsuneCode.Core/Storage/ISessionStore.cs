@@ -52,8 +52,10 @@ public sealed class SessionInfo
     /// <summary>Messages and their text size, filled by listings.</summary>
     public int MessageCount { get; set; }
     public long Size { get; set; }
-    /// <summary>True once a message was ever sent in the session, so /clear doesn't make it an empty, unkept session.</summary>
+    /// <summary>True once a real (non-synthetic) message was sent in the session, so notes like the /cd one don't start it and /clear doesn't un-start it.</summary>
     public bool Started { get; set; }
+    /// <summary>The title, or a placeholder for a session without one.</summary>
+    public string DisplayTitle => Title.Length > 0 ? Title : "(untitled)";
 }
 
 public sealed record ProjectInfo(string Folder, int Sessions, DateTimeOffset LastUsedAt);

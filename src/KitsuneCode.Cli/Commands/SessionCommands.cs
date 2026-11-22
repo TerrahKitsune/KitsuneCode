@@ -75,7 +75,7 @@ static class SessionCommands
         {
             string live = s.LivePid is { } pid && IsRunning(pid) ? $"  live (pid {pid})" : "";
             string where = folder is null ? $"  {s.Folder}" : "";
-            Console.WriteLine($"{s.Id}  {When(s.LastUsedAt)}  {s.LastAgent}/{s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {s.Title}{where}{live}");
+            Console.WriteLine($"{s.Id}  {When(s.LastUsedAt)}  {s.LastAgent}/{s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {s.DisplayTitle}{where}{live}");
         }
         return ExitCode.Ok;
     }
@@ -102,7 +102,7 @@ static class SessionCommands
         var session = Get(store, id);
         RefuseIfLive(store, id);
         store.DeleteSession(id);
-        Console.WriteLine($"Deleted session {id} ({session.Title}).");
+        Console.WriteLine($"Deleted session {id} ({session.DisplayTitle}).");
         return ExitCode.Ok;
     }
 

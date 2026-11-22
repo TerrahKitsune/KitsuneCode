@@ -169,7 +169,7 @@ public sealed class SqliteSessionStore : ISessionStore
                 VALUES ($id, $s, $seq, $role, $agent, $mname, $provider, $mid, $created, $completed, $state, $synthetic, $finish, $error)
                 """, MessageParameters(message));
             WriteParts(message);
-            Exec("UPDATE sessions SET last_used_at = $now, started = 1 WHERE id = $s", ("$now", Time(DateTimeOffset.UtcNow)), ("$s", message.SessionId));
+            Exec("UPDATE sessions SET last_used_at = $now, started = max(started, $real) WHERE id = $s", ("$now", Time(DateTimeOffset.UtcNow)), ("$real", message.Synthetic ? 0 : 1), ("$s", message.SessionId));
             tx.Commit();
         }
     }

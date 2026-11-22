@@ -175,15 +175,18 @@ public class TitleTests
             void Run(string sql) { using var c = connection.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
             Run("ALTER TABLE usage DROP COLUMN purpose");
             Run("ALTER TABLE sessions DROP COLUMN started");
-            Run("DELETE FROM schema_version WHERE version IN (2, 3, 4)");
+            Run("DELETE FROM schema_version WHERE version IN (2, 3, 4, 5)");
             string Row(string id, string title) => $"INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at) VALUES ('{id}', 'C:\\f', 'c:\\f', '{title}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')";
             Run(Row("empty", ""));
             Run(Row("named", "mine"));
             Run(Row("written", ""));
+            Run(Row("notes", ""));
+            Run("INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, state, synthetic) VALUES ('n1', 'notes', 1, 'user', 'a', 'local', 'llama', 'local', '2026-01-01T00:00:00Z', 'complete', 1)");
             Run("INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, state) VALUES ('m1', 'written', 1, 'user', 'a', 'local', 'llama', 'local', '2026-01-01T00:00:00Z', 'complete')");
         }
         using var reopened = new SqliteSessionStore(db);
         Assert.Null(reopened.GetSession("empty"));
+        Assert.Null(reopened.GetSession("notes"));
         Assert.Null(reopened.GetSession("named"));
         Assert.NotNull(reopened.GetSession("written"));
     }

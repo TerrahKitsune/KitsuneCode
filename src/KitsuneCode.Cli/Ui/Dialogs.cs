@@ -11,8 +11,13 @@ static class Dialogs
 {
     /// <summary>
     /// A list to pick from. Enter picks (action "open"); each of <paramref name="actionKeys"/> (e.g. 'd' → "delete")
-    /// picks with that action. Esc closes with null.
+    /// picks with that action, in either case. Esc closes with null.
     /// </summary>
+    /// <summary>The action a key stands for, in either case; null for other keys and for Ctrl or Alt combinations.</summary>
+    internal static string? ActionFor(Key key, IReadOnlyDictionary<char, string>? actionKeys) =>
+        actionKeys is not null && !key.IsCtrl && !key.IsAlt && key.AsRune.Value is var rune and < 128
+        && actionKeys.TryGetValue(char.ToLowerInvariant((char)rune), out var action) ? action : null;
+
     public static (string Action, int Index)? Pick(IApplication app, string title, string help, IReadOnlyList<string> items,
         IReadOnlyDictionary<char, string>? actionKeys = null, int selected = 0)
     {
@@ -20,24 +25,35 @@ static class Dialogs
         (string, int)? result = null;
         using var dialog = new Dialog { Title = title, Width = Dim.Percent(85), Height = Dim.Percent(70) };
         var label = new Label { Text = help, X = 0, Y = 0, Width = Dim.Fill() };
-        var list = new ListView { X = 0, Y = 2, Width = Dim.Fill(), Height = Dim.Fill(1) };
+        var list = new PickList { X = 0, Y = 2, Width = Dim.Fill(), Height = Dim.Fill(1) };
         list.SetSource(new ObservableCollection<string>(items));
         list.SelectedItem = Math.Clamp(selected, 0, items.Count - 1);
-        list.KeyDown += (_, key) =>
+        list.Intercept = key =>
         {
             int index = list.SelectedItem ?? -1;
-            if (index < 0) return;
+            if (index < 0) return false;
             if (key == Key.Enter) result = ("open", index);
-            else if (actionKeys is not null && key.AsRune.Value is var rune && rune < 128 && actionKeys.TryGetValue((char)rune, out var action) && !key.IsCtrl && !key.IsAlt)
+            else if (ActionFor(key, actionKeys) is { } action)
                 result = (action, index);
-            else return;
-            key.Handled = true;
+            else return false;
             dialog.RequestStop();
+            return true;
         };
         dialog.Add(label, list);
         list.SetFocus();
         app.Run(dialog);
         return result;
+    }
+
+    /// <summary>
+    /// A list that offers each key to <see cref="Intercept"/> first: <see cref="ListView"/> otherwise takes letters for
+    /// its jump-to-item search and a letter action key never arrives.
+    /// </summary>
+    internal sealed class PickList : ListView
+    {
+        public Func<Key, bool>? Intercept { get; set; }
+
+        protected override bool OnKeyDown(Key key) => Intercept?.Invoke(key) == true || base.OnKeyDown(key);
     }
 
     /// <summary>One line of text; null when cancelled.</summary>

@@ -234,7 +234,7 @@ sealed partial class ChatWindow
     {
         var sessions = _host.Store.ListSessions(folder);
         if (sessions.Count == 0) { Notice($"No sessions in {folder}."); return; }
-        var rows = sessions.Select(s => $"{s.Title,-40} {s.LastAgent}/{s.LastModel}  {When(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : "")}").ToList();
+        var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent}/{s.LastModel}  {When(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : "")}").ToList();
         var pick = Dialogs.Pick(_app, $"Sessions in {folder}", "Enter opens · d deletes · m moves · Esc closes", rows,
             new Dictionary<char, string> { ['d'] = "delete", ['m'] = "move" });
         if (pick is not { } chosen) return;
@@ -246,13 +246,13 @@ sealed partial class ChatWindow
                 break;
             case "delete":
                 if (session.Id == _host.Session?.Id) { Notice("This session is open; open another one (or /new) before deleting it."); return; }
-                if (!Dialogs.Confirm(_app, "Delete session", $"Delete \"{session.Title}\" ({session.Id}, {session.MessageCount} messages)?\nThis can't be undone.", "Delete")) return;
+                if (!Dialogs.Confirm(_app, "Delete session", $"Delete \"{session.DisplayTitle}\" ({session.Id}, {session.MessageCount} messages)?\nThis can't be undone.", "Delete")) return;
                 if (_host.Store.TryClaim(session.Id, Environment.ProcessId) is { } pid) { Notice($"Session {session.Id} is live in another process (pid {pid}).", error: true); return; }
                 _host.Store.DeleteSession(session.Id);
                 Notice($"Deleted session {session.Id}.");
                 break;
             case "move":
-                if (Dialogs.Ask(_app, "Move session", $"Move \"{session.Title}\" to which folder?", folder) is { } target) MoveSession(session.Id, target);
+                if (Dialogs.Ask(_app, "Move session", $"Move \"{session.DisplayTitle}\" to which folder?", folder) is { } target) MoveSession(session.Id, target);
                 break;
         }
     }

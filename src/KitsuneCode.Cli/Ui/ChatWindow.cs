@@ -90,7 +90,7 @@ sealed partial class ChatWindow : Window
         _transcript.Blocks.Clear();
         _builder.Restore(session.Messages);
         _sessionOutputTokens = _host.Store.Usage(session.Id).Sum(u => u.OutputTokens);
-        _builder.Notice($"Session {session.Id} in {session.WorkingFolder}{(session.Messages.Count > 0 ? $" — {session.Info.Title}" : "")}. /help for commands.");
+        _builder.Notice($"Session {session.Id} in {session.WorkingFolder}{(session.Messages.Count > 0 ? $" — {session.Info.DisplayTitle}" : "")}. /help for commands.");
         ShowFolder();
         _transcript.Changed();
         UpdateInfo();
