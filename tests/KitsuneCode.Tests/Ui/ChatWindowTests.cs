@@ -159,6 +159,57 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public async Task Resume_without_an_id_opens_the_most_recently_used_other_session_of_the_folder()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("a").Text("b");
+        foreach (var prompt in new[] { "first", "second" })
+        {
+            using var earlier = h.NewSession();
+            await earlier.RunAsync(prompt, CancellationToken.None);
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/resume");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Body.ToString() == "second"), "the newer earlier session");
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "first");
+        });
+    }
+
+    [Fact]
+    public void Resume_without_an_id_says_so_when_the_folder_has_no_other_session()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/resume");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("No other session in")), "the notice");
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Kind == BlockKind.User);
+        });
+    }
+
+    [Fact]
+    public async Task Resume_with_an_id_opens_that_session()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("a").Text("b");
+        string firstId = "";
+        foreach (var prompt in new[] { "first", "second" })
+        {
+            using var earlier = h.NewSession();
+            if (prompt == "first") firstId = earlier.Id;
+            await earlier.RunAsync(prompt, CancellationToken.None);
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/resume " + firstId);
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Body.ToString() == "first"), "the named session");
+        });
+    }
+
+    [Fact]
     public void Esc_twice_cancels_a_run()
     {
         using var h = new SessionHarness();

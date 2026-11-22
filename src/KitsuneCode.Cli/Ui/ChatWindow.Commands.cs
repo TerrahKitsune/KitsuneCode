@@ -24,7 +24,7 @@ sealed partial class ChatWindow
         new("/cd", "change the session's working folder: /cd <folder>; alone shows the current one"),
         new("/sessions", "this folder's sessions: open, delete, move"),
         new("/projects", "all folders with sessions, missing ones marked"),
-        new("/resume", "switch to a session: /resume <id>"),
+        new("/resume", "switch to a session: /resume [id]; alone, the last used one in this folder"),
         new("/title", "rename the session: /title <text>"),
         new("/compact", "compact now"),
         new("/export", "export this session: /export [file]"),
@@ -71,7 +71,7 @@ sealed partial class ChatWindow
                 case "/cd": ChangeFolder(arg); break;
                 case "/sessions": ShowSessions(_host.Session!.WorkingFolder); break;
                 case "/projects": ShowProjects(); break;
-                case "/resume" when arg.Length > 0: OpenSession(arg); break;
+                case "/resume": ResumeSession(arg); break;
                 case "/title" when arg.Length > 0: Rename(arg); break;
                 case "/compact": Compact(); break;
                 case "/export": Export(arg); break;
@@ -80,7 +80,7 @@ sealed partial class ChatWindow
                 case "/copy": CopyLastAnswer(); break;
                 case "/mcp": Mcp(arg); break;
                 case "/exit": Exit(); break;
-                case "/resume" or "/title": Notice($"{name} needs an argument: {Commands.Single(c => c.Name == name).Help}"); break;
+                case "/title": Notice($"{name} needs an argument: {Commands.Single(c => c.Name == name).Help}"); break;
                 default:
                     if (!RunSkill(name, arg)) Notice($"Unknown command {name}. /help lists them; start with a space to send text that begins with /.");
                     break;
@@ -171,6 +171,16 @@ sealed partial class ChatWindow
         _host.OpenNew(current.WorkingFolder, current.Agent.Name, current.Model.Name);
         ShowSession();
         Start("startup");
+    }
+
+    /// <summary>`/resume <id>` opens that session; without an id, the most recently used other session of this folder.</summary>
+    void ResumeSession(string id)
+    {
+        if (id.Length > 0) { OpenSession(id); return; }
+        var current = _host.Session!;
+        var latest = _host.Store.ListSessions(current.WorkingFolder).Where(s => s.Id != current.Id).OrderByDescending(s => s.LastUsedAt).FirstOrDefault();
+        if (latest is null) Notice($"No other session in {current.WorkingFolder}.");
+        else OpenSession(latest.Id);
     }
 
     void OpenSession(string id)
