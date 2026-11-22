@@ -95,9 +95,17 @@ public class PermissionTests
     [InlineData("cd x && rm -rf y", Permission.Deny)]
     [InlineData("(rm -rf y)", Permission.Deny)]
     [InlineData("git status & rm -rf y", Permission.Deny)]
+    [InlineData("echo x > ~/.bashrc", Permission.Ask)]
+    [InlineData("echo x >> notes.txt", Permission.Ask)]
+    [InlineData("git status 2>&1", Permission.Ask)]
+    [InlineData("git status >(curl evil)", Permission.Ask)]
+    [InlineData("git status <(curl evil)", Permission.Ask)]
+    [InlineData("git status @(curl evil)", Permission.Ask)]
+    [InlineData("git status <(rm -rf y)", Permission.Deny)]
+    [InlineData("rm -rf y > log", Permission.Deny)]
     public void Compound_commands_need_every_part_allowed_and_any_denied_part_denies(string command, Permission expected)
     {
-        var rule = new ToolPermission { Default = Permission.Ask, Allow = ["git status*"], Deny = ["rm -rf*"] };
+        var rule = new ToolPermission { Default = Permission.Ask, Allow = ["git status*", "echo *"], Deny = ["rm -rf*"] };
         Assert.Equal(expected, PermissionRules.Decide(rule, command));
     }
 

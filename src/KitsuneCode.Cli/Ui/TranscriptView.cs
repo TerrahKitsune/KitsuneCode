@@ -6,14 +6,14 @@ using Attribute = Terminal.Gui.Drawing.Attribute;
 
 namespace KitsuneCode.Cli.Ui;
 
+/// <summary>One row of the transcript: its block, text and, for markdown, the styled runs and full-width fill.</summary>
+sealed record Line(Block Block, string Text, bool Header, IReadOnlyList<Span>? Spans = null, Attribute? Fill = null);
+
 /// <summary>
 /// The scrolling transcript. Draws blocks itself so it can do its own drag-select (Terminal.Gui holds the mouse, so
 /// the terminal's own selection doesn't work): a drag selects and copies on release, a click on a header toggles
 /// the block. Up/Down pick a collapsible block, Enter/Space toggle it.
 /// </summary>
-/// <summary>One row of the transcript: its block, text and, for markdown, the styled runs and full-width fill.</summary>
-sealed record Line(Block Block, string Text, bool Header, IReadOnlyList<Span>? Spans = null, Attribute? Fill = null);
-
 sealed class TranscriptView : View
 {
     public List<Block> Blocks { get; } = [];
@@ -73,6 +73,8 @@ sealed class TranscriptView : View
             }
             if (b.Kind is BlockKind.Answer or BlockKind.Notice or BlockKind.Error or BlockKind.User) _lines.Add(new Line(b, "", false));
         }
+        var live = Blocks.ToHashSet();
+        foreach (var gone in _rendered.Keys.Where(b => !live.Contains(b)).ToList()) _rendered.Remove(gone);
         int max = Math.Max(0, _lines.Count - Viewport.Height);
         if (_follow) _scroll = max;
         _scroll = Math.Clamp(_scroll, 0, max);

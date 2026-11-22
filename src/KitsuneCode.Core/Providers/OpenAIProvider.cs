@@ -90,11 +90,12 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
 
     /// <summary>
     /// The GGUF file name, without <c>.gguf</c>, that the server reports in <c>GET /props</c> (<c>model_path</c>);
-    /// null when the server doesn't say. <c>/props</c> sits at the server root, outside <c>/v1</c>.
+    /// null when the server doesn't say. <c>/props</c> sits beside <c>/v1</c>, under any path prefix of the base URL.
     /// </summary>
     public async Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(_baseUrl), "/props"));
+        string root = _baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? _baseUrl[..^3] : _baseUrl;
+        using var message = new HttpRequestMessage(HttpMethod.Get, root + "/props");
         Authorize(message);
         using var response = await http.SendAsync(message, cancellationToken);
         if (!response.IsSuccessStatusCode) return null;

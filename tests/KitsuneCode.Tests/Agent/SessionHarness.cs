@@ -18,11 +18,14 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
     public string? LoadedModel { get; set; }
     public bool LookupFails { get; set; }
     public int Lookups { get; private set; }
+    /// <summary>When set, the lookup waits for it, like a slow server.</summary>
+    public Task? LookupWait { get; set; }
 
-    public Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken)
+    public async Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken)
     {
         Lookups++;
-        return LookupFails ? throw new HttpRequestException("connection refused") : Task.FromResult(LoadedModel);
+        if (LookupWait is { } wait) await wait;
+        return LookupFails ? throw new HttpRequestException("connection refused") : LoadedModel;
     }
 
     public IChatProvider For(string providerName) => this;

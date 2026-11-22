@@ -211,6 +211,19 @@ public class OpenAIProviderTests
         Assert.Equal("http://127.0.0.1:9931/props", http.Requests[0].RequestUri!.ToString());
     }
 
+    [Theory]
+    [InlineData("http://127.0.0.1:9931/v1", "http://127.0.0.1:9931/props")]
+    [InlineData("http://host/llama/v1/", "http://host/llama/props")]
+    [InlineData("http://host:8080", "http://host:8080/props")]
+    public async Task The_props_url_keeps_any_path_prefix_of_the_base_url(string baseUrl, string expected)
+    {
+        var http = new FakeHttp().Respond(HttpStatusCode.OK, """{"model_path":"m.gguf"}""");
+        var provider = new OpenAIProvider("llama", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = baseUrl }, http.Client());
+
+        await provider.LoadedModelNameAsync(CancellationToken.None);
+        Assert.Equal(expected, http.Requests[0].RequestUri!.ToString());
+    }
+
     [Fact]
     public async Task The_props_request_carries_the_api_key_and_an_error_status_says_nothing()
     {

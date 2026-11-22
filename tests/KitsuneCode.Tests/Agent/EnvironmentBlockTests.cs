@@ -53,6 +53,7 @@ public class EnvironmentBlockTests
     public async Task Switching_model_rebuilds_the_model_line()
     {
         using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
+            "\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\",").Replace(
             "\"providers\": {", "\"providers\": {\n    \"anthropic\": { \"type\": \"anthropic\", \"apiKey\": \"{env:KC_TEST_UNUSED_KEY}\" },").Replace(
             "\"models\": {", "\"models\": {\n    \"opus\": { \"provider\": \"anthropic\", \"id\": \"claude-opus-5-5\", \"name\": \"Claude Opus 5.5\" },")));
         h.Provider.Text("a").Text("b");
@@ -68,7 +69,7 @@ public class EnvironmentBlockTests
 
     static SessionHarness Unnamed(string? loadedModel, bool lookupFails = false)
     {
-        var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"name\": \"Qwen 3.8 27B\", ", "").Replace(
+        var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
             "\"models\": {", "\"models\": {\n    \"other\": { \"provider\": \"llama\", \"id\": \"other\" },")));
         h.Provider.LoadedModel = loadedModel;
         h.Provider.LookupFails = lookupFails;
@@ -89,7 +90,7 @@ public class EnvironmentBlockTests
     [Fact]
     public void A_configured_name_wins_and_the_server_is_not_asked()
     {
-        using var h = new SessionHarness();
+        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\",")));
         h.Provider.LoadedModel = "Server-Model";
         using var session = h.NewSession("build", "local");
 
@@ -112,6 +113,32 @@ public class EnvironmentBlockTests
     }
 
     [Fact]
+    public async Task A_slow_lookup_does_not_block_the_session_and_the_block_updates_when_it_answers()
+    {
+        using var h = Unnamed("Slow-Model");
+        var release = new TaskCompletionSource();
+        h.Provider.LookupWait = release.Task;
+        h.Provider.Text("a");
+        using var session = h.NewSession("build", "local");
+
+        Assert.Contains("unspecified model", session.Environment);
+        release.SetResult();
+        await session.LoadedModelLookup;
+        Assert.Contains("You are Slow-Model, running on llama.cpp.", session.Environment);
+
+        // A run waits for a lookup still in flight, so its first request already names the model.
+        using var h2 = Unnamed("Slow-Model");
+        var release2 = new TaskCompletionSource();
+        h2.Provider.LookupWait = release2.Task;
+        h2.Provider.Text("a");
+        using var second = h2.NewSession("build", "local");
+        var run = second.RunAsync("x", CancellationToken.None);
+        release2.SetResult();
+        await run;
+        Assert.Contains("You are Slow-Model, running", h2.Provider.Requests[0].SystemPrompt);
+    }
+
+    [Fact]
     public async Task The_server_is_asked_once_per_model_and_a_failed_lookup_is_not_retried()
     {
         using var h = Unnamed(null, lookupFails: true);
@@ -128,6 +155,7 @@ public class EnvironmentBlockTests
         Assert.Contains("unspecified model", h.Provider.Requests[1].SystemPrompt);
 
         session.SwitchModel("other");
+        await session.LoadedModelLookup;
         Assert.Equal(2, h.Provider.Lookups);
         Assert.Contains("You are Late-Model, running on llama.cpp.", session.Environment);
     }

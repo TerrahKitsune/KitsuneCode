@@ -42,11 +42,40 @@ static class MarkdownRenderer
     [Flags]
     enum Ink { None = 0, Bold = 1, Italic = 2, Strike = 4, Code = 8, Link = 16 }
 
+    /// <summary>Rows of finished top-level blocks by width and source, so a streaming answer only lays out its newest block again.</summary>
+    static readonly Dictionary<(int Width, string Source), List<Row>> BlockCache = [];
+    const int BlockCacheChars = 4_000_000;
+    static int _blockCacheChars;
+
     public static List<StyledLine> Render(string markdown, int width)
     {
         width = Math.Max(8, width);
-        var document = Markdig.Markdown.Parse(markdown.Replace("\r", ""), Pipeline);
-        return [.. Blocks(document, markdown.Replace("\r", ""), width, Plain, tight: false).Select(ToLine)];
+        string text = markdown.Replace("\r", "");
+        var document = Markdig.Markdown.Parse(text, Pipeline);
+        var rows = new List<Row>();
+        for (int i = 0; i < document.Count; i++)
+        {
+            if (i > 0) rows.Add(new Row([]));
+            rows.AddRange(BlockRowsCached(document, i, text, width));
+        }
+        return [.. rows.Select(ToLine)];
+    }
+
+    /// <summary>The last block may still be growing, so it is always laid out; earlier ones are cached by their source.</summary>
+    static List<Row> BlockRowsCached(MarkdownDocument document, int index, string text, int width)
+    {
+        var block = document[index];
+        if (index == document.Count - 1) return BlockRows(block, text, width, Plain);
+        string source = text[block.Span.Start..document[index + 1].Span.Start];
+        lock (BlockCache)
+            if (BlockCache.TryGetValue((width, source), out var hit)) return hit;
+        var rows = BlockRows(block, text, width, Plain);
+        lock (BlockCache)
+        {
+            if (_blockCacheChars > BlockCacheChars) { BlockCache.Clear(); _blockCacheChars = 0; }
+            if (BlockCache.TryAdd((width, source), rows)) _blockCacheChars += source.Length;
+        }
+        return rows;
     }
 
     static StyledLine ToLine(Row row)

@@ -217,6 +217,7 @@ public sealed partial class AgentSession : IDisposable
     /// </summary>
     public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null)
     {
+        await LoadedModelLookup;
         var watch = Stopwatch.StartNew();
         var totals = new Totals();
         var effective = EffectiveLimits(limits);
@@ -367,29 +368,50 @@ public sealed partial class AgentSession : IDisposable
         ["timestamp"] = DateTimeOffset.UtcNow.ToString("O"), ["agent"] = Agent.Name, ["model"] = Model.Name,
     };
 
+    readonly object _loadedModelLock = new();
     string? _loadedModelName;
     string? _loadedModelFor;
 
     /// <summary>
-    /// Asks the llama.cpp server which model it has loaded, once per model chosen in the session; a model with a
-    /// configured name needs no answer. A failed lookup leaves no name and isn't retried until the model changes.
+    /// Asks the llama.cpp server which model it has loaded, in the background, once per model chosen in the session;
+    /// the environment block is rebuilt when the answer arrives. A model with a configured name needs no answer. A
+    /// failed lookup leaves no name and isn't retried until the model changes.
     /// </summary>
+    public Task LoadedModelLookup { get; private set; } = Task.CompletedTask;
+
     void LookUpLoadedModel(string modelAlias)
     {
-        if (modelAlias == _loadedModelFor) return;
-        _loadedModelFor = modelAlias;
-        _loadedModelName = null;
+        lock (_loadedModelLock)
+        {
+            if (modelAlias == _loadedModelFor) return;
+            _loadedModelFor = modelAlias;
+            _loadedModelName = null;
+        }
+        LoadedModelLookup = Task.CompletedTask;
         if (!string.IsNullOrWhiteSpace(ModelConfig.Name) || _services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic) return;
         if (_services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return;
-        try
+        string provider = ModelConfig.Provider;
+        LoadedModelLookup = Task.Run(async () =>
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            _loadedModelName = Task.Run(() => lookup.LoadedModelNameAsync(timeout.Token)).GetAwaiter().GetResult();
-        }
-        catch (Exception e)
-        {
-            Log.Write($"could not read the loaded model from {ModelConfig.Provider}: {e.Message}");
-        }
+            string? name = null;
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                name = await lookup.LoadedModelNameAsync(timeout.Token);
+            }
+            catch (Exception e)
+            {
+                Log.Write($"could not read the loaded model from {provider}: {e.Message}");
+            }
+            if (name is null) return;
+            lock (_loadedModelLock)
+            {
+                if (_loadedModelFor != modelAlias) return;
+                _loadedModelName = name;
+                try { RefreshEnvironment(); }
+                catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
+            }
+        });
     }
 
     /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
@@ -398,11 +420,14 @@ public sealed partial class AgentSession : IDisposable
     /// <summary>Reads the environment block again (git state included).</summary>
     public void RefreshEnvironment()
     {
-        var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
-        Environment = Agent.Config.Environment
-            ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
-                _services.Config.App.Providers[ModelConfig.Provider].Type, _loadedModelName, DateTimeOffset.Now)
-            : null;
+        lock (_loadedModelLock)
+        {
+            var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
+            Environment = Agent.Config.Environment
+                ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
+                    _services.Config.App.Providers[ModelConfig.Provider].Type, _loadedModelName, DateTimeOffset.Now)
+                : null;
+        }
     }
 
     /// <summary>The system prompt as sent: the agent's, what SessionStart hooks added, then the environment block.</summary>

@@ -59,9 +59,10 @@ public static partial class PermissionRules
 
     /// <summary>
     /// A permission for one call. A shell command is split into the commands it chains (<c>;</c>, <c>&amp;</c>,
-    /// <c>&amp;&amp;</c>, <c>||</c>, <c>|</c>, newlines, backticks, <c>$(…)</c>) and each part is decided on its own (deny
-    /// patterns win, then allow, then ask, else the default); the call gets the strictest answer, so it is allowed
-    /// only when every part is and denied when any part is. PowerShell matches ignore case.
+    /// <c>&amp;&amp;</c>, <c>||</c>, <c>|</c>, newlines, backticks, <c>$(…)</c>, <c>&lt;(…)</c>, <c>&gt;(…)</c>, PowerShell <c>@(…)</c>) and each
+    /// part is decided on its own (deny patterns win, then allow, then ask, else the default); the call gets the
+    /// strictest answer, so it is allowed only when every part is and denied when any part is. A part that redirects
+    /// output (contains <c>&gt;</c>) is at least ask, since an allowed command could write anywhere. PowerShell matches ignore case.
     /// </summary>
     public static Permission Decide(ToolPermission permission, string? command, bool ignoreCase = false)
     {
@@ -72,6 +73,12 @@ public static partial class PermissionRules
     }
 
     static Permission DecideSegment(ToolPermission permission, string segment, bool ignoreCase)
+    {
+        var decision = DecideByPattern(permission, segment, ignoreCase);
+        return segment.Contains('>') ? Stricter(decision, Permission.Ask) : decision;
+    }
+
+    static Permission DecideByPattern(ToolPermission permission, string segment, bool ignoreCase)
     {
         if (permission.Deny.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Deny;
         if (permission.Allow.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Allow;
@@ -95,6 +102,6 @@ public static partial class PermissionRules
         new("^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$",
             RegexOptions.Singleline | RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None));
 
-    [GeneratedRegex(@"\$\(|&&|\|\||[;&|`\r\n]")]
+    [GeneratedRegex(@"\$\(|<\(|>\(|@\(|&&|\|\||[;&|`\r\n]")]
     private static partial Regex SeparatorPattern();
 }
