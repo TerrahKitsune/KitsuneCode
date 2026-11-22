@@ -11,13 +11,16 @@ namespace KitsuneCode.Cli.Ui;
 /// the terminal's own selection doesn't work): a drag selects and copies on release, a click on a header toggles
 /// the block. Up/Down pick a collapsible block, Enter/Space toggle it.
 /// </summary>
+/// <summary>One row of the transcript: its block, text and, for markdown, the styled runs and full-width fill.</summary>
+sealed record Line(Block Block, string Text, bool Header, IReadOnlyList<Span>? Spans = null, Attribute? Fill = null);
+
 sealed class TranscriptView : View
 {
     public List<Block> Blocks { get; } = [];
     int _scroll;
     bool _follow = true;
     int _selected = -1;
-    List<(Block Block, string Text, bool Header)> _lines = [];
+    List<Line> _lines = [];
 
     static readonly Attribute UserAttr = new(Color.Black, new Color(120, 170, 255));
     static readonly Attribute DimAttr = new(new Color(140, 140, 140), Color.Black);
@@ -53,23 +56,37 @@ sealed class TranscriptView : View
             switch (b.Kind)
             {
                 case BlockKind.User:
-                    foreach (var l in Wrap("> " + b.Body, width)) _lines.Add((b, l, false));
+                    foreach (var l in Wrap("> " + b.Body, width)) _lines.Add(new Line(b, l, false));
                     break;
                 case BlockKind.Reasoning or BlockKind.Tool or BlockKind.Compaction:
                     string arrow = b.Expanded ? "▾" : "▸";
-                    _lines.Add((b, $"{arrow} {b.Title}  {b.Status}", true));
+                    _lines.Add(new Line(b, $"{arrow} {b.Title}  {b.Status}", true));
                     if (b.Expanded)
-                        foreach (var l in Wrap(b.Body.ToString(), width - 4)) _lines.Add((b, "    " + l, false));
+                        foreach (var l in Wrap(b.Body.ToString(), width - 4)) _lines.Add(new Line(b, "    " + l, false));
+                    break;
+                case BlockKind.Answer:
+                    foreach (var l in Markdown(b, width)) _lines.Add(new Line(b, l.Text, false, l.Spans, l.Fill));
                     break;
                 default:
-                    foreach (var l in Wrap(b.Body.ToString(), width)) _lines.Add((b, l, false));
+                    foreach (var l in Wrap(b.Body.ToString(), width)) _lines.Add(new Line(b, l, false));
                     break;
             }
-            if (b.Kind is BlockKind.Answer or BlockKind.Notice or BlockKind.Error or BlockKind.User) _lines.Add((b, "", false));
+            if (b.Kind is BlockKind.Answer or BlockKind.Notice or BlockKind.Error or BlockKind.User) _lines.Add(new Line(b, "", false));
         }
         int max = Math.Max(0, _lines.Count - Viewport.Height);
         if (_follow) _scroll = max;
         _scroll = Math.Clamp(_scroll, 0, max);
+    }
+
+    /// <summary>Rendered markdown rows of an answer, kept until its text or the width changes.</summary>
+    readonly Dictionary<Block, (int Length, int Width, List<StyledLine> Lines)> _rendered = [];
+
+    List<StyledLine> Markdown(Block block, int width)
+    {
+        if (_rendered.TryGetValue(block, out var cached) && cached.Length == block.Body.Length && cached.Width == width) return cached.Lines;
+        var lines = MarkdownRenderer.Render(block.Body.ToString(), width);
+        _rendered[block] = (block.Body.Length, width, lines);
+        return lines;
     }
 
     static IEnumerable<string> Wrap(string text, int width)
@@ -99,9 +116,10 @@ sealed class TranscriptView : View
             int i = _scroll + row;
             string text = i < _lines.Count ? _lines[i].Text : "";
             var attr = AnswerAttr;
-            if (i < _lines.Count)
+            Line? current = i < _lines.Count ? _lines[i] : null;
+            if (current is { } line)
             {
-                var (block, _, header) = _lines[i];
+                var (block, header) = (line.Block, line.Header);
                 attr = block.Kind switch
                 {
                     BlockKind.User => UserAttr,
@@ -110,11 +128,19 @@ sealed class TranscriptView : View
                     BlockKind.Reasoning or BlockKind.Tool or BlockKind.Compaction => header ? (block == selected ? SelectedAttr : HeaderAttr) : DimAttr,
                     _ => AnswerAttr,
                 };
+                if (line.Fill is { } fill) attr = fill;
             }
             string padded = text.PadRight(Viewport.Width)[..Viewport.Width];
             SetAttribute(attr);
             Move(0, row);
             AddStr(padded);
+            foreach (var span in current?.Spans ?? [])
+            {
+                if (span.Start >= Viewport.Width) break;
+                SetAttribute(span.Attr);
+                Move(span.Start, row);
+                AddStr(padded[span.Start..Math.Min(span.Start + span.Length, Viewport.Width)]);
+            }
             if (SelectionOn(i) is var (from, to) && from < Viewport.Width)
             {
                 to = Math.Min(to, Math.Max(from, Math.Min(text.Length, Viewport.Width)));
@@ -205,6 +231,8 @@ sealed class TranscriptView : View
         }
         return text.ToString();
     }
+
+    internal IReadOnlyList<string> Rows => [.. _lines.Select(l => l.Text)];
 
     public bool HasSelection => _anchor is { } a && _caret is { } c && a != c;
 

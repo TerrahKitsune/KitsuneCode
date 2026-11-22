@@ -113,6 +113,52 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void An_answer_shows_as_markdown_and_dragging_across_it_copies_the_displayed_text()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("# Title\n\nSome **bold** text\n\n- one\n- two");
+        string? copied = null;
+        Drive(h, async (app, window) =>
+        {
+            await OnUi(app, () => window.Transcript.Copied = text => copied = text);
+            await Type(app, "go");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+            IReadOnlyList<string> rows = [];
+            await OnUi(app, () => { window.Transcript.Changed(); rows = window.Transcript.Rows; });
+            int title = rows.ToList().IndexOf("Title");
+            Assert.True(title >= 0, string.Join("|", rows));
+            Assert.Contains("Some bold text", rows);
+            Assert.Contains("• one", rows);
+            await OnUi(app, () =>
+            {
+                var t = window.Transcript;
+                t.NewMouseEvent(new Mouse { Position = new System.Drawing.Point(0, title), Flags = MouseFlags.LeftButtonPressed });
+                t.NewMouseEvent(new Mouse { Position = new System.Drawing.Point(30, title + 5), Flags = MouseFlags.LeftButtonReleased });
+            });
+            Assert.Equal("Title\n\nSome bold text\n\n• one\n• two", copied);
+        });
+    }
+
+    [Fact]
+    public void Copy_command_puts_the_raw_markdown_of_the_last_answer_on_the_clipboard()
+    {
+        using var h = new SessionHarness();
+        const string Raw = "# Title\n\nSome **bold** text";
+        h.Provider.Text(Raw);
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "go");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+            await Type(app, "/copy");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Copied the last answer.") || b.Body.ToString() == "Nothing to copy."), "the copy notice");
+            Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString().StartsWith("Copied the last answer."));
+            string? onClipboard = null;
+            await OnUi(app, () => app.Clipboard!.TryGetClipboardData(out onClipboard));
+            Assert.Equal(Raw, onClipboard);
+        });
+    }
+
+    [Fact]
     public void Esc_twice_cancels_a_run()
     {
         using var h = new SessionHarness();

@@ -5,6 +5,7 @@
     <RootNamespace>KitsuneCode.Cli</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Markdig" />
     <PackageReference Include="Terminal.Gui" />
     <PackageReference Include="Terminal.Gui.Editor" />
   </ItemGroup>
