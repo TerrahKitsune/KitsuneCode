@@ -1,0 +1,9 @@
+# Throwaway experiments
+prototypes/
+
+# .NET build output
+bin/
+obj/
+TestResults/
+.vs/
+*.user
