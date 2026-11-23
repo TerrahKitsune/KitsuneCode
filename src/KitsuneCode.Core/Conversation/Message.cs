@@ -80,7 +80,7 @@ public sealed class ToolCallPart : Part
     public long? Ms { get; set; }
     public bool HookChanged { get; set; }
     public bool Truncated { get; set; }
-    /// <summary>Set by pruning: what is sent for this call is a stub pointing at <see cref="FullOutputPath"/>; <see cref="Output"/> keeps the whole text.</summary>
+    /// <summary>Set by pruning in older versions: what is sent for this call is a stub pointing at <see cref="FullOutputPath"/>; <see cref="Output"/> keeps the whole text.</summary>
     public bool Pruned { get; set; }
     /// <summary>The untruncated output, saved in the session's log folder.</summary>
     public string? FullOutputPath { get; set; }

@@ -9,7 +9,7 @@ using KitsuneCode.Core.Tools;
 
 namespace KitsuneCode.Tests.Agent;
 
-/// <summary>Pruning and compaction inside one long turn.</summary>
+/// <summary>Compaction inside one long turn, and the stubs of calls pruned by older versions.</summary>
 public class StepCompactionTests
 {
     sealed class FixedTool(string name, int chars) : ITool
@@ -41,38 +41,50 @@ public class StepCompactionTests
         [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
 
     [Fact]
-    public async Task Pruning_alone_gets_under_the_threshold_with_no_model_call()
+    public async Task Big_tool_outputs_are_never_pruned_the_turn_compacts_by_summary_instead()
     {
         using var h = Window(keepSteps: 2);
         h.Tools.Add(new FixedTool("big", 4000));
         h.Provider.Reply(Step("c1", "big", 1000)).Reply(Step("c2", "big", 2000)).Reply(Step("c3", "big", 3000)).Reply(Step("c4", "big", 6000))
-            .Reply(Answer("done"));
+            .Reply(Answer("SUMMARY")).Reply(Answer("done"));
         using var session = h.NewSession("long");
         var result = await session.RunAsync("work through it", CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(5, h.Provider.Requests.Count); // four steps and the answer: no summary call
-        Assert.Empty(h.Sink.Of<CompactionHappened>());
-        Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.StartsWith("Pruned 2 old tool outputs"));
+        Assert.Equal(6, h.Provider.Requests.Count); // four steps, the summary, the answer
+        Assert.Equal("auto", Assert.Single(h.Sink.Of<CompactionHappened>()).Trigger);
+        Assert.DoesNotContain(h.Sink.Of<Notice>(), n => n.Message.Contains("Pruned", StringComparison.OrdinalIgnoreCase));
+        Assert.All(h.Provider.Requests[4].Messages.SelectMany(m => m.ToolCalls), c => Assert.Equal(new string('x', 4000), c.Output));
+        Assert.All(h.Store.Messages(session.Id).SelectMany(m => m.ToolCalls), c => Assert.False(c.Pruned));
+    }
 
-        var last = h.Provider.Requests[^1].Messages;
-        var outputs = last.SelectMany(m => m.ToolCalls).Select(c => c.Output).ToList();
-        Assert.Equal(4, outputs.Count);
-        Assert.StartsWith("[output cleared to save context; full text in ", outputs[0]);
-        Assert.StartsWith("[output cleared to save context; full text in ", outputs[1]);
-        Assert.Equal(new string('x', 4000), outputs[2]);
-        Assert.Equal(new string('x', 4000), outputs[3]);
+    [Fact]
+    public async Task Calls_pruned_by_older_versions_are_still_sent_as_their_stub_and_exported()
+    {
+        using var h = Window(keepSteps: 2);
+        h.Tools.Add(new FixedTool("big", 400));
+        h.Provider.Reply(Step("c1", "big", 100)).Reply(Answer("first done")).Reply(Answer("second done"));
+        string id;
+        using (var session = h.NewSession("long"))
+        {
+            id = session.Id;
+            await session.RunAsync("go", CancellationToken.None);
+        }
+        var assistant = h.Store.Messages(id).First(m => m.ToolCalls.Any());
+        var call = assistant.ToolCalls.Single();
+        call.Pruned = true;
+        call.FullOutputPath = Path.Combine(h.Dir, "old-output.txt");
+        h.Store.UpdateMessage(assistant);
 
-        string path = outputs[0]["[output cleared to save context; full text in ".Length..^1];
-        Assert.Equal(new string('x', 4000), File.ReadAllText(path));
-        Assert.Contains(last.SelectMany(m => m.ToolCalls), c => c.CallId == "c1" && c.Tool == "big"); // the call itself stays
+        using (var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null))
+            await resumed.RunAsync("again", CancellationToken.None);
 
-        var stored = h.Store.Messages(session.Id).SelectMany(m => m.ToolCalls).ToList();
-        Assert.All(stored, c => Assert.Equal(new string('x', 4000), c.Output));
-        Assert.Equal([true, true, false, false], stored.Select(c => c.Pruned));
-        var exported = SessionExporter.Export(h.Store, session.Id)["messages"]!.AsArray().SelectMany(m => m!["parts"]!.AsArray())
+        var sent = h.Provider.Requests[^1].Messages.SelectMany(m => m.ToolCalls).Single();
+        Assert.Equal($"[output cleared to save context; full text in {call.FullOutputPath}]", sent.Output);
+        Assert.Equal(new string('x', 400), h.Store.Messages(id).SelectMany(m => m.ToolCalls).Single().Output);
+        var exported = SessionExporter.Export(h.Store, id)["messages"]!.AsArray().SelectMany(m => m!["parts"]!.AsArray())
             .Where(p => (string?)p!["type"] == "tool").Select(p => p!["pruned"]!.GetValue<bool>()).ToList();
-        Assert.Equal([true, true, false, false], exported);
+        Assert.Equal([true], exported);
     }
 
     [Fact]
@@ -146,7 +158,7 @@ public class StepCompactionTests
     }
 
     [Fact]
-    public async Task Nothing_to_compact_is_only_said_when_even_pruning_and_summarising_free_nothing()
+    public async Task Nothing_to_compact_is_said_when_the_turn_has_only_its_last_steps()
     {
         using var h = Window(keepSteps: 6);
         h.Tools.Add(new FixedTool("small", 20));

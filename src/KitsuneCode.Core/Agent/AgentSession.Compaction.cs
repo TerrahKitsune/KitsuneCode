@@ -133,22 +133,12 @@ public sealed partial class AgentSession
 
     async Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken, Totals? totals)
     {
-        // 1. Prune old tool output. When that alone brings the context back under the threshold there is no model call
-        // (a manual /compact still goes on to summarise).
-        int pruned = PruneOldToolOutputs();
-        if (pruned > 0)
-        {
-            Notify($"Pruned {pruned} old tool output{(pruned == 1 ? "" : "s")} to save context; the full text is in the session's log folder.");
-            ResetContextEstimateFromText();
-            if (trigger != "manual" && ContextEstimate < CompactAt * ModelConfig.ContextWindow) return true;
-        }
-
-        // 2. Summarise: whole turns when between turns, else everything but the last steps of the turn.
+        // Summarise: whole turns when between turns, else everything but the last steps of the turn.
         var context = Context();
         if (FindCompactionSplit(context) is not { } split)
         {
-            if (pruned == 0) Skip(trigger, "Nothing to compact yet: even the last steps of the turn in progress are all there is, or everything older is already summarized.");
-            return pruned > 0;
+            Skip(trigger, "Nothing to compact yet: even the last steps of the turn in progress are all there is, or everything older is already summarized.");
+            return false;
         }
         int keepFrom = split.KeepFrom;
 
