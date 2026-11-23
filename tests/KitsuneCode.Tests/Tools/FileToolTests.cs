@@ -118,6 +118,7 @@ public class FileToolTests : IDisposable
     [Fact]
     public async Task List_shows_a_tree_and_skips_ignored_folders()
     {
+        OnlyOn.Windows();
         _dir.File("src/app.cs", "");
         _dir.File("src/sub/deep.cs", "");
         _dir.File("bin/out.dll", "");
@@ -161,6 +162,7 @@ public class FileToolTests : IDisposable
     [Fact]
     public void Paths_resolve_relative_and_git_bash_forms()
     {
+        OnlyOn.Windows();
         Assert.Equal(_dir.Combine("x", "y.txt"), ToolPaths.Resolve("x/y.txt", _dir.Path));
         Assert.Equal(@"C:\Users\a.txt", ToolPaths.Resolve("/c/Users/a.txt", _dir.Path));
         Assert.True(ToolPaths.IsInside(_dir.Combine("x"), _dir.Path.ToUpperInvariant()));

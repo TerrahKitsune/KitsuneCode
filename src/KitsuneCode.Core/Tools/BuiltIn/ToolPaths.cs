@@ -13,7 +13,7 @@ public static partial class ToolPaths
     public static string Resolve(string path, string workingFolder)
     {
         path = path.Trim();
-        if (MsysDrive().Match(path) is { Success: true } m)
+        if (OperatingSystem.IsWindows() && MsysDrive().Match(path) is { Success: true } m)
             path = $"{char.ToUpperInvariant(m.Groups[1].Value[0])}:\\{m.Groups[2].Value}";
         return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(workingFolder, path));
     }
@@ -23,7 +23,8 @@ public static partial class ToolPaths
     /// </summary>
     public static string SafeFileName(string name)
     {
-        var invalid = Path.GetInvalidFileNameChars();
+        // Windows' rules everywhere, so a log folder copied between systems keeps working.
+        char[] invalid = [.. Path.GetInvalidFileNameChars(), '\\', ':'];
         string safe = string.Concat(name.Select(c => invalid.Contains(c) ? '_' : c)).Trim().TrimEnd('.');
         return safe.Length == 0 || safe.All(c => c == '.') ? "_" : safe;
     }
@@ -35,8 +36,12 @@ public static partial class ToolPaths
         string root = Path.TrimEndingDirectorySeparator(RealPath(folder));
         // A drive root keeps its separator ("C:\"), so it is the prefix as it is.
         string prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
-        return full.Equals(root, StringComparison.OrdinalIgnoreCase) || full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        var comparison = PathComparison;
+        return full.Equals(root, comparison) || full.StartsWith(prefix, comparison);
     }
+
+    /// <summary>Paths are case-insensitive on Windows and case-sensitive elsewhere.</summary>
+    public static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>The full path with every junction or symbolic link along it resolved, as far as the path exists.</summary>
     public static string RealPath(string path)

@@ -29,7 +29,12 @@ sealed partial class ChatWindow
         var png = await ClipboardImages.ReadPngAsync(CancellationToken.None);
         _app.Invoke(() =>
         {
-            if (png is null) { Notice("There is no image on the clipboard."); return; }
+            if (png is null)
+            {
+                bool unsupported = ClipboardImages is WindowsClipboardImages && !OperatingSystem.IsWindows();
+                Notice(unsupported ? "Pasting an image from the clipboard only works on Windows; attach one with @path instead." : "There is no image on the clipboard.");
+                return;
+            }
             var image = ToolImage.Save(png, "image/png", _host.Session!.LogDir, "paste-" + Ids.New(), 1);
             _pendingImages.Add(image);
             Insert($"[image {_pendingImages.Count}] ");

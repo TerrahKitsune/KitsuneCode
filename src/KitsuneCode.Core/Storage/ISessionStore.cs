@@ -93,7 +93,7 @@ public sealed class UsageRecord
 
 public static class Folders
 {
-    /// <summary>The form sessions are matched by: full path, no trailing separator, case-insensitive.</summary>
+    /// <summary>The form sessions are matched by: full path, no trailing separator, case-insensitive on Windows.</summary>
     public static string Normalize(string folder) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
-    public static string Key(string folder) => Normalize(folder).ToLowerInvariant();
+    public static string Key(string folder) => OperatingSystem.IsWindows() ? Normalize(folder).ToLowerInvariant() : Normalize(folder);
 }

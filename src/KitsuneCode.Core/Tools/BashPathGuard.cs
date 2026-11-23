@@ -73,16 +73,18 @@ public static partial class BashPathGuard
         if (UrlScheme().IsMatch(argument)) return null;
         string value = argument.StartsWith('-') && argument.IndexOf('=') is > 0 and var equals ? argument[(equals + 1)..] : argument;
         value = ExpandHome(value, home);
-        if (DriveRooted().IsMatch(value) || ParentStep().IsMatch(value) || value.StartsWith(@"\\")) return value;
-        if (shell == ShellKind.Bash && MsysRooted().IsMatch(value)) return value;
-        return null;
+        if (IgnoredTargets.Contains(value)) return null;
+        if (ParentStep().IsMatch(value)) return value;
+        if (!OperatingSystem.IsWindows()) return value.StartsWith('/') ? value : null; // any /… is absolute; drive letters and /c/… mean nothing here
+        if (DriveRooted().IsMatch(value) || value.StartsWith(@"\\")) return value;
+        return shell == ShellKind.Bash && MsysRooted().IsMatch(value) ? value : null;
     }
 
     static string? Resolve(string path, string workingFolder, ShellKind shell)
     {
         try
         {
-            if (shell == ShellKind.Bash && MsysDriveOnly().IsMatch(path)) path += "/";
+            if (OperatingSystem.IsWindows() && shell == ShellKind.Bash && MsysDriveOnly().IsMatch(path)) path += "/";
             return ToolPaths.Resolve(path, workingFolder);
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }

@@ -108,8 +108,21 @@ public class SqliteSessionStoreTests
     }
 
     [Fact]
+    public void Sessions_belong_to_their_folder_case_sensitively_on_linux()
+    {
+        OnlyOn.Linux();
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        store.CreateSession(new SessionInfo { Id = "a", Folder = dir.Path + "/Proj/" });
+        store.AppendMessage(new Message { SessionId = "a", Role = Role.User, AgentHash = "a", Model = new ModelRef("local", "llama", "local"), Parts = { new TextPart { Text = "x" } } });
+        Assert.Equal(["a"], store.ListSessions(dir.Path + "/Proj").Select(s => s.Id));
+        Assert.Empty(store.ListSessions(dir.Path + "/proj"));
+    }
+
+    [Fact]
     public void Sessions_belong_to_their_folder_case_insensitively()
     {
+        OnlyOn.Windows();
         using var dir = new TempDir();
         using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
         store.CreateSession(new SessionInfo { Id = "a", Folder = dir.Path + "\\Proj\\" });

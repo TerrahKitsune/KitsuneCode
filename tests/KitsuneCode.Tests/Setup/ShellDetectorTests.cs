@@ -16,6 +16,7 @@ public class ShellDetectorTests
     [Fact]
     public void Git_on_the_path_gives_the_launcher_bash()
     {
+        OnlyOn.Windows();
         var probe = new Probe([@"C:\Windows\System32", @"D:\Tools\Git\cmd"], null,
             [@"C:\Windows\System32\bash.exe", @"D:\Tools\Git\cmd\git.exe", @"D:\Tools\Git\bin\bash.exe"]);
         var shell = ShellDetector.Detect(probe);
@@ -36,6 +37,7 @@ public class ShellDetectorTests
     [Fact]
     public void Registry_and_standard_folders_are_fallbacks()
     {
+        OnlyOn.Windows();
         Assert.Equal(@"E:\Git\bin\bash.exe", ShellDetector.Detect(new Probe([], @"E:\Git", [@"E:\Git\bin\bash.exe"])).Path);
         Assert.Equal(@"C:\Program Files\Git\bin\bash.exe", ShellDetector.Detect(new Probe([], null, [@"C:\Program Files\Git\bin\bash.exe"])).Path);
     }
@@ -43,6 +45,7 @@ public class ShellDetectorTests
     [Fact]
     public void Mingw_git_on_the_path_finds_the_root()
     {
+        OnlyOn.Windows();
         var probe = new Probe([@"C:\G\mingw64\bin"], null, [@"C:\G\mingw64\bin\git.exe", @"C:\G\bin\bash.exe"]);
         Assert.Equal(@"C:\G\bin\bash.exe", ShellDetector.Detect(probe).Path);
     }

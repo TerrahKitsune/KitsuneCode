@@ -14,6 +14,7 @@ public class McpDisposeTests
     [Fact]
     public async Task Disposing_a_connected_server_on_the_ui_thread_does_not_deadlock()
     {
+        OnlyOn.Terminal();
         using var dir = new TempDir();
         await using var fake = new McpRootsTests.FakeServer(TestContext.Current.CancellationToken);
         var config = new McpConfig { Servers = { ["fake"] = new() { Type = McpTransport.Stdio, Command = "unused" } } };

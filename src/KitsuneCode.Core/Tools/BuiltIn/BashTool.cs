@@ -38,12 +38,21 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
           - Use the workdir parameter instead of `cd <directory> && <command>`.
         """;
 
-    string BashDescription => $$"""
+    string BashDescription => OperatingSystem.IsWindows() ? GitBashDescription : LinuxBashDescription;
+
+    string GitBashDescription => $$"""
         Executes a given command in Git Bash on Windows (Git for Windows' bash), with optional timeout.
 
         {{Common}}
           - When issuing multiple commands, use ';' or '&&' to separate them. DO NOT use newlines (newlines are ok in quoted strings).
           - Windows paths work in the forms C:/Users/... and /c/Users/...
+        """;
+
+    string LinuxBashDescription => $$"""
+        Executes a given command in bash on Linux, with optional timeout.
+
+        {{Common}}
+          - When issuing multiple commands, use ';' or '&&' to separate them. DO NOT use newlines (newlines are ok in quoted strings).
         """;
 
     string PowerShellDescription => $$"""

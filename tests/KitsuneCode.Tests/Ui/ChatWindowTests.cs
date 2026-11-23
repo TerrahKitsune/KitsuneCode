@@ -38,6 +38,7 @@ public class ChatWindowTests
 
     static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script)
     {
+        OnlyOn.Terminal();
         using IApplication app = Application.Create();
         app.Init(null);
         var sink = new UiSink(app);

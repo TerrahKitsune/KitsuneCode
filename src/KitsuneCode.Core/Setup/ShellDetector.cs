@@ -4,7 +4,8 @@ using Microsoft.Win32;
 namespace KitsuneCode.Core.Setup;
 
 /// <summary>
-/// Finds Git for Windows' bash, else falls back to Windows PowerShell 5.1. Bash is never looked up on the PATH, so
+/// On Linux, finds bash on the PATH. On Windows it finds Git for Windows' bash, else falls back to Windows PowerShell
+/// 5.1. Bash is never looked up on the Windows PATH, so
 /// WSL's <c>System32\bash.exe</c> and its <c>WindowsApps</c> alias are never picked. Git's launcher
 /// <c>&lt;root&gt;\bin\bash.exe</c> is used because it sets up the PATH for <c>/usr/bin</c> and <c>/mingw64/bin</c>.
 /// </summary>
@@ -13,7 +14,19 @@ public static class ShellDetector
     public static string PowerShellPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
 
-    public static ShellConfig Detect() => Detect(new SystemProbe());
+    public static ShellConfig Detect() =>
+        OperatingSystem.IsWindows() ? Detect(new SystemProbe()) : DetectUnix(PathDirectories(Path.PathSeparator), File.Exists);
+
+    /// <summary>On Linux: <c>bash</c> from the <c>PATH</c> (split on <c>:</c>), else <c>/bin/bash</c>. PowerShell is never picked.</summary>
+    public static ShellConfig DetectUnix(IEnumerable<string> pathDirectories, Func<string, bool> fileExists)
+    {
+        foreach (var dir in pathDirectories)
+            if (fileExists(Path.Combine(dir, "bash"))) return new ShellConfig { Kind = ShellKind.Bash, Path = Path.Combine(dir, "bash") };
+        return new ShellConfig { Kind = ShellKind.Bash, Path = "/bin/bash" };
+    }
+
+    static string[] PathDirectories(char separator) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     public static ShellConfig Detect(IShellProbe probe)
     {
@@ -56,8 +69,7 @@ public static class ShellDetector
 
     sealed class SystemProbe : IShellProbe
     {
-        public IEnumerable<string> PathDirectories =>
-            (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        public IEnumerable<string> PathDirectories => ShellDetector.PathDirectories(';');
 
         public string? RegistryInstallPath =>
             OperatingSystem.IsWindows()

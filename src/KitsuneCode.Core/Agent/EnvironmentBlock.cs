@@ -32,8 +32,22 @@ public static class EnvironmentBlock
     static string SystemName()
     {
         var version = Environment.OSVersion.Version;
+        if (OperatingSystem.IsLinux())
+        {
+            string? release = File.Exists("/etc/os-release") ? File.ReadAllText("/etc/os-release") : null;
+            return $"{(release is null ? null : Distribution(release)) ?? "Linux"} (Linux {version.Major}.{version.Minor}.{version.Build})";
+        }
         string name = OperatingSystem.IsWindows() ? (version.Build >= 22000 ? "Windows 11" : "Windows 10") : Environment.OSVersion.Platform.ToString();
         return $"{name} ({version.Major}.{version.Minor}.{version.Build})";
+    }
+
+    /// <summary>The distribution from the text of <c>/etc/os-release</c>: its name and version, e.g. "Ubuntu 24.04"; null when it names neither.</summary>
+    public static string? Distribution(string osRelease)
+    {
+        string? Value(string key) => osRelease.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith(key + "="))?[(key.Length + 1)..].Trim('"', '\'');
+        string? name = Value("NAME"), version = Value("VERSION_ID");
+        string text = string.Join(' ', new[] { name, version }.Where(p => !string.IsNullOrWhiteSpace(p)));
+        return text.Length == 0 ? null : text;
     }
 
     public static string GitLine(string folder)

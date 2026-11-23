@@ -157,6 +157,7 @@ public class HookTests
     [Fact]
     public async Task A_hook_that_ignores_a_large_input_still_answers_in_the_working_folder()
     {
+        OnlyOn.Windows();
         using var dir = new TempDir();
         string work = Directory.CreateDirectory(dir.Combine("work")).FullName;
         string path = dir.File("pwd.sh", "#!/bin/bash\necho \"{\\\"hookSpecificOutput\\\":{\\\"additionalContext\\\":\\\"$(pwd -W)\\\"}}\"\n").Replace('\\', '/');

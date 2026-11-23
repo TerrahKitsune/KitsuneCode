@@ -16,10 +16,13 @@ public sealed class KitsunePaths(string root)
     public static KitsunePaths ForUserProfile(string userProfile) =>
         new(Path.Combine(userProfile, ".config", "kitsunecode"));
 
-    public static KitsunePaths FromEnvironment() =>
-        ForUserProfile(Environment.GetEnvironmentVariable("USERPROFILE")
-            ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    /// <summary>The user's home: <c>USERPROFILE</c> when set (Windows, and an isolated profile in tests), else the system's (<c>HOME</c> on Linux).</summary>
+    public static string UserProfile =>
+        Environment.GetEnvironmentVariable("USERPROFILE") is { Length: > 0 } profile ? profile : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-    /// <summary>Expands <c>%USERPROFILE%</c> and other environment variables in a configured path.</summary>
-    public static string Expand(string path) => Environment.ExpandEnvironmentVariables(path);
+    public static KitsunePaths FromEnvironment() => ForUserProfile(UserProfile);
+
+    /// <summary>Expands <c>%USERPROFILE%</c> (the home folder on Linux too) and other environment variables in a configured path.</summary>
+    public static string Expand(string path) =>
+        Environment.ExpandEnvironmentVariables(path.Replace("%USERPROFILE%", UserProfile, StringComparison.OrdinalIgnoreCase));
 }

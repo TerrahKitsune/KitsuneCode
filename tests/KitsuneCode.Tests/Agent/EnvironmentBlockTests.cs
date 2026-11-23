@@ -30,6 +30,7 @@ public class EnvironmentBlockTests
     [Fact]
     public void Block_names_date_folder_system_and_shell()
     {
+        OnlyOn.Windows();
         using var dir = new TempDir();
         var block = EnvironmentBlock.Build(dir.Path, "Git Bash", new ModelConfig { Provider = "llama", Id = "local", Name = "Qwen 3.8 27B" }, ProviderType.OpenAI, null, new DateTimeOffset(2026, 11, 22, 10, 0, 0, TimeSpan.Zero)).Split('\n');
         Assert.Equal("Date: 2026-11-22", block[0]);

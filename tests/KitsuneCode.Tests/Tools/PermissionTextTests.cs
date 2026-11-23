@@ -13,6 +13,7 @@ public class PermissionTextTests
     [Fact]
     public void A_write_shows_the_path_where_it_is_and_the_content_with_real_characters_and_line_breaks()
     {
+        OnlyOn.Windows();
         string text = PermissionText.Describe("write", Json(new { filePath = @"C:\proj\notes.md", content = "# Title `code` — a + b <tag>\nsecond line" }), Work);
 
         Assert.StartsWith(@"C:\proj\notes.md" + "\n(inside the working folder)\n\n", text);
@@ -24,6 +25,7 @@ public class PermissionTextTests
     [Fact]
     public void A_long_write_is_cut_after_fifteen_lines_with_the_rest_counted()
     {
+        OnlyOn.Windows();
         string content = string.Join("\n", Enumerable.Range(1, 40).Select(i => $"line {i}"));
         string text = PermissionText.Describe("write", Json(new { filePath = "a.txt", content }), Work);
 
@@ -36,6 +38,7 @@ public class PermissionTextTests
     [Fact]
     public void A_path_outside_the_working_folder_says_so()
     {
+        OnlyOn.Windows();
         Assert.Contains("(OUTSIDE the working folder)", PermissionText.Describe("write", Json(new { filePath = @"C:\other\x.txt", content = "x" }), Work));
         Assert.Contains("(OUTSIDE the working folder)", PermissionText.Describe("write", Json(new { filePath = @"..\x.txt", content = "x" }), Work));
         Assert.Contains("(inside the working folder)", PermissionText.Describe("edit", Json(new { filePath = @"src\a.cs", oldString = "a", newString = "b" }), Work));
@@ -69,6 +72,7 @@ public class PermissionTextTests
     [Fact]
     public void Other_tools_get_unescaped_indented_json_with_the_path_note_for_file_tools()
     {
+        OnlyOn.Windows();
         string text = PermissionText.Describe("mcp__x__do", Json(new { note = "a `b` — c <d>", n = 1 }), Work);
         Assert.Contains("\"note\": \"a `b` — c <d>\"", text);
         Assert.Contains("\n  ", text);

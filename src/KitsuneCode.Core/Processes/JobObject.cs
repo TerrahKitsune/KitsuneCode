@@ -6,15 +6,19 @@ namespace KitsuneCode.Core.Processes;
 /// <summary>
 /// A Windows job object that kills every process in it when it is closed or terminated. Children inherit the job
 /// of the process that starts them, MSYS forks included, so membership is a reliable "everything this started".
+/// On Linux the same API tracks process ids and kills their trees (<see cref="LinuxProcesses"/>); no Windows call is
+/// made there.
 /// </summary>
 public sealed partial class JobObject : IDisposable
 {
     const uint KillOnJobClose = 0x2000;
     const int ExtendedLimitInformation = 9;
 
-    readonly SafeJobHandle _handle;
+    /// <summary>Null off Windows.</summary>
+    readonly SafeJobHandle? _handle;
+    readonly List<int> _tracked = [];
 
-    JobObject(SafeJobHandle handle) => _handle = handle;
+    JobObject(SafeJobHandle? handle) => _handle = handle;
 
     static JobObject? _session;
 
@@ -24,9 +28,15 @@ public sealed partial class JobObject : IDisposable
     /// </summary>
     public static void EnterSessionJob()
     {
-        if (_session is not null || !OperatingSystem.IsWindows()) return;
+        if (_session is not null) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            LinuxProcesses.Install();
+            _session = new JobObject(null);
+            return;
+        }
         var job = CreateKillOnClose();
-        if (!AssignProcessToJobObject(job._handle, Process.GetCurrentProcess().Handle))
+        if (!AssignProcessToJobObject(job._handle!, Process.GetCurrentProcess().Handle))
             throw new InvalidOperationException($"Could not put KitsuneCode in its job object (error {Marshal.GetLastPInvokeError()}).");
         _session = job;
     }
@@ -36,6 +46,7 @@ public sealed partial class JobObject : IDisposable
     /// <summary>A job to group processes for <see cref="Terminate"/>; closing it leaves them running unless <paramref name="killOnClose"/>.</summary>
     internal static JobObject Create(bool killOnClose)
     {
+        if (!OperatingSystem.IsWindows()) return new JobObject(null);
         var handle = CreateJobObjectW(IntPtr.Zero, null);
         if (handle.IsInvalid) throw new InvalidOperationException($"CreateJobObject failed (error {Marshal.GetLastPInvokeError()}).");
         var info = new ExtendedLimit { Basic = new BasicLimit { LimitFlags = killOnClose ? KillOnJobClose : 0 } };
@@ -47,14 +58,29 @@ public sealed partial class JobObject : IDisposable
     /// <summary>Adds a process (and through inheritance everything it starts afterwards) to this job.</summary>
     public bool TryAdd(Process process)
     {
+        if (_handle is null)
+        {
+            lock (_tracked) _tracked.Add(process.Id);
+            return true;
+        }
         try { return AssignProcessToJobObject(_handle, process.Handle); }
         catch (InvalidOperationException) { return false; } // the process already exited
     }
 
     /// <summary>Kills every process in the job now.</summary>
-    public void Terminate() => TerminateJobObject(_handle, 1);
+    public void Terminate()
+    {
+        if (_handle is null)
+        {
+            int[] roots;
+            lock (_tracked) roots = [.. _tracked];
+            foreach (int pid in roots) LinuxProcesses.KillTree(pid);
+            return;
+        }
+        TerminateJobObject(_handle, 1);
+    }
 
-    public void Dispose() => _handle.Dispose();
+    public void Dispose() => _handle?.Dispose();
 
     sealed class SafeJobHandle() : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid(true)
     {

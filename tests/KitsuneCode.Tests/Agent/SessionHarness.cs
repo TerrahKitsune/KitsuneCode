@@ -107,7 +107,7 @@ sealed class SessionHarness : IDisposable
     public SessionHarness(Action<KitsunePaths>? configure = null)
     {
         Paths = new KitsunePaths(_dir.Combine("config"));
-        FirstRunSetup.Ensure(Paths, () => new ShellConfig { Kind = ShellKind.Bash, Path = @"C:\Program Files\Git\bin\bash.exe" });
+        FirstRunSetup.Ensure(Paths, () => OperatingSystem.IsWindows() ? new ShellConfig { Kind = ShellKind.Bash, Path = @"C:\Program Files\Git\bin\bash.exe" } : ShellDetector.Detect());
         configure?.Invoke(Paths);
         Store = new SqliteSessionStore(Paths.Database);
         Folder = _dir.Combine("work");

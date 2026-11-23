@@ -26,6 +26,7 @@ public class BashToolTests : IDisposable
     [Fact]
     public async Task Git_bash_runs_in_the_working_folder_with_utf8_and_coreutils()
     {
+        OnlyOn.Windows();
         var result = await Run(GitBash, new { command = "pwd -W; echo 'héllo ✓'; echo err >&2; ls | wc -l" });
         Assert.False(result.IsError);
         var lines = result.Output.Split('\n');
@@ -46,6 +47,7 @@ public class BashToolTests : IDisposable
     [Fact]
     public async Task PowerShell_takes_quotes_and_semicolons()
     {
+        OnlyOn.Windows();
         var result = await Run(PowerShell, new { command = "Write-Output \"a b\"; Write-Output 'c \"d\"'; (Get-Location).Path" });
         Assert.Equal($"a b\nc \"d\"\n{_dir.Path}", result.Output);
     }
@@ -136,6 +138,7 @@ public class BashToolTests : IDisposable
     [Fact]
     public void The_description_names_the_shell()
     {
+        OnlyOn.Windows();
         Assert.Contains("Git Bash", new BashTool(GitBash, [], new OutputLimits()).Description);
         var ps = new BashTool(PowerShell, [], new OutputLimits()).Description;
         Assert.Contains("Windows PowerShell 5.1", ps);

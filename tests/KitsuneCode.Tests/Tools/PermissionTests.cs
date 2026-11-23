@@ -58,6 +58,7 @@ public class PermissionTests
     [Fact]
     public async Task External_paths_follow_the_agent_setting_but_the_log_folder_is_always_readable()
     {
+        OnlyOn.Windows();
         var (box, context, dir) = Box(Agent("""{ "read": "allow" }""", externalPaths: "deny"));
         using (dir)
         {
@@ -127,6 +128,7 @@ public class PermissionTests
     [InlineData("dotnet build --verbosity=quiet")]
     public void Paths_inside_the_working_folder_or_temp_are_not_outside(string command)
     {
+        OnlyOn.Windows();
         var scan = Scan(command);
         Assert.Empty(scan.Outside);
         Assert.Empty(scan.Unresolvable);
@@ -146,6 +148,7 @@ public class PermissionTests
     [InlineData("ls src; cat ../x", @"C:\work\x")]
     public void Paths_outside_are_found(string command, string expected)
     {
+        OnlyOn.Windows();
         var scan = Scan(command);
         Assert.Equal(expected, Assert.Single(scan.Outside));
         Assert.Empty(scan.Unresolvable);
@@ -174,6 +177,7 @@ public class PermissionTests
     [Fact]
     public void PowerShell_forms_are_understood()
     {
+        OnlyOn.Windows();
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         Assert.Equal(@"C:\work", Assert.Single(Scan("Set-Location ..", ShellKind.PowerShell).Outside));
         Assert.Equal(@"C:\work", Assert.Single(Scan("set-location -Path ..", ShellKind.PowerShell).Outside));
@@ -186,6 +190,7 @@ public class PermissionTests
     [Fact]
     public void Quoted_strings_are_scanned_so_nested_shells_are_caught()
     {
+        OnlyOn.Windows();
         Assert.Equal(@"C:\x", Assert.Single(Scan(@"powershell -Command ""Remove-Item C:\x""").Outside));
         Assert.Equal(@"C:\x", Assert.Single(Scan(@"powershell -Command 'Remove-Item C:\x'", ShellKind.PowerShell).Outside));
         Assert.Equal(@"C:\x", Assert.Single(Scan(@"cmd /c ""rd /s C:\x""", ShellKind.PowerShell).Outside));
@@ -215,6 +220,7 @@ public class PermissionTests
     [Fact]
     public async Task Bash_inside_the_working_folder_runs_with_default_allow_and_outside_paths_ask()
     {
+        OnlyOn.Windows();
         var prompt = new ScriptedPrompt(PermissionAnswer.Deny);
         var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "ask"), prompt);
         using (dir)
@@ -231,6 +237,7 @@ public class PermissionTests
     [Fact]
     public async Task Bash_outside_paths_follow_externalPaths_and_deny_patterns_still_win()
     {
+        OnlyOn.Windows();
         var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow", "deny": ["rm -rf*"] } }""", externalPaths: "deny"));
         using (dir)
         {
@@ -257,6 +264,7 @@ public class PermissionTests
     [Fact]
     public async Task Always_allow_for_bash_remembers_the_prefix_and_the_outside_paths()
     {
+        OnlyOn.Windows();
         var prompt = new ScriptedPrompt(PermissionAnswer.AlwaysAllow, PermissionAnswer.Deny, PermissionAnswer.AlwaysAllow, PermissionAnswer.Deny);
         var (box, context, dir) = Box(Agent("""{ "bash": { "default": "ask" } }""", externalPaths: "ask", repeatLimit: 0), prompt);
         using (dir)

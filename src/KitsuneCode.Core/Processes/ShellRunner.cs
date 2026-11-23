@@ -7,7 +7,7 @@ namespace KitsuneCode.Core.Processes;
 public sealed record ShellResult(string Output, int? ExitCode, bool TimedOut);
 
 /// <summary>
-/// Runs one shell command as a fresh process: Git Bash (<c>bash.exe -c</c>) or Windows PowerShell 5.1
+/// Runs one shell command as a fresh process: Git Bash (<c>bash.exe -c</c>; <c>bash -c</c> on Linux) or Windows PowerShell 5.1
 /// (<c>-NoProfile -NonInteractive -Command</c>). stdout and stderr are interleaved as they arrive. The command and
 /// everything it starts sit in a job of their own, terminated on timeout or cancellation; background processes it
 /// leaves running stay in the session's job and end with the session.
@@ -18,7 +18,8 @@ public static partial class ShellRunner
 
     static ShellRunner() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
-    public static string DisplayName(ShellKind kind) => kind == ShellKind.Bash ? "Git Bash" : "Windows PowerShell 5.1";
+    public static string DisplayName(ShellKind kind) =>
+        kind == ShellKind.PowerShell ? "Windows PowerShell 5.1" : OperatingSystem.IsWindows() ? "Git Bash" : "bash";
 
     public static async Task<ShellResult> RunAsync(ShellConfig shell, string command, string workingFolder, TimeSpan timeout,
         IReadOnlyCollection<string> envRemove, CancellationToken cancellationToken, string? spillPath = null)
@@ -50,7 +51,7 @@ public static partial class ShellRunner
         job.TryAdd(process);
         process.StandardInput.Close();
 
-        var encoding = shell.Kind == ShellKind.Bash
+        var encoding = shell.Kind == ShellKind.Bash || !OperatingSystem.IsWindows()
             ? new UTF8Encoding(false)
             : Encoding.GetEncoding((int)GetOEMCP());
         using var output = new InterleavedOutput(spillPath);
