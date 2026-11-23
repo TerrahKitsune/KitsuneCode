@@ -89,6 +89,18 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate) Exec("DELETE FROM sessions WHERE id = $id", ("$id", id));
     }
 
+    public IReadOnlyList<string> UserPrompts(string folder, int limit)
+    {
+        lock (_gate)
+            return Query("""
+                SELECT p.text FROM messages m
+                JOIN sessions s ON s.id = m.session_id
+                JOIN parts p ON p.message_id = m.id AND p.kind = 'text'
+                WHERE s.folder_key = $key AND m.role = 'user' AND m.synthetic = 0
+                ORDER BY m.created_at DESC, m.seq DESC LIMIT $limit
+                """, r => r.GetString(0), ("$key", Folders.Key(folder)), ("$limit", limit));
+    }
+
     public IReadOnlyList<ProjectInfo> ListProjects()
     {
         lock (_gate)

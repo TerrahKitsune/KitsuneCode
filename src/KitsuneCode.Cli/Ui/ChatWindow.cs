@@ -66,7 +66,7 @@ sealed partial class ChatWindow : Window
         Add(_transcript, _inputFrame, _completions, _spinner, _state, _info);
 
         _input.KeyDown += OnInputKey;
-        _input.ContentChanged += (_, _) => { ResizeInput(); UpdateCompletions(); };
+        _input.ContentChanged += (_, _) => { HistoryEdited(); ResizeInput(); UpdateCompletions(); };
         _app.Paste += (_, e) =>
         {
             if (!_input.HasFocus) return;
@@ -176,12 +176,16 @@ sealed partial class ChatWindow : Window
 
     void OnInputKey(object? sender, Key key)
     {
-        if (_completions.Visible && (key == Key.CursorUp || key == Key.CursorDown))
+        if (_completions.Visible && _historyAt < 0 && (key == Key.CursorUp || key == Key.CursorDown))
         {
             int count = _completionItems.Count;
             int index = (_completions.SelectedItem ?? 0) + (key == Key.CursorUp ? -1 : 1);
             _completions.SelectedItem = (index + count) % count;
             _completionMoved = true;
+            key.Handled = true;
+        }
+        else if (key == Key.CursorUp && HistoryUp() || key == Key.CursorDown && HistoryDown())
+        {
             key.Handled = true;
         }
         else if (key == Key.Backspace && RemoveMarkerBeforeCaret())
@@ -299,6 +303,7 @@ sealed partial class ChatWindow : Window
             if (!_host.Running) return true; // nothing to cancel; Esc never quits
             if (DateTime.Now <= _escArmedUntil)
             {
+                ReturnQueuedToInput();
                 _host.Controller!.Execute(new CancelRun());
                 _state.Text = "Cancelling…";
                 return true;
@@ -326,34 +331,51 @@ sealed partial class ChatWindow : Window
         return base.OnKeyDown(key);
     }
 
+    /// <summary>Sends or runs what is in the box. Text that is refused (a command during a run, a missing folder) stays in the box.</summary>
     void Submit()
     {
         string raw = _input.Text.Replace("\r\n", "\n");
         if (raw.Trim().Length == 0) return;
         _input.Text = "";
         ResizeInput();
+        _refused = false;
+        bool accepted;
         if (raw.StartsWith('/'))
         {
             Command(raw.Trim());
-            return;
+            accepted = !_refused;
         }
-        // A leading space sends text that only starts with "/".
-        string text = raw.StartsWith(" /") ? raw[1..] : raw.Trim();
-        Send(text);
+        else
+        {
+            // A leading space sends text that only starts with "/".
+            accepted = Send(raw.StartsWith(" /") ? raw[1..] : raw.Trim());
+        }
+        if (accepted) Remember(raw.Trim());
+        else
+        {
+            _input.Text = raw;
+            _input.CaretOffset = raw.Length;
+        }
     }
 
-    void Send(string text)
+    /// <summary>Set by a command that refused to run, so its text stays in the box.</summary>
+    bool _refused;
+
+    /// <summary>Starts a turn, or during a run queues the message for the next step. False when it was refused.</summary>
+    bool Send(string text)
     {
-        if (_host.Session is not { } session) return;
+        if (_host.Session is not { } session) return false;
         if (_host.Running)
         {
-            Notice("Still working; wait for the reply, or press Esc twice to cancel.");
-            return;
+            session.QueueMessage(text, CollectImages(text, session));
+            _builder.User(text, queued: true);
+            _transcript.Changed();
+            return true;
         }
         if (session.FolderMissing)
         {
             OfferMove(session);
-            return;
+            return false;
         }
         var images = CollectImages(text, session);
         _builder.User(text);
@@ -361,6 +383,7 @@ sealed partial class ChatWindow : Window
         SetWorking(true, "Working…");
         _host.Controller!.Execute(new SendMessage(text, images));
         Watch(_host.Controller.CurrentRun!);
+        return true;
     }
 
     /// <summary>
@@ -381,6 +404,7 @@ sealed partial class ChatWindow : Window
             {
                 SetWorking(false, finished.Result.Finish == "cancelled" ? "Cancelled" : "Ready");
             }
+            ContinueQueued(finished);
             UpdateInfo();
         }), TaskScheduler.Default);
     }

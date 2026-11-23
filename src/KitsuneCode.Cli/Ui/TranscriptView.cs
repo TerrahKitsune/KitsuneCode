@@ -56,7 +56,7 @@ sealed class TranscriptView : View
             switch (b.Kind)
             {
                 case BlockKind.User:
-                    foreach (var l in Wrap("> " + b.Body, width)) _lines.Add(new Line(b, l, false));
+                    foreach (var l in Wrap("> " + b.Body + (b.Status.Length > 0 ? $"  [{b.Status}]" : ""), width)) _lines.Add(new Line(b, l, false));
                     break;
                 case BlockKind.Reasoning or BlockKind.Tool or BlockKind.Compaction:
                     string arrow = b.Expanded ? "▾" : "▸";

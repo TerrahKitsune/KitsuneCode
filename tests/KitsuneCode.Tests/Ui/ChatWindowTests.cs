@@ -248,6 +248,9 @@ public class ChatWindowTests
             await Type(app, "go");
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the run to start streaming");
             await Type(app, "/clear");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("A run is in progress")), "the first refusal");
+            Assert.Equal("/clear", await Read(app, () => window.Input.Text));
+            await OnUi(app, () => window.Input.Text = "");
             await Type(app, "/undo");
             await Until(app, () => window.Transcript.Blocks.Count(b => b.Body.ToString().StartsWith("A run is in progress")) == 2, "both refusals");
             Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "go");
@@ -467,5 +470,158 @@ public class ChatWindowTests
             await OnUi(app, () => app.InjectKey(Key.Tab));
             await Until(app, () => window.Input.Text is "/compact " or "/collapse " or "/copy ", "tab completion");
         });
+    }
+
+    static Task Key_(IApplication app, Key key) => OnUi(app, () => app.InjectKey(key));
+
+    static int Answers(ChatWindow window) => window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer);
+
+    [Fact]
+    public void Up_and_down_step_through_history_at_the_line_boundaries_and_the_draft_comes_back()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("a").Text("b");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "first");
+            await Until(app, () => Answers(window) == 1, "the first answer");
+            await Type(app, "second");
+            await Until(app, () => Answers(window) == 2, "the second answer");
+            await Type(app, "/help");
+            await Type(app, "draft", enter: false);
+
+            await Key_(app, Key.CursorUp);
+            await Until(app, () => window.Input.Text == "/help", "the newest entry, a command");
+            await Key_(app, Key.CursorUp);
+            await Until(app, () => window.Input.Text == "second", "the message before it");
+            await Key_(app, Key.CursorUp);
+            await Until(app, () => window.Input.Text == "first", "the oldest");
+            await Key_(app, Key.CursorUp);
+            await Task.Delay(100);
+            Assert.Equal("first", await Read(app, () => window.Input.Text));
+            await Key_(app, Key.CursorDown);
+            await Until(app, () => window.Input.Text == "second", "down to the newer one");
+            await Key_(app, Key.CursorDown);
+            await Key_(app, Key.CursorDown);
+            await Until(app, () => window.Input.Text == "draft", "the draft back");
+        });
+    }
+
+    [Fact]
+    public async Task History_comes_from_the_stored_messages_of_the_folder()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("a");
+        using (var earlier = h.NewSession()) await earlier.RunAsync("from an earlier session", CancellationToken.None);
+        Drive(h, async (app, window) =>
+        {
+            await Key_(app, Key.CursorUp);
+            await Until(app, () => window.Input.Text == "from an earlier session", "the stored prompt");
+        });
+    }
+
+    [Fact]
+    public void Multi_line_input_moves_between_lines_before_it_steps_through_history()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("a");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "old one");
+            await Until(app, () => Answers(window) == 1, "the answer");
+            await Type(app, "top", enter: false);
+            await OnUi(app, () => app.InjectKey(Key.Enter.WithShift));
+            await Type(app, "bottom", enter: false);
+            await Key_(app, Key.CursorUp);
+            await Task.Delay(100);
+            Assert.Equal("top\nbottom", (await Read(app, () => window.Input.Text)).Replace("\r", ""));
+            await Key_(app, Key.CursorUp);
+            await Until(app, () => window.Input.Text == "old one", "history from the first line");
+        });
+    }
+
+    static async Task<T> Read<T>(IApplication app, Func<T> read)
+    {
+        T value = default!;
+        await OnUi(app, () => value = read());
+        return value;
+    }
+
+    [Fact]
+    public void A_command_refused_during_a_run_keeps_its_text()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Hang();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "slow one");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the run to start streaming");
+            await Type(app, "/new");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("A run is in progress")), "the refusal");
+            Assert.Equal("/new", await Read(app, () => window.Input.Text));
+            await OnUi(app, () => window.Input.Text = "");
+            await Key_(app, Key.Esc);
+            await Key_(app, Key.Esc);
+            await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
+        });
+    }
+
+    [Fact]
+    public void A_message_sent_during_a_run_is_queued_and_joins_at_the_next_step()
+    {
+        using var h = new SessionHarness();
+        h.Tools.Add(new SlowTool());
+        h.Provider.ToolCall("slow", "{}").Text("done");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "go");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Tool), "the tool call");
+            await Type(app, "also this");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Status == "queued" && b.Body.ToString() == "also this"), "the queued mark");
+            Assert.Equal("", await Read(app, () => window.Input.Text));
+            SlowTool.Release.Set();
+            await Until(app, () => Answers(window) == 1 && window.State == "Ready", "the run to finish");
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Status == "queued");
+            Assert.Equal(["go", "also this"], h.Provider.Requests[1].Messages.Where(m => m.Role == Core.Conversation.Role.User).Select(m => m.Text));
+        });
+    }
+
+    [Fact]
+    public void Up_in_an_empty_box_pulls_a_queued_message_back_and_cancelling_returns_the_rest()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Hang();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "slow one");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the run to start streaming");
+            await Type(app, "later");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Status == "queued"), "the queued mark");
+            await Key_(app, Key.CursorUp);
+            await Until(app, () => window.Input.Text == "later", "the queued message back in the box");
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Status == "queued");
+
+            await Key_(app, Key.Enter);
+            await Type(app, "and this");
+            await Until(app, () => window.Transcript.Blocks.Count(b => b.Status == "queued") == 2, "two queued messages");
+            await Key_(app, Key.Esc);
+            await Key_(app, Key.Esc);
+            await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
+            Assert.Equal("later\n\nand this", (await Read(app, () => window.Input.Text)).Replace("\r", ""));
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Status == "queued");
+        });
+    }
+
+    sealed class SlowTool : ITool
+    {
+        public static readonly ManualResetEventSlim Release = new(false);
+        public string Name => "slow";
+        public string Description => "Waits until released.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
+        {
+            Release.Wait(cancellationToken);
+            return Task.FromResult(new ToolResult("ok"));
+        }
     }
 }

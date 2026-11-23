@@ -115,6 +115,17 @@ public class OpenAIProviderTests
     }
 
     [Fact]
+    public async Task A_message_sent_during_a_run_goes_after_the_tool_messages()
+    {
+        var call = new ToolCallPart { CallId = "c1", Tool = "read", Input = JsonDocument.Parse("""{"filePath":"x"}""").RootElement, Output = "contents", Status = ToolStatus.Ok };
+        var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
+        await Collect(http, Request([User("go"), Assistant("", "", null, call), User("also this")]));
+        var messages = JsonNode.Parse(http.Bodies[0])!["messages"]!.AsArray();
+        Assert.Equal(["system", "user", "assistant", "tool", "user"], messages.Select(m => (string?)m!["role"]));
+        Assert.Equal("also this", (string?)messages[4]!["content"]);
+    }
+
+    [Fact]
     public void PreserveReasoning_all_and_none()
     {
         Assert.Equal(["OLD", "CURRENT"], ReasoningSent(SentMessages(PreserveReasoning.All)));

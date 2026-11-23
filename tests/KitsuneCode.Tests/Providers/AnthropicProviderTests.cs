@@ -115,6 +115,25 @@ public class AnthropicProviderTests
     }
 
     [Fact]
+    public async Task A_message_sent_during_a_run_joins_the_tool_results_in_one_user_message_after_them()
+    {
+        var call = new ToolCallPart { CallId = "toolu_1", Tool = "read", Input = JsonDocument.Parse("""{"filePath":"x"}""").RootElement, Output = "file text", Status = ToolStatus.Ok };
+        var history = new List<Message>
+        {
+            User("go"),
+            new() { SessionId = "s", Role = Role.Assistant, AgentHash = "a", Model = Opus, Parts = { call } },
+            User("also this"),
+        };
+        var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
+        await Collect(http, Request(history));
+        var messages = JsonNode.Parse(http.Bodies[0])!["messages"]!.AsArray();
+        Assert.Equal(["user", "assistant", "user"], messages.Select(m => (string?)m!["role"]));
+        var last = messages[2]!["content"]!.AsArray();
+        Assert.Equal(["tool_result", "text"], last.Select(b => (string?)b!["type"]));
+        Assert.Equal("also this", (string?)last[1]!["text"]);
+    }
+
+    [Fact]
     public async Task History_sends_signed_thinking_drops_unsigned_reasoning_and_sends_tool_results_as_user_blocks()
     {
         var other = new ModelRef("local", "llama", "local");

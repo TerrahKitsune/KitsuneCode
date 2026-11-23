@@ -25,11 +25,26 @@ public sealed class TranscriptBuilder(List<Block> blocks)
     /// <summary>Tool output beyond this is cut in the expanded block; the model's copy is unaffected.</summary>
     const int DisplayLines = 400;
 
-    public void User(string text)
+    /// <summary>A user message. One sent during a run is marked <c>queued</c> until it joins the conversation.</summary>
+    public void User(string text, bool queued = false)
     {
-        var block = new Block(BlockKind.User);
+        var block = new Block(BlockKind.User) { Status = queued ? "queued" : "" };
         block.Body.Append(text);
         blocks.Add(block);
+    }
+
+    /// <summary>Clears the queued mark of the oldest queued message with this text. False when there is none.</summary>
+    public bool MarkSent(string text)
+    {
+        if (blocks.FirstOrDefault(b => b.Kind == BlockKind.User && b.Status == "queued" && b.Body.ToString() == text) is not { } block) return false;
+        block.Status = "";
+        return true;
+    }
+
+    /// <summary>Removes the newest queued block with this text (the message goes back to the input box).</summary>
+    public void RemoveQueued(string text)
+    {
+        if (blocks.LastOrDefault(b => b.Kind == BlockKind.User && b.Status == "queued" && b.Body.ToString() == text) is { } block) blocks.Remove(block);
     }
 
     public void Notice(string text, bool error = false)
@@ -44,6 +59,8 @@ public sealed class TranscriptBuilder(List<Block> blocks)
     {
         switch (e)
         {
+            case QueuedMessageSent sent:
+                return MarkSent(sent.Text);
             case ReasoningDelta r:
                 var thinking = blocks.LastOrDefault() is { Kind: BlockKind.Reasoning } last ? last : Add(new Block(BlockKind.Reasoning, "Thinking"));
                 thinking.Body.Append(r.Text);

@@ -12,6 +12,8 @@ public interface ISessionStore : IDisposable
     void UpdateSession(SessionInfo session);
     /// <summary>Removes a session and all its rows.</summary>
     void DeleteSession(string id);
+    /// <summary>The text of the user messages sent in a folder (all its sessions), newest first, at most <paramref name="limit"/>; synthetic ones are left out.</summary>
+    IReadOnlyList<string> UserPrompts(string folder, int limit);
     IReadOnlyList<ProjectInfo> ListProjects();
     /// <summary>Moves every session of <paramref name="oldFolder"/> to <paramref name="newFolder"/>; returns how many.</summary>
     int MoveFolder(string oldFolder, string newFolder);

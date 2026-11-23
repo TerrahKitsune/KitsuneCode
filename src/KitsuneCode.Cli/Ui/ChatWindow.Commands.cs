@@ -120,6 +120,7 @@ sealed partial class ChatWindow
     bool RefuseWhileRunning()
     {
         if (!_host.Running) return false;
+        _refused = true;
         Notice("A run is in progress; wait, or press Esc twice to cancel.");
         return true;
     }

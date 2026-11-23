@@ -24,6 +24,9 @@ public sealed record ToolFinished(string CallId, string Tool, string Status, str
     public IReadOnlyList<Tools.ToolImage> Images { get; init; } = [];
 }
 
+/// <summary>A message sent during the run joined the conversation (it stops being "queued" on screen).</summary>
+public sealed record QueuedMessageSent(string Text) : RunEvent;
+
 public sealed record UsageReported(UsageRecord Usage) : RunEvent;
 
 public sealed record CompactionHappened(string Trigger, string Summary) : RunEvent;

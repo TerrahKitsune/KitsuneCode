@@ -257,6 +257,7 @@ public sealed partial class AgentSession : IDisposable
             while (true)
             {
                 token.ThrowIfCancellationRequested();
+                AddQueuedMessages();
                 if (totals.Steps >= effective.MaxSteps) throw new LimitReachedException("maxSteps");
                 totals.Steps++;
                 await CompactIfNeededAsync(totals, token);
@@ -275,6 +276,12 @@ public sealed partial class AgentSession : IDisposable
                 {
                     stopContinues = 0;
                     await RunToolsAsync(reply, totals, effective.MaxToolCalls, token);
+                    continue;
+                }
+                if (HasQueued)
+                {
+                    // The user sent something while the reply streamed: it is the next thing to answer.
+                    stopContinues = 0;
                     continue;
                 }
                 if (await StopHookAsync(reply, stopContinues > 0, token) is not { } next) break;
@@ -325,6 +332,65 @@ public sealed partial class AgentSession : IDisposable
             var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
             _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
             return result;
+        }
+    }
+
+    // ---- steering: messages sent during a run
+
+    readonly List<QueuedMessage> _queued = [];
+
+    /// <summary>A message the user sent during a run. It joins the conversation as a user message at the next step boundary.</summary>
+    public sealed record QueuedMessage(string Text, IReadOnlyList<ToolImage>? Images);
+
+    public bool HasQueued { get { lock (_queued) return _queued.Count > 0; } }
+
+    public void QueueMessage(string text, IReadOnlyList<ToolImage>? images = null)
+    {
+        lock (_queued) _queued.Add(new QueuedMessage(text, images));
+    }
+
+    /// <summary>Removes and returns the newest queued message, or null when none is waiting.</summary>
+    public QueuedMessage? UnqueueNewest()
+    {
+        lock (_queued)
+        {
+            if (_queued.Count == 0) return null;
+            var newest = _queued[^1];
+            _queued.RemoveAt(_queued.Count - 1);
+            return newest;
+        }
+    }
+
+    /// <summary>Removes and returns the oldest queued message, or null when none is waiting.</summary>
+    public QueuedMessage? UnqueueOldest()
+    {
+        lock (_queued)
+        {
+            if (_queued.Count == 0) return null;
+            var oldest = _queued[0];
+            _queued.RemoveAt(0);
+            return oldest;
+        }
+    }
+
+    /// <summary>Removes and returns every queued message, oldest first.</summary>
+    public IReadOnlyList<QueuedMessage> UnqueueAll()
+    {
+        lock (_queued)
+        {
+            var all = _queued.ToList();
+            _queued.Clear();
+            return all;
+        }
+    }
+
+    /// <summary>Adds the queued messages to the conversation, in order, as ordinary user messages.</summary>
+    void AddQueuedMessages()
+    {
+        foreach (var queued in UnqueueAll())
+        {
+            AddUserMessage(queued.Text, synthetic: false, queued.Images);
+            _sink.Emit(new QueuedMessageSent(queued.Text));
         }
     }
 
