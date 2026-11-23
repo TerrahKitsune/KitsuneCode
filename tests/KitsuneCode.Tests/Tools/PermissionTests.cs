@@ -154,8 +154,45 @@ public class PermissionTests
         Assert.Empty(scan.Unresolvable);
     }
 
+    [Fact]
+    public void Relative_paths_are_resolved_against_the_folder_the_command_runs_in()
+    {
+        OnlyOn.Windows();
+        Assert.Empty(BashPathGuard.Scan("ls ../..", Work, Temp, ShellKind.Bash, @"C:\work\project\a\b").Outside);
+        Assert.Equal(@"C:\work", Assert.Single(BashPathGuard.Scan("ls ../../..", Work, Temp, ShellKind.Bash, @"C:\work\project\a\b").Outside));
+    }
+
+    [Theory]
+    [InlineData("cp x /etc/profile.d/x.sh")]
+    [InlineData("cat /usr/bin/env")]
+    public void Git_Bash_absolute_paths_inside_Git_are_outside(string command)
+    {
+        OnlyOn.Windows();
+        Assert.Single(Scan(command).Outside);
+    }
+
+    [Fact]
+    public void Git_Bash_tmp_is_the_temp_folder()
+    {
+        OnlyOn.Windows();
+        Assert.Empty(Scan("cat /tmp/a.txt").Outside);
+    }
+
+    [Theory]
+    [InlineData(@"Get-Content -Path:C:\x\a.txt", @"C:\x\a.txt")]
+    [InlineData(@"Get-Content -Path:$env:USERPROFILE\a.txt", null)]
+    public void A_PowerShell_parameter_with_a_colon_value_is_a_path(string command, string? expected)
+    {
+        OnlyOn.Windows();
+        var outside = Scan(command, ShellKind.PowerShell).Outside;
+        if (expected is null) Assert.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Assert.Single(outside));
+        else Assert.Equal(expected, Assert.Single(outside));
+    }
+
     [Theory]
     [InlineData("cat ~/x")]
+    [InlineData("cat $USERPROFILE/x")]
+    [InlineData("cat ${USERPROFILE}/x")]
     [InlineData("cat $HOME/x")]
     [InlineData("cat ${HOME}/x")]
     [InlineData("cd ~")]
@@ -247,6 +284,22 @@ public class PermissionTests
         }
         var (allowing, allowContext, allowDir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "allow"));
         using (allowDir) Assert.False((await allowing.RunAsync("bash", Bash("ls C:/Windows"), allowContext, CancellationToken.None)).Denied);
+    }
+
+    [Fact]
+    public async Task A_bash_workdir_outside_the_working_folder_follows_externalPaths()
+    {
+        var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "deny"));
+        using (dir)
+        {
+            string parent = Path.GetDirectoryName(dir.Path)!;
+            var outside = await box.RunAsync("bash", Args(new { command = "ls", workdir = parent }), context, CancellationToken.None);
+            Assert.True(outside.Denied);
+            Assert.Contains(parent, outside.Output);
+            Assert.True((await box.RunAsync("bash", Args(new { command = "ls", workdir = ".." }), context, CancellationToken.None)).Denied);
+            Directory.CreateDirectory(dir.Combine("sub"));
+            Assert.False((await box.RunAsync("bash", Args(new { command = "ls", workdir = "sub" }), context, CancellationToken.None)).Denied);
+        }
     }
 
     [Fact]

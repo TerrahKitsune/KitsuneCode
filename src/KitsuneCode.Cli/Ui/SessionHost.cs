@@ -41,18 +41,20 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
         _control = null;
     }
 
-    public AgentSession OpenNew(string folder, string? agent = null, string? model = null)
-    {
-        Close();
-        Session = AgentSession.Create(_services, sink, folder, agent, model);
-        return Opened(Session);
-    }
+    /// <summary>Opens the new session before closing the current one, so a session that can't be opened leaves the current one in place.</summary>
+    public AgentSession OpenNew(string folder, string? agent = null, string? model = null) =>
+        Replace(() => AgentSession.Create(_services, sink, folder, agent, model));
 
-    public AgentSession Open(string id, string? agent = null, string? model = null)
+    public AgentSession Open(string id, string? agent = null, string? model = null) =>
+        Replace(() => AgentSession.Resume(_services, sink, id, agent, model));
+
+    AgentSession Replace(Func<AgentSession> open)
     {
+        if (Running) throw new SessionException("A run is in progress; cancel it first (Esc Esc).");
+        var opened = open();
         Close();
-        Session = AgentSession.Resume(_services, sink, id, agent, model);
-        return Opened(Session);
+        Session = opened;
+        return Opened(opened);
     }
 
     public void Close()

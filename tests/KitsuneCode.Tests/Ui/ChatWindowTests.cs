@@ -315,6 +315,19 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void A_resume_with_an_unknown_id_from_a_fresh_session_keeps_that_session_and_later_commands_work()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/resume nosuchid");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("nosuchid")), "the notice");
+            await Type(app, "/undo");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Nothing to undo."), "/undo to answer on the session that stayed open");
+        });
+    }
+
+    [Fact]
     public void Resume_without_an_id_says_so_when_the_folder_has_no_other_session()
     {
         using var h = new SessionHarness();

@@ -222,15 +222,13 @@ sealed partial class ChatWindow
         if (RefuseWhileRunning()) return;
         if (_host.Session?.Id == id) return;
         if (OpenElsewhere(id) is { } refusal) { Notice(refusal, error: true); return; }
-        var previous = _host.Session!.Id;
         try
         {
             _host.Open(id);
         }
         catch (Exception e) when (e is SessionException or ConfigException)
         {
-            // The stored agent or model may be gone from the config: stay in the session we were in.
-            _host.Open(previous);
+            // The id may not exist, or the stored agent or model may be gone from the config: the current session stays open.
             Notice($"Can't open session {id}: {e.Message}", error: true);
             return;
         }
@@ -280,18 +278,40 @@ sealed partial class ChatWindow
         if (!Directory.Exists(target)) { Notice($"Folder {target} does not exist.", error: true); return; }
         bool isOpen = _host.Session?.Id == id;
         if (isOpen && RefuseWhileRunning()) return;
-        var info = _host.Store.GetSession(id) ?? throw new SessionException($"No session {id}.");
+        if (_host.Store.GetSession(id) is null) throw new SessionException($"No session {id}.");
         if (!isOpen && OpenElsewhere(id) is { } refusal) { Notice(refusal, error: true); return; }
+        var open = isOpen ? _host.Session : null;
+        string? agent = open?.Agent.Name, model = open?.Model.Name;
         if (isOpen) _host.Close();
-        info.Folder = target;
-        info.LivePid = null;
-        _host.Store.UpdateSession(info);
-        Notice($"Moved session {id} to {target}.");
-        if (isOpen)
+        if (_host.Store.GetSession(id) is { } info)
         {
-            _host.Open(id);
-            ShowSession();
+            info.Folder = target;
+            info.LivePid = null;
+            _host.Store.UpdateSession(info);
+            Notice($"Moved session {id} to {target}.");
         }
+        if (isOpen) Reopen(id, target, agent!, model!);
+    }
+
+    /// <summary>Reopens a session closed for a move. One in which nothing was sent is deleted on close, so a new session starts in its place.</summary>
+    void Reopen(string id, string folder, string agent, string model)
+    {
+        try
+        {
+            if (_host.Store.GetSession(id) is not null)
+            {
+                _host.Open(id);
+                ShowSession();
+                return;
+            }
+        }
+        catch (Exception e) when (e is SessionException or ConfigException)
+        {
+            Notice($"Can't reopen session {id}: {e.Message}", error: true);
+        }
+        _host.OpenNew(folder, agent, model);
+        ShowSession();
+        Start("startup");
     }
 
     void ShowProjects()
@@ -314,11 +334,12 @@ sealed partial class ChatWindow
                 if (!Directory.Exists(to)) { Notice($"Folder {to} does not exist.", error: true); return; }
                 bool openHere = _host.Session is { } s && Folders.Key(s.WorkingFolder) == Folders.Key(project.Folder);
                 if (openHere && RefuseWhileRunning()) return;
-                string? reopen = openHere ? _host.Session!.Id : null;
+                var here = openHere ? _host.Session : null;
+                string? reopen = here?.Id, agent = here?.Agent.Name, model = here?.Model.Name;
                 if (openHere) _host.Close();
                 int moved = _host.Store.MoveFolder(project.Folder, to);
                 Notice($"Moved {moved} sessions from {project.Folder} to {to}.");
-                if (reopen is not null) { _host.Open(reopen); ShowSession(); }
+                if (reopen is not null) Reopen(reopen, to, agent!, model!);
                 break;
             case "delete":
                 if (_host.Session is { } open && Folders.Key(open.WorkingFolder) == Folders.Key(project.Folder))

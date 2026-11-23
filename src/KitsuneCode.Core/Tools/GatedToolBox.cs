@@ -52,6 +52,12 @@ public sealed class GatedToolBox(
     // The session log folder and skill folders are readable, not writable, outside the working folder.
     static bool ReadsOnly(ITool tool) => tool is ReadTool or GlobTool or GrepTool or ListTool;
 
+    static string ResolveWorkdir(string workdir, string workingFolder)
+    {
+        try { return ToolPaths.Resolve(workdir, workingFolder); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { throw new ToolArgumentException($"Invalid workdir: {workdir}"); }
+    }
+
     async Task<ToolResult?> CheckPermissionAsync(ITool tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
         if (tool is Skills.IImplicitTool) return null;
@@ -61,14 +67,16 @@ public sealed class GatedToolBox(
         var permission = PermissionRules.Decide(rule, command, ignoreCase);
         string reason = command is null ? tool.Name : $"bash: {command}";
 
+        string? workdir = tool is BashTool && ToolArgs.OptionalString(input, "workdir") is { } dir ? ResolveWorkdir(dir, context.WorkingFolder) : null;
         var scan = tool is BashTool bash && command is not null
-            ? BashPathGuard.Scan(command, context.WorkingFolder, Path.GetTempPath(), bash.Shell)
+            ? BashPathGuard.Scan(command, context.WorkingFolder, Path.GetTempPath(), bash.Shell, workdir)
             : BashPathScan.None;
         var outside = tool is IPathTool paths
             ? paths.Paths(input, context.WorkingFolder)
                 .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder)
                     && !(ReadsOnly(tool) && (ToolPaths.IsInside(p, context.SessionLogDir) || _readableFolders.Any(f => ToolPaths.IsInside(p, f))))).ToList()
             : [.. scan.Outside];
+        if (workdir is not null && !ToolPaths.IsInside(workdir, context.WorkingFolder) && !outside.Contains(workdir)) outside.Insert(0, workdir);
         if (outside.Count > 0)
         {
             permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);

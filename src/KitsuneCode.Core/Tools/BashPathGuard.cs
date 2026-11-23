@@ -22,11 +22,12 @@ public static partial class BashPathGuard
     static readonly HashSet<string> IgnoredTargets = new(StringComparer.OrdinalIgnoreCase) { "/dev/null", "/dev/stdout", "/dev/stderr", "nul", "$null" };
     static readonly HashSet<string> DirectoryChangers = new(StringComparer.OrdinalIgnoreCase) { "cd", "pushd", "chdir", "set-location", "sl" };
 
-    public static BashPathScan Scan(string command, string workingFolder, string tempFolder, ShellKind shell)
+    public static BashPathScan Scan(string command, string workingFolder, string tempFolder, ShellKind shell, string? runsIn = null)
     {
         var outside = new List<string>();
         var unresolvable = new List<string>();
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string baseFolder = runsIn ?? workingFolder;
 
         bool IsOutside(string path) => !ToolPaths.IsInside(path, workingFolder) && !ToolPaths.IsInside(path, tempFolder);
         void Check(string path) { if (IsOutside(path) && !outside.Contains(path)) outside.Add(path); }
@@ -46,7 +47,7 @@ public static partial class BashPathGuard
                     string target = tokens[++i];
                     if (IgnoredTargets.Contains(target)) continue;
                     string expanded = ExpandHome(target, home);
-                    if (expanded.AsSpan().IndexOfAny("$`%") >= 0 || Resolve(expanded, workingFolder, shell) is not { } path) unresolvable.Add(target);
+                    if (expanded.AsSpan().IndexOfAny("$`%") >= 0 || Resolve(expanded, baseFolder, tempFolder, shell) is not { } path) unresolvable.Add(target);
                     else Check(path);
                     continue;
                 }
@@ -56,10 +57,10 @@ public static partial class BashPathGuard
                 if (changesDirectory && !targetSeen && !argument.StartsWith('-'))
                 {
                     targetSeen = true;
-                    if (argument != "-" && Resolve(ExpandHome(argument, home), workingFolder, shell) is { } directory) Check(directory);
+                    if (argument != "-" && Resolve(ExpandHome(argument, home), baseFolder, tempFolder, shell) is { } directory) Check(directory);
                     continue;
                 }
-                if (PathCandidate(argument, home, shell) is { } candidate && Resolve(candidate, workingFolder, shell) is { } resolved) Check(resolved);
+                if (PathCandidate(argument, home, shell) is { } candidate && Resolve(candidate, baseFolder, tempFolder, shell) is { } resolved) Check(resolved);
             }
             // A bare cd goes to the home folder.
             if (changesDirectory && !targetSeen) Check(home);
@@ -71,20 +72,24 @@ public static partial class BashPathGuard
     static string? PathCandidate(string argument, string home, ShellKind shell)
     {
         if (UrlScheme().IsMatch(argument)) return null;
-        string value = argument.StartsWith('-') && argument.IndexOf('=') is > 0 and var equals ? argument[(equals + 1)..] : argument;
+        string value = FlagValue().Match(argument) is { Success: true } flag ? flag.Groups[1].Value : argument;
         value = ExpandHome(value, home);
         if (IgnoredTargets.Contains(value)) return null;
         if (ParentStep().IsMatch(value)) return value;
         if (!OperatingSystem.IsWindows()) return value.StartsWith('/') ? value : null; // any /… is absolute; drive letters and /c/… mean nothing here
         if (DriveRooted().IsMatch(value) || value.StartsWith(@"\\")) return value;
-        return shell == ShellKind.Bash && MsysRooted().IsMatch(value) ? value : null;
+        return shell == ShellKind.Bash && value.StartsWith('/') ? value : null; // Git Bash: /c/x is a drive, /etc and /usr are inside Git's install folder
     }
 
-    static string? Resolve(string path, string workingFolder, ShellKind shell)
+    static string? Resolve(string path, string workingFolder, string tempFolder, ShellKind shell)
     {
         try
         {
-            if (OperatingSystem.IsWindows() && shell == ShellKind.Bash && MsysDriveOnly().IsMatch(path)) path += "/";
+            if (OperatingSystem.IsWindows() && shell == ShellKind.Bash)
+            {
+                if (MsysDriveOnly().IsMatch(path)) path += "/";
+                else if (MsysTemp().IsMatch(path)) path = tempFolder + path[4..];
+            }
             return ToolPaths.Resolve(path, workingFolder);
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
@@ -101,14 +106,17 @@ public static partial class BashPathGuard
     [GeneratedRegex(@"^\d*>>?\|?$")]
     private static partial Regex RedirectOperator();
 
-    [GeneratedRegex(@"^(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%)(?=$|[\\/])", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:~|\$HOME|\$\{HOME\}|\$USERPROFILE|\$\{USERPROFILE\}|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%)(?=$|[\\/])", RegexOptions.IgnoreCase)]
     private static partial Regex HomeForm();
+
+    [GeneratedRegex(@"^--?[\w-]+[=:](.+)$")]
+    private static partial Regex FlagValue();
+
+    [GeneratedRegex(@"^/tmp(?:/|$)")]
+    private static partial Regex MsysTemp();
 
     [GeneratedRegex(@"^[A-Za-z]:[\\/]")]
     private static partial Regex DriveRooted();
-
-    [GeneratedRegex(@"^/[A-Za-z](?:/|$)")]
-    private static partial Regex MsysRooted();
 
     [GeneratedRegex(@"^/[A-Za-z]$")]
     private static partial Regex MsysDriveOnly();
