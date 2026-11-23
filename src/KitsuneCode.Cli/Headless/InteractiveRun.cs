@@ -1,0 +1,143 @@
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Processes;
+
+namespace KitsuneCode.Cli.Headless;
+
+/// <summary>
+/// <c>kc run --cli-interactive</c>: headless, but alive between turns and controlled through the CLI. A turn starts with
+/// the first prompt on stdin, if any, or <c>kc send</c>; <c>kc cancel</c> stops only the turn; asks wait for
+/// <c>kc answer</c> (they are pending input, not denied); <c>kc end</c>, Ctrl+C, SIGTERM or the idle timeout end it
+/// with exit 0, and the session and its lock are released as for any run.
+/// </summary>
+sealed class InteractiveRun
+{
+    static readonly TimeSpan CancelGrace = TimeSpan.FromSeconds(5);
+
+    readonly AgentSession _session;
+    readonly EventBroadcaster _events;
+    readonly PendingInput _pending;
+    readonly RunLimits _limits;
+    readonly TimeSpan? _idleTimeout;
+    readonly CancellationTokenSource _end = new();
+    readonly Lock _gate = new();
+    CancellationTokenSource? _turnCancel;
+    Task? _turn;
+    DateTime _idleSince = DateTime.UtcNow;
+
+    public InteractiveRun(AgentSession session, EventBroadcaster events, PendingInput pending, RunLimits limits, TimeSpan? idleTimeout)
+    {
+        _session = session;
+        _events = events;
+        _pending = pending;
+        _limits = limits;
+        _idleTimeout = idleTimeout;
+    }
+
+    bool Running { get { lock (_gate) return _turn is { IsCompleted: false }; } }
+
+    /// <summary>A message: steering while a turn runs, else a new turn.</summary>
+    string Send(string text)
+    {
+        lock (_gate)
+        {
+            if (_turn is { IsCompleted: false })
+            {
+                _session.QueueMessage(text);
+                return ControlTarget.Queued;
+            }
+            StartTurn(text);
+            return ControlTarget.Started;
+        }
+    }
+
+    void StartTurn(string text)
+    {
+        _turnCancel?.Dispose();
+        _turnCancel = new CancellationTokenSource();
+        var token = _turnCancel.Token;
+        _idleSince = DateTime.UtcNow;
+        _turn = Task.Run(async () =>
+        {
+            var result = await _session.RunAsync(text, token, limits: _limits);
+            Finished(result);
+        });
+    }
+
+    /// <summary>A message that arrived just after the turn's last step starts the next turn; the rest of what was queued follows as steering.</summary>
+    void Finished(RunResult result)
+    {
+        lock (_gate)
+        {
+            _idleSince = DateTime.UtcNow;
+            if (result.ExitCode == ExitCode.Cancelled || _end.IsCancellationRequested) return;
+            if (_session.UnqueueOldest() is { } next) StartTurn(next.Text);
+        }
+    }
+
+    string Cancel()
+    {
+        lock (_gate)
+        {
+            if (_turn is not { IsCompleted: false }) return ControlTarget.NothingRunning;
+            _turnCancel!.Cancel();
+            return ControlTarget.Cancelled;
+        }
+    }
+
+    void End()
+    {
+        try { _end.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    public async Task<int> RunAsync(string firstPrompt, string startSource)
+    {
+        var target = new ControlTarget(_session, () => Running, _pending,
+            (text, _) => Task.FromResult(Send(text)), _ => Task.FromResult(Cancel()),
+            ControlTarget.SwitchOn(_session), End);
+        ConsoleCancelEventHandler onCtrlC = (_, e) => { e.Cancel = true; End(); };
+        Console.CancelKeyPress += onCtrlC;
+        JobObject.GracefulStop = () => { End(); return true; };
+        ControlServer? server = null;
+        try
+        {
+            try { server = new ControlServer(_session.Id, target, _events); }
+            catch (IOException e) { _session.Notify($"The control pipe could not be opened: {e.Message}"); }
+            _ = _session.StartAsync(startSource, _end.Token);
+            if (!string.IsNullOrWhiteSpace(firstPrompt)) Send(firstPrompt);
+            await WaitForEndAsync();
+            return ExitCode.Ok;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onCtrlC;
+            JobObject.GracefulStop = null;
+            Task? turn;
+            lock (_gate) { _turnCancel?.Cancel(); turn = _turn; }
+            if (turn is not null)
+            {
+                try { await turn.WaitAsync(CancelGrace); }
+                catch (Exception e) when (e is TimeoutException or OperationCanceledException) { }
+            }
+            server?.Dispose();
+        }
+    }
+
+    async Task WaitForEndAsync()
+    {
+        while (!_end.IsCancellationRequested)
+        {
+            try { await Task.Delay(200, _end.Token); }
+            catch (OperationCanceledException) { break; }
+            if (_idleTimeout is not { } limit || Running || _pending.List().Count > 0) continue;
+            DateTime since;
+            lock (_gate) since = _idleSince;
+            if (DateTime.UtcNow - since >= limit)
+            {
+                _session.Notify($"Idle for {limit}: ending.");
+                break;
+            }
+        }
+    }
+}

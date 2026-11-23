@@ -39,6 +39,10 @@ public static class ExitCode
     public const int Failure = 1;
     public const int Usage = 2;
     public const int Limit = 3;
+    /// <summary><c>kc wait</c> and <c>kc send --wait</c>: the session stopped to ask for input.</summary>
+    public const int InputPending = 4;
+    /// <summary><c>kc wait</c> and <c>kc send --wait</c>: the timeout ran out first.</summary>
+    public const int Timeout = 5;
     public const int Cancelled = 130;
 }
 

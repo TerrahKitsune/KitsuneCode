@@ -25,6 +25,8 @@ sealed class DialogPermissionPrompt(IApplication app) : IPermissionPrompt
             string input = PermissionText.Describe(request.Tool, request.Input, Directory.GetCurrentDirectory());
             if (input.Length > 3000) input = input[..3000] + "…";
             string remembers = request.Remembers is { } r ? $"\n\n\"Always allow\" remembers {r} for this session." : "";
+            // Cancelled by the run, or answered through kc answer: the dialog closes too.
+            using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => app.TopRunnableView as Dialog);
             int? choice = Dialogs.Choose(app, "Permission", $"The agent wants to run {request.Reason}.\n\n{input}{remembers}", "Allow once", "Always allow", "Deny");
             answer.TrySetResult(choice switch { 0 => PermissionAnswer.AllowOnce, 1 => PermissionAnswer.AlwaysAllow, _ => PermissionAnswer.Deny });
         });
@@ -42,14 +44,14 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
     public Task<ElicitResult> AskAsync(string heading, string message, JsonElement schema, CancellationToken cancellationToken)
     {
         var answer = new TaskCompletionSource<ElicitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        app.Invoke(() => { if (!answer.Task.IsCompleted) answer.TrySetResult(Show(heading, message, schema)); });
+        app.Invoke(() => { if (!answer.Task.IsCompleted) answer.TrySetResult(Show(heading, message, schema, cancellationToken)); });
         cancellationToken.Register(() => answer.TrySetResult(new ElicitResult { Action = "cancel" }));
         return answer.Task;
     }
 
     sealed record Field(string Name, string Type, bool Required, View Control, IReadOnlyList<string>? Values);
 
-    ElicitResult Show(string heading, string message, JsonElement schema)
+    ElicitResult Show(string heading, string message, JsonElement schema, CancellationToken cancellationToken)
     {
         var required = schema.TryGetProperty("required", out var r) && r.ValueKind == JsonValueKind.Array
             ? r.EnumerateArray().Select(x => x.GetString()).ToHashSet() : [];
@@ -118,6 +120,8 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
         dialog.AddButton(submit);
         dialog.AddButton(decline);
         dialog.AddButton(cancel);
+        // Cancelled by the run, or answered through kc answer: the dialog closes too.
+        using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => dialog);
         app.Run(dialog);
         return result;
     }

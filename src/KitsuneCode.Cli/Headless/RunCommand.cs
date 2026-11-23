@@ -17,7 +17,7 @@ namespace KitsuneCode.Cli.Headless;
 /// </summary>
 static class RunCommand
 {
-    public const string Usage = "Usage: kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt";
+    public const string Usage = "Usage: kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt\n       kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]   (stays alive between turns; control it with kc send, answer, cancel and end)";
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
     {
@@ -32,10 +32,14 @@ static class RunCommand
             return ExitCode.Usage;
         }
 
-        string prompt;
-        using (var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)))
+        // A session that stays alive takes its first prompt from stdin if there is one, and otherwise waits for kc send.
+        string prompt = "";
+        if (!options.Interactive || Console.IsInputRedirected)
+        {
+            using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
             prompt = await stdin.ReadToEndAsync();
-        if (string.IsNullOrWhiteSpace(prompt))
+        }
+        if (!options.Interactive && string.IsNullOrWhiteSpace(prompt))
         {
             stderr.WriteLine("kc run: no prompt on stdin.");
             stderr.WriteLine(Usage);
@@ -51,13 +55,14 @@ static class RunCommand
         }
 
         using var cancel = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
+        if (!options.Interactive) Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
 
         var sink = new JsonLinesSink(stdout, stderr);
         var events = new EventBroadcaster(sink);
         using var store = new SqliteSessionStore(paths.Database);
         using var http = ProviderFactory.CreateHttpClient();
-        var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer(options.Elicitation));
+        var pending = options.Interactive ? new PendingInput() : null;
+        var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer(options.Elicitation), pending: pending, remoteAnswersOnly: pending is not null);
 
         AgentSession session;
         try
@@ -73,6 +78,7 @@ static class RunCommand
         using (session)
         {
             events.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
+            if (options.Interactive) return await new InteractiveRun(session, events, pending!, options.Limits, options.IdleTimeout).RunAsync(prompt, options.Resume is not null ? "resume" : "startup");
             using var control = StartControl(session, events, cancel);
             // The run waits for SessionStart itself, so a Ctrl+C during the hooks ends as a cancelled run (130).
             _ = session.StartAsync(options.Resume is not null ? "resume" : "startup", cancel.Token);
@@ -121,6 +127,9 @@ sealed class RunOptions
     public string Cwd { get; private set; } = Directory.GetCurrentDirectory();
     public RunLimits Limits { get; } = new();
     public string Elicitation { get; private set; } = "decline";
+    /// <summary>Stay alive between turns and wait for kc send, kc answer and kc end.</summary>
+    public bool Interactive { get; private set; }
+    public TimeSpan? IdleTimeout { get; private set; }
 
     public static RunOptions Parse(string[] args)
     {
@@ -149,9 +158,14 @@ sealed class RunOptions
                     options.Elicitation = Value() is var answer && answer is "decline" or "cancel" ? answer : throw new UsageException("--elicitation takes decline or cancel.");
                     break;
                 case "--max-steps": options.Limits.MaxSteps = Count(Value(), "--max-steps"); break;
+                case "--cli-interactive": options.Interactive = true; break;
+                case "--idle-timeout":
+                    options.IdleTimeout = Duration.TryParse(Value(), out var idle) ? idle : throw new UsageException("--idle-timeout takes a duration such as 30m, 90s or 2h.");
+                    break;
                 default: throw new UsageException($"unknown argument {args[i]}.");
             }
         }
+        if (options.IdleTimeout is not null && !options.Interactive) throw new UsageException("--idle-timeout needs --cli-interactive.");
         return options;
     }
 

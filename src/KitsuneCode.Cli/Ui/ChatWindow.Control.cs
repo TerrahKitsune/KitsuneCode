@@ -8,7 +8,9 @@ sealed partial class ChatWindow
 {
     public ControlTarget ControlTargetFor(AgentSession session, PendingInput pending) => new(
         session, () => _host.Session == session && _host.Running, pending,
-        (text, ct) => OnUi(() => RemoteSend(session, text), ct), ct => OnUi(() => RemoteCancel(session), ct));
+        (text, ct) => pending.Waiting is null ? OnUi(() => RemoteSend(session, text), ct) : Task.FromResult(QueueWhileAsking(session, text)),
+        ct => pending.Waiting is null ? OnUi(() => RemoteCancel(session), ct) : Task.FromResult(CancelWhileAsking(session)),
+        (what, value, ct) => OnUi(() => RemoteSwitch(session, what, value), ct));
 
     Task<string> OnUi(Func<string> action, CancellationToken cancellationToken)
     {
@@ -22,6 +24,20 @@ sealed partial class ChatWindow
         return done.Task;
     }
 
+    // While a dialog is open it runs its own loop, which doesn't serve calls from other threads, so these two (which the dialog
+    // doesn't need the window for) act on the session directly; cancelling also closes the dialog.
+    string QueueWhileAsking(AgentSession session, string text)
+    {
+        session.QueueMessage(text);
+        return ControlTarget.Queued;
+    }
+
+    string CancelWhileAsking(AgentSession session)
+    {
+        _host.Controller!.Execute(new CancelRun());
+        return ControlTarget.Cancelled;
+    }
+
     /// <summary>A message from outside: steering while a run is going, else a new turn, drawn like a typed one.</summary>
     string RemoteSend(AgentSession session, string text)
     {
@@ -30,6 +46,21 @@ sealed partial class ChatWindow
         bool steering = _host.Running;
         if (!Send(text)) throw new SessionException("The session did not take the message.");
         return steering ? ControlTarget.Queued : ControlTarget.Started;
+    }
+
+    /// <summary>/agent, /model and /effort with a name: the same command, the same notice.</summary>
+    string RemoteSwitch(AgentSession session, string what, string value)
+    {
+        EnsureOpen(session);
+        if (_host.Running) throw new SessionException(ControlTarget.Switching);
+        switch (what)
+        {
+            case ControlTarget.SwitchAgent: SwitchAgent(value); break;
+            case ControlTarget.SwitchModel: SwitchModel(value); break;
+            case ControlTarget.SwitchEffort: SetEffort(value); break;
+            default: throw new SessionException($"Unknown switch {what}.");
+        }
+        return "";
     }
 
     /// <summary>Like Esc-Esc.</summary>

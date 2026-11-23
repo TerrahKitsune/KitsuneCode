@@ -22,6 +22,9 @@ public sealed partial class JobObject : IDisposable
 
     static JobObject? _session;
 
+    /// <summary>On Linux, a front end that ends cleanly on SIGTERM and SIGHUP sets this; it returns true when it took the signal. Not used on Windows.</summary>
+    public static Func<bool>? GracefulStop { get => LinuxProcesses.GracefulStop; set => LinuxProcesses.GracefulStop = value; }
+
     /// <summary>
     /// Puts this process in a kill-on-close job, once. The handle stays open for the life of the process, so
     /// exiting, crashing or being killed ends every child.

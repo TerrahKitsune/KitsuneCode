@@ -10,8 +10,12 @@ public sealed class EventBroadcaster(IRunEventSink inner) : IRunEventSink
 {
     readonly List<Action<RunEvent>> _subscribers = [];
 
+    /// <summary>The last turn-end event seen, so a waiter that arrives after the turn ended can still report it.</summary>
+    public RunDone? LastDone { get; private set; }
+
     public void Emit(RunEvent e)
     {
+        if (e is RunDone done) LastDone = done;
         inner.Emit(e);
         Action<RunEvent>[] subscribers;
         lock (_subscribers) subscribers = [.. _subscribers];

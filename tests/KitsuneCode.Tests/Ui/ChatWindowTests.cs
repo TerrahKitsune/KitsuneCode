@@ -10,6 +10,7 @@ using KitsuneCode.Tests.Agent;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
 using Terminal.Gui.Testing;
+using Terminal.Gui.Views;
 
 namespace KitsuneCode.Tests.Ui;
 
@@ -30,25 +31,27 @@ public class ChatWindowTests
     }
 
     /// <summary>Runs the window and <paramref name="script"/> (off the UI thread) against it, then stops the app.</summary>
-    static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control = false)
+    static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control = false, Action<IApplication, PendingInput>? setup = null)
     {
         string processFolder = Directory.GetCurrentDirectory();
-        try { DriveIn(h, script, control); }
+        try { DriveIn(h, script, control, setup); }
         finally { Directory.SetCurrentDirectory(processFolder); }
     }
 
-    static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control)
+    static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control, Action<IApplication, PendingInput>? setup)
     {
         OnlyOn.Terminal();
         using IApplication app = Application.Create();
         app.Init(null);
         var sink = new UiSink(app);
         h.Tools.Add(new EchoTool());
+        var pending = new PendingInput();
+        setup?.Invoke(app, pending);
         var events = new KitsuneCode.Core.Control.EventBroadcaster(sink);
         using var host = new SessionHost(h.Services(), events);
         host.OpenNew(h.Folder);
         using var window = new ChatWindow(app, host, sink);
-        if (control) host.EnableControl(session => window.ControlTargetFor(session, new KitsuneCode.Core.Control.PendingInput()), events);
+        if (control) host.EnableControl(session => window.ControlTargetFor(session, pending), events);
         window.ShowSession();
         Exception? failure = null;
         app.AddTimeout(TimeSpan.FromMilliseconds(100), () =>
@@ -57,7 +60,12 @@ public class ChatWindowTests
             {
                 try { await script(app, window); }
                 catch (Exception e) { failure = e; }
-                finally { app.Invoke(() => app.RequestStop()); }
+                finally
+                {
+                    // A failed script may leave a dialog open, which would keep the app running.
+                    app.Invoke(() => { if (app.TopRunnableView is Dialog dialog) dialog.RequestStop(); });
+                    app.Invoke(() => app.RequestStop());
+                }
             });
             return false;
         });
@@ -230,6 +238,65 @@ public class ChatWindowTests
             await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
             Assert.Equal(ControlTarget.NothingRunning, await control.CancelAsync(id, token));
         }, control: true);
+    }
+
+    static async Task PollAsync(Func<bool> condition, string what)
+    {
+        for (int i = 0; i < 200 && !condition(); i++) await Task.Delay(25, TestContext.Current.CancellationToken);
+        if (!condition()) throw new TimeoutException("waited for " + what);
+    }
+
+    [Fact]
+    public void Kc_answer_closes_the_permission_dialog_and_the_turn_goes_on()
+    {
+        using var h = new SessionHarness();
+        h.Provider.ToolCall("ask", "{}").Text("all done");
+        Drive(h, async (app, window) =>
+        {
+            var control = new SessionControl(h.Paths, h.Store);
+            string id = h.Store.ListRecordedLive(null).Single().Id;
+            var token = TestContext.Current.CancellationToken;
+            var outcome = await control.SendAndWaitAsync(id, "go", null, token);
+            Assert.Equal(ExitCode.InputPending, outcome.ExitCode);
+
+            // The dialog is on screen, running its own loop: it is looked at without going through the UI loop.
+            await PollAsync(() => app.TopRunnableView is Dialog, "the permission dialog to show");
+            Assert.Equal(PendingInput.WaitingForPermission, (await control.StatusAsync(id, token)).State);
+            await control.AnswerAsync(id, outcome.Pending.Single().Id, PendingAnswers.Permission("allow"), token);
+            await PollAsync(() => app.TopRunnableView is not Dialog, "the dialog to close");
+            var done = await control.WaitAsync(id, null, token);
+            Assert.Equal(("all done", 0), (done.Answer, done.ExitCode));
+            Assert.Equal("AllowOnce", h.Provider.Requests[1].Messages.SelectMany(m => m.ToolCalls).Single().Output);
+        }, control: true, setup: (app, pending) =>
+        {
+            var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
+            h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+        });
+    }
+
+    [Fact]
+    public void Kc_cancel_and_kc_send_work_while_a_permission_dialog_is_open()
+    {
+        using var h = new SessionHarness();
+        h.Provider.ToolCall("ask", "{}").Text("never");
+        Drive(h, async (app, window) =>
+        {
+            var control = new SessionControl(h.Paths, h.Store);
+            string id = h.Store.ListRecordedLive(null).Single().Id;
+            var token = TestContext.Current.CancellationToken;
+            await control.SendAndWaitAsync(id, "go", null, token);
+            await PollAsync(() => app.TopRunnableView is Dialog, "the permission dialog to show");
+
+            Assert.Equal(ControlTarget.Queued, await control.SendAsync(id, "one more thing", token).WaitAsync(TimeSpan.FromSeconds(10), token));
+            Assert.Equal(ControlTarget.Cancelled, await control.CancelAsync(id, token).WaitAsync(TimeSpan.FromSeconds(10), token));
+            await PollAsync(() => app.TopRunnableView is not Dialog, "the dialog to close");
+            var done = await control.WaitAsync(id, null, token);
+            Assert.Equal(ExitCode.Cancelled, done.ExitCode);
+        }, control: true, setup: (app, pending) =>
+        {
+            var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
+            h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+        });
     }
 
     [Fact]

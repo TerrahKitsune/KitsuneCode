@@ -15,13 +15,14 @@ namespace KitsuneCode.Cli;
 /// <summary>Builds the services a session runs on, the same for the full-screen view and headless mode.</summary>
 static class SessionWiring
 {
-    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false, IQuestionAsker? questions = null, PendingInput? pending = null)
+    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false, IQuestionAsker? questions = null, PendingInput? pending = null, bool remoteAnswersOnly = false)
     {
         if (pending is not null)
         {
-            prompt = pending.Wrap(prompt);
-            elicitation = pending.Wrap(elicitation);
-            questions = pending.Wrap(questions);
+            // With no window (kc run --cli-interactive) the only way to answer is kc answer, and the question tool is offered.
+            prompt = pending.WrapPermission(remoteAnswersOnly ? null : prompt);
+            elicitation = pending.WrapElicitation(remoteAnswersOnly ? null : elicitation);
+            questions = remoteAnswersOnly || questions is not null ? pending.WrapQuestions(remoteAnswersOnly ? null : questions) : null;
         }
         var webClient = WebFetchTool.CreateHttpClient();
         ISearchProvider? searchProvider = config.App.Search is { ApiKey: { } key } ? new TavilySearchProvider(key, webClient) : null;

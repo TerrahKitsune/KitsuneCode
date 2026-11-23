@@ -97,4 +97,79 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         RequireLive(sessionId);
         return ControlClient.EventsAsync(sessionId, cancellationToken);
     }
+    /// <summary>Sends, then waits for the turn to end or the session to ask for input; see <see cref="WaitOutcome"/>.</summary>
+    public async Task<WaitOutcome> SendAndWaitAsync(string sessionId, string text, TimeSpan? timeout, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var request = new JsonObject { ["cmd"] = "send", ["text"] = text, ["wait"] = true };
+        if (timeout is { } t) request["timeoutMs"] = t.TotalMilliseconds;
+        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken));
+    }
+
+    /// <summary>Waits for the running turn to end or the session to ask for input; an idle session answers at once.</summary>
+    public async Task<WaitOutcome> WaitAsync(string sessionId, TimeSpan? timeout, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var request = new JsonObject { ["cmd"] = "wait" };
+        if (timeout is { } t) request["timeoutMs"] = t.TotalMilliseconds;
+        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken));
+    }
+
+    /// <summary>What the session is waiting for the user to answer, oldest first.</summary>
+    public async Task<IReadOnlyList<PendingInfo>> PendingAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "pending" }, cancellationToken);
+        return [.. reply["pending"]!.AsArray().Select(p => PendingInfo.FromJson(p!.AsObject()))];
+    }
+
+    /// <summary>Answers pending input through the same path as the dialog; the first answer wins, a late one is refused.</summary>
+    public async Task AnswerAsync(string sessionId, string pendingId, JsonObject answer, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "answer", ["id"] = pendingId, ["answer"] = answer }, cancellationToken);
+    }
+
+    /// <summary>Switches agent, model or effort (<see cref="ControlTarget.SwitchAgent"/> and so on) between turns; returns the new status.</summary>
+    public async Task<SessionStatus> SwitchAsync(string sessionId, string what, string value, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = what, ["value"] = value }, cancellationToken);
+        return SessionStatus.FromJson(reply["status"]!.AsObject());
+    }
+
+    /// <summary>Ends a <c>kc run --cli-interactive</c> session.</summary>
+    public async Task EndAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "end" }, cancellationToken);
+    }
+}
+
+/// <summary>
+/// How a wait ended: the turn <c>finished</c> (with its <c>done</c> event and the final answer), the session is
+/// <c>pending</c> input, or the wait <c>timeout</c> ran out. <see cref="ExitCode"/> is the CLI's.
+/// </summary>
+public sealed record WaitOutcome(string Outcome, JsonObject? Done, string? Answer, IReadOnlyList<PendingInfo> Pending, string? SendResult)
+{
+    public int ExitCode => Outcome switch
+    {
+        "pending" => Agent.ExitCode.InputPending,
+        "timeout" => Agent.ExitCode.Timeout,
+        _ => Done?["exit"]?.GetValue<int>() ?? Agent.ExitCode.Ok,
+    };
+
+    public static WaitOutcome FromReply(JsonObject reply) => new(
+        reply["outcome"]!.GetValue<string>(), reply["done"]?.AsObject(), reply["answer"]?.GetValue<string>(),
+        reply["pending"] is JsonArray pending ? [.. pending.Select(p => PendingInfo.FromJson(p!.AsObject()))] : [],
+        reply["result"]?.GetValue<string>());
+
+    public JsonObject ToJson()
+    {
+        var json = new JsonObject { ["outcome"] = Outcome, ["exit"] = ExitCode, ["answer"] = Answer };
+        if (SendResult is not null) json["result"] = SendResult;
+        if (Done is not null) json["done"] = Done.DeepClone();
+        if (Pending.Count > 0) json["pending"] = new JsonArray([.. Pending.Select(p => (JsonNode)p.ToJson())]);
+        return json;
+    }
 }

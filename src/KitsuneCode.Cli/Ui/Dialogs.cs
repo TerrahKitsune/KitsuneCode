@@ -82,6 +82,28 @@ static class Dialogs
         return result;
     }
 
+    /// <summary>
+    /// While a dialog is open, closes it once <paramref name="cancellationToken"/> is cancelled. It polls on a UI-thread timer: a
+    /// dialog runs its own loop, and a call from another thread would not be served until the dialog returned.
+    /// </summary>
+    public static IDisposable CloseWhenCancelled(IApplication app, CancellationToken cancellationToken, Func<Dialog?> find)
+    {
+        bool finished = false;
+        app.AddTimeout(TimeSpan.FromMilliseconds(100), () =>
+        {
+            if (finished) return false;
+            if (!cancellationToken.IsCancellationRequested) return true;
+            find()?.RequestStop();
+            return false;
+        });
+        return new Finish(() => finished = true);
+    }
+
+    sealed class Finish(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
+
     /// <summary>A question with buttons; the index of the button chosen, or null for Esc.</summary>
     public static int? Choose(IApplication app, string title, string message, params string[] buttons) =>
         MessageBox.Query(app, title, message, buttons);
