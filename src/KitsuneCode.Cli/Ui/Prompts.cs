@@ -21,8 +21,8 @@ sealed class DialogPermissionPrompt(IApplication app) : IPermissionPrompt
         app.Invoke(() =>
         {
             if (answer.Task.IsCompleted) return;
-            string input = request.Input.ValueKind == JsonValueKind.Undefined ? "" : JsonSerializer.Serialize(request.Input, new JsonSerializerOptions { WriteIndented = true });
-            if (input.Length > 1500) input = input[..1500] + "…";
+            string input = PermissionText.Describe(request.Tool, request.Input, Directory.GetCurrentDirectory());
+            if (input.Length > 3000) input = input[..3000] + "…";
             int? choice = Dialogs.Choose(app, "Permission", $"The agent wants to run {request.Reason}.\n\n{input}", "Allow once", "Always allow", "Deny");
             answer.TrySetResult(choice switch { 0 => PermissionAnswer.AllowOnce, 1 => PermissionAnswer.AlwaysAllow, _ => PermissionAnswer.Deny });
         });
