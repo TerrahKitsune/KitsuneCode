@@ -163,7 +163,8 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var server in _servers.Values) await server.DisposeClientAsync();
+        // Callers block on this from the UI thread (closing a session), so no await may resume on a captured context.
+        foreach (var server in _servers.Values) await server.DisposeClientAsync().ConfigureAwait(false);
     }
 
     sealed class Server(string name, McpServerConfig config)
@@ -181,7 +182,7 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
             if (Client is { } client)
             {
                 Client = null;
-                try { await client.DisposeAsync(); } catch (Exception) { /* a dead server can't be closed cleanly */ }
+                try { await client.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* a dead server can't be closed cleanly */ }
             }
         }
     }

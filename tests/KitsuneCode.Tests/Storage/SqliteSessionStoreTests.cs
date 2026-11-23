@@ -26,6 +26,30 @@ public class SqliteSessionStoreTests
     }
 
     [Fact]
+    public void Unstarted_sessions_of_dead_processes_are_deleted_at_startup_and_live_or_used_ones_are_kept()
+    {
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        int dead = 2_000_000_000; // no such process
+        store.CreateSession(new SessionInfo { Id = "abandoned", Folder = dir.Path });
+        store.CreateSession(new SessionInfo { Id = "live", Folder = dir.Path });
+        store.CreateSession(new SessionInfo { Id = "used", Folder = dir.Path });
+        store.CreateSession(new SessionInfo { Id = "unclaimed", Folder = dir.Path });
+        store.SaveAgentSnapshot("used", new("abc", "build", "{}"));
+        store.AppendMessage(new Message { SessionId = "used", Role = Role.User, AgentHash = "abc", Model = Local, Parts = { new TextPart { Text = "hi" } } });
+        store.TryClaim("abandoned", dead);
+        store.TryClaim("used", dead);
+        store.TryClaim("live", Environment.ProcessId);
+
+        Assert.Equal(1, store.DeleteAbandonedSessions());
+        Assert.Null(store.GetSession("abandoned"));
+        Assert.NotNull(store.GetSession("live"));
+        Assert.NotNull(store.GetSession("used"));
+        Assert.NotNull(store.GetSession("unclaimed"));
+        Assert.Equal(0, store.DeleteAbandonedSessions());
+    }
+
+    [Fact]
     public void Messages_parts_and_usage_round_trip()
     {
         using var dir = new TempDir();

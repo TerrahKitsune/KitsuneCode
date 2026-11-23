@@ -50,6 +50,7 @@ static class FullScreen
         }
 
         using var store = new SqliteSessionStore(paths.Database);
+        store.DeleteAbandonedSessions();
         using var http = ProviderFactory.CreateHttpClient();
         using IApplication app = Application.Create();
         var sink = new UiSink(app);

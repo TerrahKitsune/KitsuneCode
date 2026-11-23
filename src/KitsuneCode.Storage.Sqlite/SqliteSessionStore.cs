@@ -118,6 +118,17 @@ public sealed class SqliteSessionStore : ISessionStore
                 ("$folder", Folders.Normalize(newFolder)), ("$key", Folders.Key(newFolder)), ("$old", Folders.Key(oldFolder)));
     }
 
+    public int DeleteAbandonedSessions()
+    {
+        lock (_gate)
+        {
+            var abandoned = Query("SELECT s.id, s.live_pid FROM sessions s WHERE s.started = 0 AND s.live_pid IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)",
+                r => (Id: r.GetString(0), Pid: r.GetInt32(1))).Where(s => !IsRunning(s.Pid)).ToList();
+            foreach (var session in abandoned) Exec("DELETE FROM sessions WHERE id = $id", ("$id", session.Id));
+            return abandoned.Count;
+        }
+    }
+
     public int? TryClaim(string sessionId, int pid)
     {
         lock (_gate)

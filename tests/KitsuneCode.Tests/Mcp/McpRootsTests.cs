@@ -15,7 +15,7 @@ namespace KitsuneCode.Tests.Mcp;
 /// <summary>An in-process MCP server that asks the client for its roots, connected through pipes.</summary>
 public class McpRootsTests
 {
-    sealed class FakeServer : IAsyncDisposable
+    internal sealed class FakeServer : IAsyncDisposable
     {
         readonly Pipe _toServer = new(), _toClient = new();
         readonly McpServer _server;
