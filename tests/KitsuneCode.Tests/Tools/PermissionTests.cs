@@ -190,7 +190,7 @@ public class PermissionTests
         Assert.Equal(@"C:\x", Assert.Single(Scan(@"powershell -Command 'Remove-Item C:\x'", ShellKind.PowerShell).Outside));
         Assert.Equal(@"C:\x", Assert.Single(Scan(@"cmd /c ""rd /s C:\x""", ShellKind.PowerShell).Outside));
         Assert.Equal(@"C:\x", Assert.Single(Scan(@"bash -c ""rm C:/x""").Outside));
-        Assert.Equal(@"C:\work", Assert.Single(Scan(@"git commit -m ""fix ../ links""").Outside)); // accepted false positive
+        Assert.Equal(@"C:\work\", Assert.Single(Scan(@"git commit -m ""fix ../ links""").Outside)); // accepted false positive
         Assert.Empty(Scan(@"git commit -m ""fix the docs""").Outside);
     }
 
