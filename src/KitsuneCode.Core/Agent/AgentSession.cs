@@ -222,6 +222,16 @@ public sealed partial class AgentSession : IDisposable
     /// </summary>
     public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null, IReadOnlyList<ToolImage>? images = null)
     {
+        _runInProgress = true;
+        try { return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, images); }
+        finally { _runInProgress = false; }
+    }
+
+    /// <summary>True while <see cref="RunAsync"/> is running: a compaction then is mid-turn and the model is told to carry on.</summary>
+    bool _runInProgress;
+
+    async Task<RunResult> RunCoreAsync(string prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images)
+    {
         await LoadedModelLookup;
         var watch = Stopwatch.StartNew();
         var totals = new Totals();
@@ -487,15 +497,16 @@ public sealed partial class AgentSession : IDisposable
     public IReadOnlyList<Message> Context()
     {
         var marker = LastCompaction;
-        if (marker is null) return [.. _messages.Where(m => m.State == MessageState.Complete)];
+        if (marker is null) return [.. _messages.Where(m => m.State == MessageState.Complete).Select(WithPrunedOutputs)];
         var compaction = marker.Parts.OfType<CompactionPart>().Single();
         // The turn that was running when the compaction happened keeps its thinking: its tool_use needs it.
         var before = _messages.Where(m => m.State == MessageState.Complete && m.Seq < marker.Seq && !IsCompaction(m)).ToList();
         bool midTurn = before.LastOrDefault() is { Role: Role.Assistant } last && last.Parts.OfType<ToolCallPart>().Any();
-        int keepThinkingFrom = midTurn ? before.Where(m => m.Role == Role.User).Select(m => m.Seq).DefaultIfEmpty(0).Max() : marker.Seq;
-        return [SummaryMessage(compaction), .. _messages
-            .Where(m => m.State == MessageState.Complete && m.Seq >= compaction.KeepFromSeq && !IsCompaction(m))
-            .Select(m => m.Seq < keepThinkingFrom ? WithoutSignedReasoning(m) : m)];
+        int keepThinkingFrom = compaction.PromptSeq is not null ? 0
+            : midTurn ? before.Where(m => m.Role == Role.User).Select(m => m.Seq).DefaultIfEmpty(0).Max() : marker.Seq;
+        var kept = _messages.Where(m => m.State == MessageState.Complete && !IsCompaction(m)
+            && (m.Seq >= compaction.KeepFromSeq || m.Seq == compaction.PromptSeq));
+        return [SummaryMessage(compaction), .. kept.Select(m => m.Seq < keepThinkingFrom ? WithoutSignedReasoning(m) : m).Select(WithPrunedOutputs)];
     }
 
     async Task<Message> CallModelAsync(Totals totals, CancellationToken cancellationToken)

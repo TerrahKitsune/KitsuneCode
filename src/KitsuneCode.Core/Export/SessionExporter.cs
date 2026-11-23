@@ -92,14 +92,14 @@ public static class SessionExporter
             ["input"] = c.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(c.Input.GetRawText()),
             ["rawInput"] = c.RawInput, ["output"] = c.Output, ["status"] = c.Status.ToString().ToLowerInvariant(),
             ["startedAt"] = c.StartedAt is { } s ? Time(s) : null, ["durationMs"] = c.Ms, ["hookChanged"] = c.HookChanged,
-            ["truncated"] = c.Truncated, ["fullOutputPath"] = c.FullOutputPath,
+            ["truncated"] = c.Truncated, ["pruned"] = c.Pruned, ["fullOutputPath"] = c.FullOutputPath,
             ["images"] = new JsonArray([.. c.Images.Select(i => (JsonNode)new JsonObject
             {
                 ["path"] = i.Path, ["mimeType"] = i.MimeType, ["width"] = i.Width, ["height"] = i.Height, ["bytes"] = i.Bytes,
             })]),
         },
         ImagePart i => new JsonObject { ["type"] = "image", ["path"] = i.Image.Path, ["mimeType"] = i.Image.MimeType, ["width"] = i.Image.Width, ["height"] = i.Image.Height, ["bytes"] = i.Image.Bytes },
-        CompactionPart k => new JsonObject { ["type"] = "compaction", ["trigger"] = k.Trigger, ["summary"] = k.Summary, ["keepFromSeq"] = k.KeepFromSeq },
+        CompactionPart k => new JsonObject { ["type"] = "compaction", ["trigger"] = k.Trigger, ["summary"] = k.Summary, ["keepFromSeq"] = k.KeepFromSeq, ["promptSeq"] = k.PromptSeq },
         _ => throw new NotSupportedException(part.GetType().Name),
     };
 

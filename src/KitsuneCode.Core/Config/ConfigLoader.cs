@@ -160,6 +160,8 @@ public static class ConfigLoader
         }
         if (agent.Compaction.At is <= 0 or > 1)
             throw new ConfigException(file, "compaction.at", "must be a share of the context window, above 0 and at most 1");
+        if (agent.Compaction.KeepSteps < 1)
+            throw new ConfigException(file, "compaction.keepSteps", "must be 1 or more");
         if (agent.Compaction.Prompt is not null && agent.Compaction.PromptFile is not null)
             throw new ConfigException(file, "compaction.promptFile", "give either compaction.prompt or compaction.promptFile, not both");
         if (agent.OnOutputLimit.MaxRetries < 0)

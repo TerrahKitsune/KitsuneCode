@@ -80,6 +80,8 @@ public sealed class ToolCallPart : Part
     public long? Ms { get; set; }
     public bool HookChanged { get; set; }
     public bool Truncated { get; set; }
+    /// <summary>Set by pruning: what is sent for this call is a stub pointing at <see cref="FullOutputPath"/>; <see cref="Output"/> keeps the whole text.</summary>
+    public bool Pruned { get; set; }
     /// <summary>The untruncated output, saved in the session's log folder.</summary>
     public string? FullOutputPath { get; set; }
     /// <summary>Images the tool returned, saved in the session's log folder.</summary>
@@ -95,6 +97,8 @@ public sealed class CompactionPart : Part
     public string Summary { get; set; } = "";
     public string Trigger { get; set; } = "manual";
     public int KeepFromSeq { get; set; }
+    /// <summary>Set when the compaction cut inside a turn: the turn's own prompt (this message) is kept verbatim after the summary.</summary>
+    public int? PromptSeq { get; set; }
 }
 
 public static class Ids

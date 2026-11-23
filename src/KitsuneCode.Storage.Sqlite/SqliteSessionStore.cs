@@ -325,11 +325,11 @@ static class PartCodec
             ["input"] = c.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(c.Input.GetRawText()),
             ["rawInput"] = c.RawInput, ["status"] = c.Status.ToString().ToLowerInvariant(),
             ["startedAt"] = c.StartedAt?.ToString("O"), ["ms"] = c.Ms, ["hookChanged"] = c.HookChanged,
-            ["truncated"] = c.Truncated, ["fullOutputPath"] = c.FullOutputPath,
+            ["truncated"] = c.Truncated, ["pruned"] = c.Pruned ? true : null, ["fullOutputPath"] = c.FullOutputPath,
             ["images"] = c.Images.Count == 0 ? null : JsonSerializer.SerializeToNode(c.Images, Options),
         }.ToJsonString()),
         ImagePart i => ("image", "", JsonSerializer.SerializeToNode(i.Image, Options)!.ToJsonString()),
-        CompactionPart k => ("compaction", k.Summary, new JsonObject { ["trigger"] = k.Trigger, ["keepFromSeq"] = k.KeepFromSeq }.ToJsonString()),
+        CompactionPart k => ("compaction", k.Summary, new JsonObject { ["trigger"] = k.Trigger, ["keepFromSeq"] = k.KeepFromSeq, ["promptSeq"] = k.PromptSeq }.ToJsonString()),
         _ => throw new NotSupportedException(part.GetType().Name),
     };
 
@@ -346,12 +346,12 @@ static class PartCodec
                 Input = d["input"] is { } input ? JsonSerializer.Deserialize<JsonElement>(input.ToJsonString()) : default,
                 RawInput = (string?)d["rawInput"], Status = Enum.Parse<ToolStatus>((string)d["status"]!, ignoreCase: true),
                 StartedAt = d["startedAt"] is { } at ? DateTimeOffset.Parse((string)at!, CultureInfo.InvariantCulture) : null,
-                Ms = (long?)d["ms"], HookChanged = (bool?)d["hookChanged"] ?? false, Truncated = (bool?)d["truncated"] ?? false,
+                Ms = (long?)d["ms"], HookChanged = (bool?)d["hookChanged"] ?? false, Truncated = (bool?)d["truncated"] ?? false, Pruned = (bool?)d["pruned"] ?? false,
                 FullOutputPath = (string?)d["fullOutputPath"],
                 Images = d["images"] is JsonArray images ? images.Deserialize<List<ToolImage>>(Options)! : [],
             },
             "image" => new ImagePart { Id = id, Image = JsonSerializer.Deserialize<ToolImage>(data!, Options)! },
-            "compaction" => new CompactionPart { Id = id, Summary = text, Trigger = (string?)d?["trigger"] ?? "manual", KeepFromSeq = (int?)d?["keepFromSeq"] ?? 0 },
+            "compaction" => new CompactionPart { Id = id, Summary = text, Trigger = (string?)d?["trigger"] ?? "manual", KeepFromSeq = (int?)d?["keepFromSeq"] ?? 0, PromptSeq = (int?)d?["promptSeq"] },
             _ => throw new NotSupportedException($"unknown part kind '{kind}'"),
         };
     }

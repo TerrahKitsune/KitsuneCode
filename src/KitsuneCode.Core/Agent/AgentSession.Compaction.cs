@@ -133,16 +133,24 @@ public sealed partial class AgentSession
 
     async Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken, Totals? totals)
     {
-        var context = Context();
-        int keepFrom = KeptTurnsStart(context, Math.Max(1, Agent.Config.Compaction.KeepTurns));
-        if (keepFrom <= 0) keepFrom = KeptTurnsStart(context, 1);
-        // Only worth a model call when the kept turns start later than the last compaction's did.
-        int? previousStart = LastCompaction?.Parts.OfType<CompactionPart>().Single().KeepFromSeq;
-        if (keepFrom <= 0 || context[keepFrom].Seq <= previousStart)
+        // 1. Prune old tool output. When that alone brings the context back under the threshold there is no model call
+        // (a manual /compact still goes on to summarise).
+        int pruned = PruneOldToolOutputs();
+        if (pruned > 0)
         {
-            Skip(trigger, "Nothing to compact yet: everything before the turn in progress is already summarized, or it is the only turn.");
-            return false;
+            Notify($"Pruned {pruned} old tool output{(pruned == 1 ? "" : "s")} to save context; the full text is in the session's log folder.");
+            ResetContextEstimateFromText();
+            if (trigger != "manual" && ContextEstimate < CompactAt * ModelConfig.ContextWindow) return true;
         }
+
+        // 2. Summarise: whole turns when between turns, else everything but the last steps of the turn.
+        var context = Context();
+        if (FindCompactionSplit(context) is not { } split)
+        {
+            if (pruned == 0) Skip(trigger, "Nothing to compact yet: even the last steps of the turn in progress are all there is, or everything older is already summarized.");
+            return pruned > 0;
+        }
+        int keepFrom = split.KeepFrom;
 
         string instructions = await CompactionInstructionsAsync(trigger, cancellationToken);
         var toSummarize = context.Take(keepFrom).ToList();
@@ -177,7 +185,11 @@ public sealed partial class AgentSession
             Finish = finished.Finish, CompletedAt = DateTimeOffset.UtcNow,
         };
         if (reasoning.Length > 0) marker.Parts.Add(new ReasoningPart { Text = reasoning });
-        marker.Parts.Add(new CompactionPart { Summary = summary, Trigger = trigger, KeepFromSeq = context[keepFrom].Seq });
+        marker.Parts.Add(new CompactionPart
+        {
+            Summary = summary, Trigger = trigger, PromptSeq = split.PromptIndex is { } p ? context[p].Seq : null,
+            KeepFromSeq = keepFrom < context.Count ? context[keepFrom].Seq : context[^1].Seq + 1,
+        });
         _services.Store.AppendMessage(marker);
         _messages.Add(marker);
         _services.Store.AddUsage(new UsageRecord
@@ -197,6 +209,8 @@ public sealed partial class AgentSession
             input["compact_summary"] = summary;
             await Hooks.RunAsync("PostCompact", input, null, cancellationToken);
         }
+        // 3. A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.
+        if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true);
         RefreshEnvironment();
         await StartAsync("compact", cancellationToken);
         _contextTokens = 0;
@@ -204,12 +218,39 @@ public sealed partial class AgentSession
         return true;
     }
 
-    /// <summary>Index in <paramref name="context"/> of the first message of the last <paramref name="turns"/> turns (a turn starts at a user message).</summary>
+    public const string ContinueMessage = "Context was compacted. Continue with the task where you left off.";
+
+    /// <summary>
+    /// Where to cut: when earlier turns can go, the last <c>keepTurns</c> turns are kept whole; otherwise (one long turn is
+    /// all there is, or its earlier turns are already summarised) everything but the last <c>keepSteps</c> steps goes into the summary, and the turn's own prompt
+    /// is kept verbatim after it. Null when there is nothing new to summarise.
+    /// </summary>
+    (int KeepFrom, int? PromptIndex)? FindCompactionSplit(IReadOnlyList<Message> context)
+    {
+        int? previousStart = LastCompaction?.Parts.OfType<CompactionPart>().Single().KeepFromSeq;
+        int turnFrom = KeptTurnsStart(context, Math.Max(1, Agent.Config.Compaction.KeepTurns));
+        if (turnFrom <= 0) turnFrom = KeptTurnsStart(context, 1);
+        // Only worth a model call when the kept turns start later than the last compaction's did.
+        if (turnFrom > 0 && (previousStart is null || context[turnFrom].Seq > previousStart)) return (turnFrom, null);
+
+        int prompt = -1;
+        for (int i = context.Count - 1; i >= 0 && prompt < 0; i--)
+            if (context[i].Role == Role.User && !context[i].Synthetic && context[i].Seq > 0) prompt = i;
+        if (prompt < 0) return null;
+        var steps = Enumerable.Range(prompt + 1, context.Count - prompt - 1).Where(i => context[i].Role == Role.Assistant).ToList();
+        int keep = Math.Max(1, Agent.Config.Compaction.KeepSteps);
+        int keepFrom = steps.Count > keep ? steps[^keep] : prompt + 1;
+        int first = LastCompaction is null ? 0 : 1;
+        bool somethingNew = Enumerable.Range(first, Math.Max(0, keepFrom - first)).Any(i => i != prompt);
+        return somethingNew ? (keepFrom, prompt) : null;
+    }
+
+    /// <summary>Index in <paramref name="context"/> of the first message of the last <paramref name="turns"/> turns (a turn starts at a real user message, not a synthetic note).</summary>
     static int KeptTurnsStart(IReadOnlyList<Message> context, int turns)
     {
         int seen = 0;
         for (int i = context.Count - 1; i >= 0; i--)
-            if (context[i].Role == Role.User && context[i].Seq > 0 && ++seen == turns) return i;
+            if (context[i].Role == Role.User && !context[i].Synthetic && context[i].Seq > 0 && ++seen == turns) return i;
         return 0;
     }
 
