@@ -241,6 +241,7 @@ public sealed partial class AgentSession : IDisposable
         {
             if (_starting is { } starting) await starting.WaitAsync(token);
             await _tools.PrepareAsync(token);
+            if (!synthetic) _outputLimitRetries = 0;
             AddUserMessage(prompt, synthetic);
             while (true)
             {
@@ -258,6 +259,7 @@ public sealed partial class AgentSession : IDisposable
                     reply = await CallModelAsync(totals, token);
                 }
                 finish = reply.Finish ?? "stop";
+                if (finish == "length" && !reply.ToolCalls.Any() && TryRetryAfterOutputLimit(reply)) continue;
                 if (reply.ToolCalls.Any())
                 {
                     stopContinues = 0;

@@ -37,6 +37,7 @@ public static class DefaultAgents
             "read": "allow", "list": "allow", "glob": "allow", "grep": "allow",
             "edit": "ask", "write": "ask", "bash": "ask"
           },
+          "onOutputLimit": { "action": "retry", "message": "Output limit reached. Carry on directly and break the work into smaller pieces.", "maxRetries": 2 },
           "skills": ["%USERPROFILE%/.config/kitsunecode/skills"]
         }
 

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 
 namespace KitsuneCode.Core.Agent;
@@ -9,6 +10,30 @@ public sealed record UndoneTurn(string Prompt, IReadOnlyList<string> ChangedFile
 public sealed partial class AgentSession
 {
     static readonly string[] FileChangingTools = ["write", "edit"];
+
+    int _outputLimitRetries;
+
+    /// <summary>
+    /// A reply that reached <c>maxOutputTokens</c> (finish <c>length</c>, no tool call): when the agent says <c>retry</c> and
+    /// the count allows, the agent's message goes in as a synthetic user message and the loop asks again. A cut-off
+    /// with no answer text (reasoning only) is marked incomplete, so it stays in the store but is never sent again;
+    /// a partial answer stays in the conversation. A real user message resets the count (<see cref="RunAsync"/>).
+    /// </summary>
+    bool TryRetryAfterOutputLimit(Message reply)
+    {
+        var policy = Agent.Config.OnOutputLimit;
+        if (policy.Action != OutputLimitAction.Retry || _outputLimitRetries >= policy.MaxRetries) return false;
+        _outputLimitRetries++;
+        if (reply.Text.Trim().Length == 0)
+        {
+            reply.State = MessageState.Incomplete;
+            reply.Error = "Output limit reached with no answer; this reasoning is not sent again.";
+            _services.Store.UpdateMessage(reply);
+        }
+        Notify($"Output limit reached; asking the model to carry on ({_outputLimitRetries}/{policy.MaxRetries}): {policy.Message}");
+        AddUserMessage(policy.Message, synthetic: true);
+        return true;
+    }
 
     /// <summary>
     /// Deletes every message of the session (<c>/clear</c>): the store, the context and the usage. The id, title,

@@ -155,6 +155,10 @@ public static class ConfigLoader
             throw new ConfigException(file, "compaction.at", "must be a share of the context window, above 0 and at most 1");
         if (agent.Compaction.Prompt is not null && agent.Compaction.PromptFile is not null)
             throw new ConfigException(file, "compaction.promptFile", "give either compaction.prompt or compaction.promptFile, not both");
+        if (agent.OnOutputLimit.MaxRetries < 0)
+            throw new ConfigException(file, "onOutputLimit.maxRetries", "must be 0 or more");
+        if (agent.OnOutputLimit.Action == OutputLimitAction.Retry && string.IsNullOrWhiteSpace(agent.OnOutputLimit.Message))
+            throw new ConfigException(file, "onOutputLimit.message", "is required when the action is retry");
         if (agent.Limits.MaxSteps is <= 0)
             throw new ConfigException(file, "limits.maxSteps", "must be above 0");
         if (agent.Limits.MaxToolCalls is <= 0)
