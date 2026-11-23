@@ -15,6 +15,15 @@ public sealed class AppConfig
     public TitleMode Titles { get; set; } = TitleMode.FirstPrompt;
     /// <summary>The model for the title call; the session's own model when not set.</summary>
     public string? TitleModel { get; set; }
+    /// <summary>The web search provider; without one the <c>websearch</c> tool isn't offered.</summary>
+    public SearchConfig? Search { get; set; }
+}
+
+/// <summary><c>"search": { "provider": "tavily", "apiKey": "{env:TAVILY_API_KEY}" }</c></summary>
+public sealed class SearchConfig
+{
+    public string Provider { get; set; } = "";
+    public SecretRef? ApiKey { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<TitleMode>))]

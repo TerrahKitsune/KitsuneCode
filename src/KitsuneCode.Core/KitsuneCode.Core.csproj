@@ -3,7 +3,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="HtmlAgilityPack" />
     <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="ReverseMarkdown" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="KitsuneCode.Tests" />

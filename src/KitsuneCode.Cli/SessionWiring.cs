@@ -6,13 +6,21 @@ using KitsuneCode.Core.Setup;
 using KitsuneCode.Core.Skills;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.Web;
 
 namespace KitsuneCode.Cli;
 
 /// <summary>Builds the services a session runs on, the same for the full-screen view and headless mode.</summary>
 static class SessionWiring
 {
-    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false) => new()
+    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false)
+    {
+        var webClient = WebFetchTool.CreateHttpClient();
+        ISearchProvider? searchProvider = config.App.Search is { ApiKey: { } key } ? new TavilySearchProvider(key, webClient) : null;
+        return Build(config, store, http, prompt, elicitation, interactive, webClient, searchProvider);
+    }
+
+    static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive, HttpClient webClient, ISearchProvider? searchProvider) => new()
     {
         Config = config,
         GenerateTitles = interactive && config.App.Titles == TitleMode.Generated,

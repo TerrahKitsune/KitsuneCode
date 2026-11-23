@@ -118,6 +118,13 @@ public static class ConfigLoader
         }
         if (app.Defaults.Model is { } defaultModel && !app.Models.ContainsKey(defaultModel))
             throw new ConfigException(file, "defaults.model", $"unknown model '{defaultModel}'");
+        if (app.Search is { } search)
+        {
+            if (!string.Equals(search.Provider, "tavily", StringComparison.OrdinalIgnoreCase))
+                throw new ConfigException(file, "search.provider", $"unknown provider '{search.Provider}' (providers: tavily)");
+            if (search.ApiKey is null)
+                throw new ConfigException(file, "search.apiKey", "is required, as a {env:NAME} or {file:path} reference");
+        }
         if (app.TitleModel is { } titleModel && !app.Models.ContainsKey(titleModel))
             throw new ConfigException(file, "titleModel", $"unknown model '{titleModel}'");
         if (app.Defaults.CompactAt is <= 0 or > 1)

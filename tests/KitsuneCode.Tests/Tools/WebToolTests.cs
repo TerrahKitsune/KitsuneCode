@@ -1,0 +1,215 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.Web;
+using KitsuneCode.Tests.Providers;
+
+namespace KitsuneCode.Tests.Tools;
+
+public class WebToolTests : IDisposable
+{
+    const string Page = """
+        <html><head><title>Foxes</title><style>body { color: red }</style><script>alert('x')</script></head>
+        <body><h1>Red foxes</h1><p>The <b>red fox</b> is a <a href="https://example.com/canid">canid</a>.</p>
+        <ul><li>quick</li><li>brown</li></ul><noscript>enable js</noscript></body></html>
+        """;
+
+    readonly TempDir _dir = new();
+
+    public void Dispose() => _dir.Dispose();
+
+    ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
+
+    static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
+
+    static Task<ToolResult> Fetch(FakeHttp http, object args, ToolContext context) =>
+        new WebFetchTool(http.Client()).ExecuteAsync(Args(args), context, CancellationToken.None);
+
+    [Fact]
+    public async Task A_page_becomes_markdown_without_scripts_and_styles()
+    {
+        var result = await Fetch(new FakeHttp().Respond(HttpStatusCode.OK, Page, "text/html"), new { url = "https://example.com/foxes" }, Context);
+
+        Assert.False(result.IsError);
+        Assert.Contains("# Red foxes", result.Output);
+        Assert.Contains("**red fox**", result.Output);
+        Assert.Contains("[canid](https://example.com/canid)", result.Output);
+        Assert.Contains("- quick", result.Output);
+        Assert.DoesNotContain("alert", result.Output);
+        Assert.DoesNotContain("color: red", result.Output);
+        Assert.DoesNotContain("enable js", result.Output);
+    }
+
+    [Fact]
+    public async Task Text_format_gives_the_visible_text_only()
+    {
+        var result = await Fetch(new FakeHttp().Respond(HttpStatusCode.OK, Page, "text/html"), new { url = "https://example.com/foxes", format = "text" }, Context);
+
+        Assert.Contains("Red foxes", result.Output);
+        Assert.Contains("The red fox is a canid.", result.Output.Replace("\n", " ").Replace("  ", " "));
+        Assert.DoesNotContain("<", result.Output);
+        Assert.DoesNotContain("alert", result.Output);
+    }
+
+    [Fact]
+    public async Task Plain_text_and_json_are_returned_as_they_are()
+    {
+        var json = await Fetch(new FakeHttp().Respond(HttpStatusCode.OK, "{\"a\": 1}", "application/json"), new { url = "https://example.com/a.json" }, Context);
+        Assert.Equal("{\"a\": 1}", json.Output);
+    }
+
+    [Theory]
+    [InlineData("file:///C:/Windows/win.ini")]
+    [InlineData("ftp://example.com/x")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("not a url")]
+    public async Task Only_http_and_https_urls_are_fetched(string url)
+    {
+        var http = new FakeHttp();
+        var result = await Fetch(http, new { url }, Context);
+
+        Assert.True(result.IsError);
+        Assert.Contains("Only http and https", result.Output);
+        Assert.Empty(http.Requests);
+    }
+
+    [Fact]
+    public async Task Errors_binary_content_and_unreachable_hosts_are_reported_as_tool_errors()
+    {
+        var missing = await Fetch(new FakeHttp().Respond(HttpStatusCode.NotFound, "no", "text/plain"), new { url = "https://example.com/x" }, Context);
+        Assert.Contains("HTTP 404", missing.Output);
+
+        var binary = await Fetch(new FakeHttp().Respond(HttpStatusCode.OK, "PK", "application/zip"), new { url = "https://example.com/x.zip" }, Context);
+        Assert.Contains("application/zip", binary.Output);
+        Assert.True(binary.IsError);
+
+        var down = await Fetch(new FakeHttp().Throw(new HttpRequestException("name not resolved")), new { url = "https://nowhere.invalid/" }, Context);
+        Assert.Contains("name not resolved", down.Output);
+    }
+
+    [Fact]
+    public async Task A_long_page_is_cut_with_a_note_and_the_full_text_saved_by_the_gate()
+    {
+        string html = "<html><body>" + string.Concat(Enumerable.Range(1, 3000).Select(i => $"<p>paragraph number {i}</p>")) + "</body></html>";
+        var web = new WebFetchTool(new FakeHttp().Respond(HttpStatusCode.OK, html, "text/html").Client());
+        var agent = new AgentConfig { Name = "t", Tools = new() { ["webfetch"] = new ToolPermission { Default = Permission.Allow } }, Output = new OutputLimits { MaxLines = 100, MaxBytes = 51200 } };
+        var box = new GatedToolBox(agent, [web], new SessionPermissions(), new DenyingPermissionPrompt());
+
+        var result = await box.RunAsync("webfetch", Args(new { url = "https://example.com/long" }), Context, CancellationToken.None);
+
+        Assert.True(result.Truncated);
+        Assert.Contains("paragraph number 1", result.Output);
+        Assert.DoesNotContain("paragraph number 1500", result.Output);
+        Assert.Contains("paragraph number 3000", File.ReadAllText(result.FullOutputPath!));
+    }
+
+    // ---- websearch
+
+    const string TavilyReply = """
+        { "query": "red fox", "results": [
+          { "title": "Red fox - Wikipedia", "url": "https://en.wikipedia.org/wiki/Red_fox", "content": "The red fox\nis the largest.", "score": 0.9 },
+          { "title": "Fox facts", "url": "https://example.com/fox", "content": "Foxes live in dens.", "score": 0.5 } ] }
+        """;
+
+    SecretRef Key(string value) => SecretRef.Parse($"{{file:{_dir.File("key.txt", value)}}}");
+
+    [Fact]
+    public async Task Tavily_gets_the_query_and_count_with_the_key_as_a_bearer_token_and_results_come_back_as_title_url_snippet()
+    {
+        var http = new FakeHttp().Respond(HttpStatusCode.OK, TavilyReply);
+        var tool = new WebSearchTool(new TavilySearchProvider(Key("tvly-secret"), http.Client()));
+
+        var result = await tool.ExecuteAsync(Args(new { query = "red fox", maxResults = 2 }), Context, CancellationToken.None);
+
+        Assert.Equal("https://api.tavily.com/search", http.Requests[0].RequestUri!.ToString());
+        Assert.Equal("Bearer", http.Requests[0].Headers.Authorization!.Scheme);
+        Assert.Equal("tvly-secret", http.Requests[0].Headers.Authorization!.Parameter);
+        var sent = JsonDocument.Parse(http.Bodies[0]).RootElement;
+        Assert.Equal("red fox", sent.GetProperty("query").GetString());
+        Assert.Equal(2, sent.GetProperty("max_results").GetInt32());
+        Assert.DoesNotContain("tvly-secret", http.Bodies[0]);
+
+        Assert.Equal("1. Red fox - Wikipedia\n   https://en.wikipedia.org/wiki/Red_fox\n   The red fox is the largest.\n\n2. Fox facts\n   https://example.com/fox\n   Foxes live in dens.", result.Output);
+        Assert.DoesNotContain("tvly-secret", result.Output);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "rejected")]
+    [InlineData(HttpStatusCode.TooManyRequests, "rate limiting")]
+    [InlineData(HttpStatusCode.InternalServerError, "HTTP 500")]
+    public async Task Search_failures_are_tool_errors_that_never_contain_the_key(HttpStatusCode status, string expected)
+    {
+        var http = new FakeHttp().Respond(status, "{\"detail\": \"echo tvly-secret\"}");
+        var result = await new WebSearchTool(new TavilySearchProvider(Key("tvly-secret"), http.Client()))
+            .ExecuteAsync(Args(new { query = "x" }), Context, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains(expected, result.Output);
+        Assert.DoesNotContain("tvly-secret", result.Output);
+    }
+
+    [Fact]
+    public async Task A_missing_key_file_says_search_is_not_set_up_without_naming_a_value()
+    {
+        var provider = new TavilySearchProvider(SecretRef.Parse("{env:KC_TEST_NO_SUCH_TAVILY_KEY}"), new FakeHttp().Client());
+        var result = await new WebSearchTool(provider).ExecuteAsync(Args(new { query = "x" }), Context, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("not set up", result.Output);
+    }
+
+    [Fact]
+    public async Task No_results_and_the_default_and_maximum_counts()
+    {
+        var http = new FakeHttp().Respond(HttpStatusCode.OK, "{\"results\": []}").Respond(HttpStatusCode.OK, TavilyReply);
+        var tool = new WebSearchTool(new TavilySearchProvider(Key("k"), http.Client()));
+
+        Assert.Equal("No results for \"x\".", (await tool.ExecuteAsync(Args(new { query = "x" }), Context, CancellationToken.None)).Output);
+        Assert.Equal(5, JsonDocument.Parse(http.Bodies[0]).RootElement.GetProperty("max_results").GetInt32());
+        await tool.ExecuteAsync(Args(new { query = "x", maxResults = 500 }), Context, CancellationToken.None);
+        Assert.Equal(20, JsonDocument.Parse(http.Bodies[1]).RootElement.GetProperty("max_results").GetInt32());
+    }
+
+    // ---- configuration
+
+    [Fact]
+    public void Websearch_is_only_offered_with_a_provider_and_webfetch_with_a_client()
+    {
+        var agent = new AgentConfig { Name = "t" };
+        var shell = new ShellConfig { Kind = ShellKind.Bash, Path = @"C:\Program Files\Git\bin\bash.exe" };
+        var tracker = new KitsuneCode.Core.Tools.BuiltIn.FileReadTracker();
+
+        string[] without = [.. BuiltInTools.Create(agent, shell, tracker).Select(t => t.Name)];
+        Assert.DoesNotContain("websearch", without);
+        Assert.DoesNotContain("webfetch", without);
+
+        var provider = new TavilySearchProvider(Key("k"), new FakeHttp().Client());
+        string[] with = [.. BuiltInTools.Create(agent, shell, tracker, new FakeHttp().Client(), provider).Select(t => t.Name)];
+        Assert.Contains("websearch", with);
+        Assert.Contains("webfetch", with);
+    }
+
+    [Fact]
+    public void The_search_setting_is_read_and_checked_and_first_run_agents_allow_both_tools()
+    {
+        using var h = new Agent.SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
+            "\"defaults\":", "\"search\": { \"provider\": \"tavily\", \"apiKey\": \"{env:TAVILY_API_KEY}\" }, \"defaults\":")));
+        var config = h.Services().Config;
+        Assert.Equal("tavily", config.App.Search!.Provider);
+        Assert.Equal("{env:TAVILY_API_KEY}", config.App.Search.ApiKey!.Reference);
+        foreach (var agent in new[] { "build", "plan" })
+        {
+            Assert.Equal(Permission.Allow, config.Agent(agent).Tools["webfetch"].Default);
+            Assert.Equal(Permission.Allow, config.Agent(agent).Tools["websearch"].Default);
+        }
+
+        using var unknown = new Agent.SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
+            "\"defaults\":", "\"search\": { \"provider\": \"nope\", \"apiKey\": \"{env:X}\" }, \"defaults\":")));
+        Assert.Contains("search.provider", Assert.Throws<ConfigException>(() => unknown.Services()).Message);
+        using var noKey = new Agent.SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
+            "\"defaults\":", "\"search\": { \"provider\": \"tavily\" }, \"defaults\":")));
+        Assert.Contains("search.apiKey", Assert.Throws<ConfigException>(() => noKey.Services()).Message);
+    }
+}
