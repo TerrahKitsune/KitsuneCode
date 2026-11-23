@@ -12,7 +12,7 @@ static class Help
                  [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt
           kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]
                  headless, alive between turns; asks wait for kc answer; ends with kc end, Ctrl+C or SIGTERM
-          kc sessions [--folder <path> | --all]        kc sessions delete <id>        kc sessions move <id> <folder>
+          kc sessions [--folder <path> | --all] [--json]   kc sessions delete <id>        kc sessions move <id> <folder>
           kc projects                                  kc projects move <old folder> <new folder>
           kc export <id> [--out file.json]             kc compact <id>
 

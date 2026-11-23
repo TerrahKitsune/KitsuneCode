@@ -71,6 +71,23 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         return last is { } n ? [.. messages.Skip(Math.Max(0, messages.Count - n))] : messages;
     }
 
+    /// <summary>The stored sessions of a folder (every folder when <paramref name="folder"/> is null), newest first, as the <c>--json</c> shape of <c>kc sessions</c>: <c>sessions</c> with id, folder, title, UTC times, last agent and model, message count, size and whether a kc has it open.</summary>
+    public JsonObject ListJson(string? folder)
+    {
+        var sessions = new JsonArray();
+        foreach (var s in store.ListSessions(folder))
+            sessions.Add(new JsonObject
+            {
+                ["id"] = s.Id, ["folder"] = s.Folder, ["title"] = s.Title,
+                ["createdAt"] = Utc(s.CreatedAt), ["lastUsedAt"] = Utc(s.LastUsedAt),
+                ["lastAgent"] = s.LastAgent, ["lastModel"] = s.LastModel, ["messages"] = s.MessageCount, ["size"] = s.Size,
+                ["live"] = s.LivePid is not null && IsLive(s.Id),
+            });
+        return new JsonObject { ["sessions"] = sessions };
+    }
+
+    static string Utc(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>What the session did: turns, steps, finishes, tools, tokens, compactions, kc's own messages and time.</summary>
     public SessionStats Stats(string sessionId)
     {

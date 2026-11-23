@@ -4,6 +4,7 @@ using System.Text.Json;
 using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Export;
 using KitsuneCode.Core.Mcp;
@@ -19,7 +20,7 @@ static class SessionCommands
 {
     public const string Usage = """
         Usage:
-          kc sessions [--folder <path> | --all]
+          kc sessions [--folder <path> | --all] [--json]
           kc sessions delete <id>
           kc sessions move <id> <folder>
           kc projects
@@ -33,6 +34,8 @@ static class SessionCommands
         try
         {
             using var store = new SqliteSessionStore(paths.Database);
+            if (args is ["sessions", ..] && args.Contains("--json"))
+                return ListSessionsJson(paths, store, [.. args.Where(a => a != "--json")]);
             return args switch
             {
                 ["sessions"] => ListSessions(paths, store, Directory.GetCurrentDirectory()),
@@ -77,6 +80,16 @@ static class SessionCommands
             string where = folder is null ? $"  {s.Folder}" : "";
             Console.WriteLine($"{s.Id}  {When(s.LastUsedAt)}  {s.LastAgent}/{s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {s.DisplayTitle}{where}{live}");
         }
+        return ExitCode.Ok;
+    }
+
+    static int ListSessionsJson(KitsunePaths paths, ISessionStore store, string[] args)
+    {
+        if (args is not (["sessions"] or ["sessions", "--folder", _] or ["sessions", "--all"])) return UsageError();
+        string? folder = args is ["sessions", "--folder", var path] ? Path.GetFullPath(path) : args is ["sessions"] ? Directory.GetCurrentDirectory() : null;
+        var json = new System.Text.Json.Nodes.JsonObject { ["formatVersion"] = SessionStatus.FormatVersion };
+        foreach (var (name, value) in new SessionControl(paths, store).ListJson(folder)) json[name] = value?.DeepClone();
+        Console.WriteLine(json.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
         return ExitCode.Ok;
     }
 

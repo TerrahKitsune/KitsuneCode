@@ -284,4 +284,28 @@ public class PortPrerequisiteTests
         var help = await Kc(profile, null, "--help");
         Assert.Contains("kc stats", help.Output);
     }
+
+    [Fact]
+    public async Task Sessions_json_lists_the_folders_sessions_in_one_shape_and_refuses_stray_arguments()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("ok");
+        using var session = h.NewSession("build");
+        await session.RunAsync("hello", CancellationToken.None);
+
+        var list = new SessionControl(h.Paths, h.Store).ListJson(h.Folder);
+        var row = (JsonObject)Assert.Single((JsonArray)list["sessions"]!)!;
+        Assert.Equal((session.Id, "hello", "build", 2, true), ((string)row["id"]!, (string)row["title"]!, (string)row["lastAgent"]!, (int)row["messages"]!, (bool)row["live"]!));
+        Assert.EndsWith("Z", (string)row["createdAt"]!);
+        Assert.EndsWith("Z", (string)row["lastUsedAt"]!);
+        Assert.NotNull(row["lastModel"]);
+        Assert.Empty((JsonArray)new SessionControl(h.Paths, h.Store).ListJson(Path.Combine(h.Dir, "elsewhere"))["sessions"]!);
+
+        using var dir = new TempDir();
+        string profile = Directory.CreateDirectory(dir.Combine("profile")).FullName;
+        var all = await Kc(profile, null, "sessions", "--all", "--json");
+        Assert.Equal((0, 1), (all.Exit, (int)JsonNode.Parse(all.Output)!["formatVersion"]!));
+        Assert.Empty((JsonArray)JsonNode.Parse(all.Output)!["sessions"]!);
+        Assert.Equal(2, (await Kc(profile, null, "sessions", "delete", "x", "--json")).Exit);
+    }
 }
