@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.BuiltIn;
 using ModelContextProtocol.Protocol;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
@@ -34,23 +35,26 @@ sealed class DialogPermissionPrompt(IApplication app) : IPermissionPrompt
 /// <summary>Shows an MCP server's form as a dialog; the answer (accept with content, decline, cancel) goes back.</summary>
 sealed class DialogElicitation(IApplication app) : IElicitationHandler
 {
-    public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken)
+    public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken) =>
+        new(AskAsync($"{server} asks", request.Message, JsonSerializer.SerializeToElement(request.RequestedSchema), cancellationToken));
+
+    /// <summary>Shows a form described by a JSON schema (the elicitation subset) as a dialog and returns what was answered.</summary>
+    public Task<ElicitResult> AskAsync(string heading, string message, JsonElement schema, CancellationToken cancellationToken)
     {
         var answer = new TaskCompletionSource<ElicitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var schema = JsonSerializer.SerializeToElement(request.RequestedSchema);
-        app.Invoke(() => { if (!answer.Task.IsCompleted) answer.TrySetResult(Show(server, request.Message, schema)); });
+        app.Invoke(() => { if (!answer.Task.IsCompleted) answer.TrySetResult(Show(heading, message, schema)); });
         cancellationToken.Register(() => answer.TrySetResult(new ElicitResult { Action = "cancel" }));
-        return new ValueTask<ElicitResult>(answer.Task);
+        return answer.Task;
     }
 
     sealed record Field(string Name, string Type, bool Required, View Control, IReadOnlyList<string>? Values);
 
-    ElicitResult Show(string server, string message, JsonElement schema)
+    ElicitResult Show(string heading, string message, JsonElement schema)
     {
         var required = schema.TryGetProperty("required", out var r) && r.ValueKind == JsonValueKind.Array
             ? r.EnumerateArray().Select(x => x.GetString()).ToHashSet() : [];
         var fields = new List<Field>();
-        using var dialog = new Dialog { Title = $"{server} asks", Width = Dim.Percent(80), Height = Dim.Percent(80) };
+        using var dialog = new Dialog { Title = heading, Width = Dim.Percent(80), Height = Dim.Percent(80) };
         var text = new Label { Text = message, X = 0, Y = 0, Width = Dim.Fill() };
         dialog.Add(text);
         int y = 2;
@@ -172,5 +176,15 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
             }
         }
         return (content, null);
+    }
+}
+
+/// <summary>The <c>question</c> tool's dialog: the questions drawn by the elicitation form, Esc means declined.</summary>
+sealed class DialogQuestions(DialogElicitation form) : IQuestionAsker
+{
+    public async Task<IReadOnlyList<QuestionAnswer>?> AskAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken)
+    {
+        var result = await form.AskAsync("Question", "The agent asks:", QuestionForm.Schema(questions), cancellationToken);
+        return result.Action == "accept" ? QuestionForm.Answers(questions, result.Content) : null;
     }
 }

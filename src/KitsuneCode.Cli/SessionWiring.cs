@@ -6,6 +6,7 @@ using KitsuneCode.Core.Setup;
 using KitsuneCode.Core.Skills;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.BuiltIn;
 using KitsuneCode.Core.Tools.Web;
 
 namespace KitsuneCode.Cli;
@@ -13,14 +14,14 @@ namespace KitsuneCode.Cli;
 /// <summary>Builds the services a session runs on, the same for the full-screen view and headless mode.</summary>
 static class SessionWiring
 {
-    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false)
+    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false, IQuestionAsker? questions = null)
     {
         var webClient = WebFetchTool.CreateHttpClient();
         ISearchProvider? searchProvider = config.App.Search is { ApiKey: { } key } ? new TavilySearchProvider(key, webClient) : null;
-        return Build(config, store, http, prompt, elicitation, interactive, webClient, searchProvider);
+        return Build(config, store, http, prompt, elicitation, interactive, webClient, searchProvider, questions);
     }
 
-    static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive, HttpClient webClient, ISearchProvider? searchProvider) => new()
+    static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions) => new()
     {
         Config = config,
         GenerateTitles = interactive && config.App.Titles == TitleMode.Generated,
@@ -30,7 +31,7 @@ static class SessionWiring
         Tools = (profile, session) =>
         {
             var shell = BuiltInTools.ResolveShell(profile.Config, config.App, ShellDetector.Detect);
-            List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead, webClient, searchProvider)];
+            List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead, webClient, searchProvider, questions)];
             if (profile.Config.Skills.Count > 0) builtIn.Add(new SkillTool(profile.Skills));
             return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, prompt,
                 ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders);

@@ -110,11 +110,12 @@ public sealed class GatedToolBox(
 /// <summary>The built-in tools, built for one agent.</summary>
 public static class BuiltInTools
 {
-    public static readonly string[] Names = ["read", "write", "edit", "list", "glob", "grep", "bash", "webfetch", "websearch"];
+    public static readonly string[] Names = ["read", "write", "edit", "list", "glob", "grep", "bash", "webfetch", "websearch", "question"];
 
     /// <param name="web">The client <c>webfetch</c> uses; without it the tool isn't created.</param>
     /// <param name="search">The configured search provider; without one <c>websearch</c> isn't created.</param>
-    public static IReadOnlyList<ITool> Create(AgentConfig agent, ShellConfig shell, FileReadTracker tracker, HttpClient? web = null, Web.ISearchProvider? search = null)
+    /// <param name="questions">Asks the user; without it (headless runs) <c>question</c> isn't created.</param>
+    public static IReadOnlyList<ITool> Create(AgentConfig agent, ShellConfig shell, FileReadTracker tracker, HttpClient? web = null, Web.ISearchProvider? search = null, IQuestionAsker? questions = null)
     {
         List<ITool> tools =
         [
@@ -128,6 +129,7 @@ public static class BuiltInTools
         ];
         if (web is not null) tools.Add(new Web.WebFetchTool(web));
         if (search is not null) tools.Add(new Web.WebSearchTool(search));
+        if (questions is not null) tools.Add(new QuestionTool(questions));
         return tools;
     }
 

@@ -53,7 +53,7 @@ static class FullScreen
         using var http = ProviderFactory.CreateHttpClient();
         using IApplication app = Application.Create();
         var sink = new UiSink(app);
-        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), interactive: true), sink);
+        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), interactive: true, questions: new DialogQuestions(new DialogElicitation(app))), sink);
 
         string folder = Directory.GetCurrentDirectory();
         string source = "startup";
