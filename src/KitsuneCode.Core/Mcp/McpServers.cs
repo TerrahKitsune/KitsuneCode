@@ -1,3 +1,5 @@
+// MCP roots are deprecated in the newest spec, but servers such as chrome-devtools-mcp still use them to limit file access.
+#pragma warning disable MCP9005
 using System.Text;
 using System.Text.Json;
 using KitsuneCode.Core.Config;
@@ -73,14 +75,16 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         {
             var options = new McpClientOptions
             {
+                Capabilities = new ClientCapabilities { Roots = new RootsCapability { ListChanged = true } },
                 Handlers = new McpClientHandlers
                 {
+                    RootsHandler = (_, _) => ValueTask.FromResult(new ListRootsResult { Roots = [new Root { Uri = new Uri(workingFolder()).AbsoluteUri, Name = Path.GetFileName(workingFolder().TrimEnd(Path.DirectorySeparatorChar)) }] }),
                     ElicitationHandler = (request, ct) => elicitation.ElicitAsync(server.Name, request!, ct),
                 },
             };
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromMilliseconds(server.Config.TimeoutMs));
-            server.Client = await McpClient.CreateAsync(Transport(server, envRemove), options, cancellationToken: timeout.Token);
+            server.Client = await McpClient.CreateAsync(TransportFactory?.Invoke(server.Name) ?? Transport(server, envRemove), options, cancellationToken: timeout.Token);
             server.Client.RegisterNotificationHandler(NotificationMethods.ToolListChangedNotification, async (_, ct) => await RefreshToolsAsync(server, ct));
             await RefreshToolsAsync(server, timeout.Token);
             server.State = McpServerState.Connected;
@@ -99,6 +103,19 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
             server.State = McpServerState.NotStarted;
             await server.DisposeClientAsync();
             throw;
+        }
+    }
+
+    /// <summary>Tests connect a server in-process instead of starting it.</summary>
+    internal Func<string, IClientTransport>? TransportFactory { get; init; }
+
+    /// <summary>Tells every connected server the working folder changed, so it asks for the roots again.</summary>
+    public async Task NotifyRootsChangedAsync()
+    {
+        foreach (var server in _servers.Values.Where(s => s.State == McpServerState.Connected && s.Client is not null))
+        {
+            try { await server.Client!.SendNotificationAsync(NotificationMethods.RootsListChangedNotification); }
+            catch (Exception e) when (e is not OperationCanceledException) { log.Write($"mcp {server.Name}: roots notification failed", e); }
         }
     }
 

@@ -177,6 +177,7 @@ public sealed partial class AgentSession : IDisposable
         Select(Agent.Name, Model.Name, ReasoningEffort);
         AddUserMessage($"Working folder changed from {old} to {target}.", synthetic: true);
         Log.Write($"working folder changed from {old} to {target}");
+        _ = Mcp.NotifyRootsChangedAsync();
         return target;
     }
 
