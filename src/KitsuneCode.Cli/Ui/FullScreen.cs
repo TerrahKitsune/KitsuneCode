@@ -7,10 +7,10 @@ using Terminal.Gui.App;
 
 namespace KitsuneCode.Cli.Ui;
 
-/// <summary><c>kc [--continue | --session &lt;id&gt;] [--agent &lt;name&gt;] [--model &lt;id&gt;]</c>: the full-screen view.</summary>
+/// <summary><c>kc [--continue | --session &lt;id&gt;] [--agent &lt;name or .json file&gt;]| --session &lt;id&gt;] [--agent &lt;name&gt;] [--model &lt;id&gt;]</c>: the full-screen view.</summary>
 static class FullScreen
 {
-    public const string Usage = "Usage: kc [--continue | --session <id>] [--agent <name>] [--model <id>] [--driver ansi|windows|dotnet]";
+    public const string Usage = "Usage: kc [--continue | --session <id>] [--agent <name or .json file>] [--model <id>] [--driver ansi|windows|dotnet]";
 
     public static int Run(KitsunePaths paths, string[] args)
     {
@@ -43,7 +43,15 @@ static class FullScreen
         }
 
         LoadedConfig config;
-        try { config = ConfigLoader.Load(paths); }
+        try
+        {
+            config = ConfigLoader.Load(paths);
+            if (agent is { } file && AgentFile.IsPath(file))
+            {
+                config = AgentFile.Add(config, file, out string name);
+                agent = name;
+            }
+        }
         catch (ConfigException e)
         {
             Console.Error.WriteLine($"kc: {e.Message}");

@@ -21,7 +21,7 @@ public static class FirstRunSetup
         // Only seed the example agents into an empty agents folder, so deleting one by hand sticks.
         if (!Directory.EnumerateFiles(paths.AgentsDir, "*.json").Any())
         {
-            WriteIfMissing(Path.Combine(paths.AgentsDir, "build.json"), () => DefaultAgents.BuildJson(), created);
+            WriteIfMissing(Path.Combine(paths.AgentsDir, "build.json"), () => DefaultAgents.BuildJson(paths.IsDefault ? null : paths.SkillsDir), created);
             WriteIfMissing(Path.Combine(paths.AgentsDir, "plan.json"), () => DefaultAgents.PlanJson(), created);
         }
         return created;
@@ -59,7 +59,7 @@ public static class FirstRunSetup
               },
               "models": {
                 "local": {
-                  "provider": "llama", "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
+                  "provider": "llama", "id": "local", "maxOutputTokens": 32768,
                   "preserveReasoning": "currentTurn", "thinkTags": false,
                   "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low"
                 }

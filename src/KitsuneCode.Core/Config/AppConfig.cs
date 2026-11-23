@@ -45,7 +45,8 @@ public sealed class ModelConfig
     public string Id { get; set; } = "";
     /// <summary>The model's own name for the environment block, first in the name order; llama.cpp then asks the server, Anthropic uses the id.</summary>
     public string? Name { get; set; }
-    public int ContextWindow { get; set; } = 131072;
+    /// <summary>Tokens of context. Unset means ask the server (llama.cpp reports it per slot); without an answer it is unknown, never guessed.</summary>
+    public int? ContextWindow { get; set; }
     public int MaxOutputTokens { get; set; } = 32768;
     public PreserveReasoning PreserveReasoning { get; set; } = PreserveReasoning.CurrentTurn;
     public bool ThinkTags { get; set; }

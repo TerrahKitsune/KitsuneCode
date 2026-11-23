@@ -71,6 +71,13 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         return last is { } n ? [.. messages.Skip(Math.Max(0, messages.Count - n))] : messages;
     }
 
+    /// <summary>What the session did: turns, steps, finishes, tools, tokens, compactions, kc's own messages and time.</summary>
+    public SessionStats Stats(string sessionId)
+    {
+        Known(sessionId);
+        return SessionStats.Compute(store, sessionId);
+    }
+
     /// <summary><see cref="Read"/> in the export format (<c>formatVersion</c>, messages with parts).</summary>
     public JsonObject ReadJson(string sessionId, int? last)
     {

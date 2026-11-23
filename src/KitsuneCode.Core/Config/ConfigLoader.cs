@@ -57,13 +57,20 @@ public static class ConfigLoader
         {
             foreach (var file in Directory.EnumerateFiles(paths.AgentsDir, "*.json").Order())
             {
-                var agent = Read<AgentConfig>(file)!;
-                Validate(file, agent, app);
+                var agent = ReadAgent(file, app);
                 if (!agents.TryAdd(agent.Name, agent))
                     throw new ConfigException(file, "name", $"another agent file already uses the name '{agent.Name}'");
             }
         }
         return new LoadedConfig(paths, app, mcp, agents);
+    }
+
+    /// <summary>Reads and validates one agent file.</summary>
+    internal static AgentConfig ReadAgent(string file, AppConfig app)
+    {
+        var agent = Read<AgentConfig>(file)!;
+        Validate(file, agent, app);
+        return agent;
     }
 
     static T? Read<T>(string file) where T : class
@@ -103,7 +110,7 @@ public static class ConfigLoader
                 throw new ConfigException(file, $"models.{name}.provider", $"unknown provider '{model.Provider}'");
             if (string.IsNullOrWhiteSpace(model.Id))
                 throw new ConfigException(file, $"models.{name}.id", "is required");
-            if (model.ContextWindow <= 0)
+            if (model.ContextWindow is <= 0)
                 throw new ConfigException(file, $"models.{name}.contextWindow", "must be above 0");
             if (model.MaxOutputTokens <= 0)
                 throw new ConfigException(file, $"models.{name}.maxOutputTokens", "must be above 0");
@@ -137,7 +144,7 @@ public static class ConfigLoader
         {
             if (server.Type == McpTransport.Stdio && string.IsNullOrWhiteSpace(server.Command))
                 throw new ConfigException(file, $"servers.{name}.command", "is required for a stdio server");
-            if (server.Type == McpTransport.Http && !Uri.TryCreate(server.Url, UriKind.Absolute, out _))
+            if (server.Type == McpTransport.Http && !EnvReference.Contains(server.Url ?? "") && !Uri.TryCreate(server.Url, UriKind.Absolute, out _))
                 throw new ConfigException(file, $"servers.{name}.url", "must be an absolute URL for an http server");
         }
     }

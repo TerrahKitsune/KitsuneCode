@@ -18,16 +18,19 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
     public string? LoadedModel { get; set; }
     /// <summary>What the server reports about images; null means it doesn't say.</summary>
     public bool? LoadedVision { get; set; }
+    /// <summary>What the server reports as the context per slot and the slot count; null means it doesn't say.</summary>
+    public int? LoadedContext { get; set; }
+    public int? LoadedSlots { get; set; }
     public bool LookupFails { get; set; }
     public int Lookups { get; private set; }
     /// <summary>When set, the lookup waits for it, like a slow server.</summary>
     public Task? LookupWait { get; set; }
 
-    public async Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken)
+    public async Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false)
     {
         Lookups++;
         if (LookupWait is { } wait) await wait;
-        return LookupFails ? throw new HttpRequestException("connection refused") : new LoadedModelInfo(LoadedModel, LoadedVision);
+        return LookupFails ? throw new HttpRequestException("connection refused") : new LoadedModelInfo(LoadedModel, LoadedVision, LoadedContext, LoadedSlots);
     }
 
     public IChatProvider For(string providerName) => this;
@@ -108,6 +111,8 @@ sealed class SessionHarness : IDisposable
     {
         Paths = new KitsunePaths(_dir.Combine("config"));
         FirstRunSetup.Ensure(Paths, () => OperatingSystem.IsWindows() ? new ShellConfig { Kind = ShellKind.Bash, Path = @"C:\Program Files\Git\bin\bash.exe" } : ShellDetector.Detect());
+        // The first-run config leaves the context window to the server; most tests want a configured one.
+        File.WriteAllText(Paths.ConfigFile, File.ReadAllText(Paths.ConfigFile).Replace("\"id\": \"local\",", "\"id\": \"local\", \"contextWindow\": 131072,"));
         configure?.Invoke(Paths);
         Store = new SqliteSessionStore(Paths.Database);
         Folder = _dir.Combine("work");

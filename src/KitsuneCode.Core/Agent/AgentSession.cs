@@ -471,9 +471,21 @@ public sealed partial class AgentSession : IDisposable
         ["timestamp"] = DateTimeOffset.UtcNow.ToString("O"), ["agent"] = Agent.Name, ["model"] = Model.Name,
     };
 
+    /// <summary>The fields every hook gets, plus where the context stands: <c>context_tokens</c>, <c>context_window</c> (null when unknown) and <c>max_output_tokens</c>. For Stop, PreCompact and PostCompact.</summary>
+    JsonObject ContextHookInput(string hookEvent)
+    {
+        var input = HookInput(hookEvent);
+        input["context_tokens"] = ContextEstimate;
+        input["context_window"] = ContextWindow;
+        input["max_output_tokens"] = ModelConfig.MaxOutputTokens;
+        return input;
+    }
+
     readonly object _loadedModelLock = new();
     string? _loadedModelName;
     bool? _serverVision;
+    int? _serverContext;
+    int? _serverSlots;
     string? _loadedModelFor;
 
     /// <summary>
@@ -491,11 +503,14 @@ public sealed partial class AgentSession : IDisposable
             _loadedModelFor = modelAlias;
             _loadedModelName = null;
             _serverVision = null;
+            _serverContext = null;
+            _serverSlots = null;
         }
         LoadedModelLookup = Task.CompletedTask;
         bool needsName = string.IsNullOrWhiteSpace(ModelConfig.Name);
         bool needsVision = ModelConfig.Vision is null;
-        if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic || !(needsName || needsVision)) return;
+        bool needsContext = ModelConfig.ContextWindow is null;
+        if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic || !(needsName || needsVision || needsContext)) return;
         if (_services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return;
         string provider = ModelConfig.Provider;
         LoadedModelLookup = Task.Run(async () =>
@@ -504,7 +519,7 @@ public sealed partial class AgentSession : IDisposable
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                info = await lookup.LoadedModelAsync(timeout.Token);
+                info = await lookup.LoadedModelAsync(timeout.Token, askSlots: needsContext);
             }
             catch (Exception e)
             {
@@ -516,6 +531,8 @@ public sealed partial class AgentSession : IDisposable
                 if (_loadedModelFor != modelAlias) return;
                 _loadedModelName = info.Name;
                 _serverVision = info.Vision;
+                _serverContext = info.ContextWindow;
+                _serverSlots = info.Slots;
                 try { RefreshEnvironment(); }
                 catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
             }
@@ -544,6 +561,36 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// The context window in tokens, from the first of: the model's <c>contextWindow</c>, what the llama.cpp server reports
+    /// per slot (<c>/props</c>), else null: unknown, never guessed (automatic compaction waits for a value).
+    /// </summary>
+    public int? ContextWindow
+    {
+        get
+        {
+            lock (_loadedModelLock) return ModelConfig.ContextWindow ?? _serverContext;
+        }
+    }
+
+    /// <summary>Where <see cref="ContextWindow"/> came from: <c>config</c>, <c>server</c> or <c>unknown</c>.</summary>
+    public string ContextWindowSource
+    {
+        get
+        {
+            lock (_loadedModelLock) return ModelConfig.ContextWindow is not null ? "config" : _serverContext is not null ? "server" : "unknown";
+        }
+    }
+
+    /// <summary>The slot count the llama.cpp server reported, or null.</summary>
+    public int? ServerSlots
+    {
+        get
+        {
+            lock (_loadedModelLock) return _serverSlots;
+        }
+    }
+
     /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
     public string? Environment { get; private set; }
 
@@ -566,7 +613,7 @@ public sealed partial class AgentSession : IDisposable
     async Task<string?> StopHookAsync(Message reply, bool active, CancellationToken cancellationToken)
     {
         if (!Hooks.Has("Stop")) return null;
-        var input = HookInput("Stop");
+        var input = ContextHookInput("Stop");
         input["last_assistant_message"] = reply.Text;
         input["stop_hook_active"] = active;
         input["finish_reason"] = reply.Finish;

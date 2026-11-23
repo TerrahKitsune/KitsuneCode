@@ -123,9 +123,15 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     {
         var c = server.Config;
         if (c.Type == McpTransport.Http)
+        {
+            string url = EnvReference.Expand(c.Url!);
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var endpoint))
+                throw new SecretException($"The url of MCP server {server.Name} is not an absolute URL once {{env:…}} is filled in ({url}).");
+            var headers = c.Headers.ToDictionary(h => h.Key, h => SecretRef.TryParse(h.Value, out var secret) ? secret!.Resolve() : EnvReference.Expand(h.Value));
             return new HttpClientTransport(
-                new HttpClientTransportOptions { Name = server.Name, Endpoint = new Uri(c.Url!), TransportMode = HttpTransportMode.StreamableHttp },
+                new HttpClientTransportOptions { Name = server.Name, Endpoint = endpoint, TransportMode = HttpTransportMode.StreamableHttp, AdditionalHeaders = headers },
                 new HttpClient(new ContentLengthHandler()) { Timeout = Timeout.InfiniteTimeSpan }, ownsHttpClient: true);
+        }
 
         var env = new Dictionary<string, string?>();
         foreach (var name in envRemove) env[name] = null;
@@ -133,8 +139,8 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         return new StdioClientTransport(new StdioClientTransportOptions
         {
             Name = server.Name,
-            Command = KitsunePaths.Expand(c.Command!),
-            Arguments = [.. c.Args.Select(KitsunePaths.Expand)],
+            Command = KitsunePaths.Expand(EnvReference.Expand(c.Command!)),
+            Arguments = [.. c.Args.Select(a => KitsunePaths.Expand(EnvReference.Expand(a)))],
             WorkingDirectory = workingFolder(),
             EnvironmentVariables = env,
             StandardErrorLines = line => log.Write($"mcp {server.Name} stderr: {line}"),

@@ -17,7 +17,7 @@ namespace KitsuneCode.Cli.Headless;
 /// </summary>
 static class RunCommand
 {
-    public const string Usage = "Usage: kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt\n       kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]   (stays alive between turns; control it with kc send, answer, cancel and end)";
+    public const string Usage = "Usage: kc run [--agent <name or .json file>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt\n       kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]   (stays alive between turns; control it with kc send, answer, cancel and end)";
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
     {
@@ -47,7 +47,7 @@ static class RunCommand
         }
 
         LoadedConfig config;
-        try { config = ConfigLoader.Load(paths); }
+        try { config = ConfigLoader.Load(paths); config = options.WithAgentFile(config); }
         catch (ConfigException e)
         {
             stderr.WriteLine($"kc run: {e.Message}");
@@ -122,6 +122,15 @@ sealed class RunOptions
     public const string Latest = "\0latest";
 
     public string? Agent { get; private set; }
+
+    /// <summary>When <c>--agent</c> is a file, adds that agent to the config and selects it by name.</summary>
+    public LoadedConfig WithAgentFile(LoadedConfig config)
+    {
+        if (Agent is not { } value || !AgentFile.IsPath(value)) return config;
+        config = AgentFile.Add(config, value, out string name);
+        Agent = name;
+        return config;
+    }
     public string? Model { get; private set; }
     /// <summary>A session id, <see cref="Latest"/> for <c>--continue</c>, or null for a new session.</summary>
     public string? Resume { get; private set; }

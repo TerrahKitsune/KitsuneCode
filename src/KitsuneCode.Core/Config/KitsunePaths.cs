@@ -1,6 +1,6 @@
 namespace KitsuneCode.Core.Config;
 
-/// <summary>Where KitsuneCode keeps its configuration and data: <c>%USERPROFILE%\.config\kitsunecode\</c>.</summary>
+/// <summary>Where KitsuneCode keeps its configuration and data: <c>%USERPROFILE%\.config\kitsunecode\</c>, or the folder <c>KITSUNECODE_HOME</c> names.</summary>
 public sealed class KitsunePaths(string root)
 {
     public string Root { get; } = Path.GetFullPath(root);
@@ -20,7 +20,14 @@ public sealed class KitsunePaths(string root)
     public static string UserProfile =>
         Environment.GetEnvironmentVariable("USERPROFILE") is { Length: > 0 } profile ? profile : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-    public static KitsunePaths FromEnvironment() => ForUserProfile(UserProfile);
+    public const string HomeVariable = "KITSUNECODE_HOME";
+
+    /// <summary><c>KITSUNECODE_HOME</c> when it is set and not empty (the whole config folder), else <c>~\.config\kitsunecode</c>.</summary>
+    public static KitsunePaths FromEnvironment() =>
+        Environment.GetEnvironmentVariable(HomeVariable) is { Length: > 0 } home ? new(home) : ForUserProfile(UserProfile);
+
+    /// <summary>Whether this is the default folder, not one chosen with <c>KITSUNECODE_HOME</c>.</summary>
+    public bool IsDefault => Root == ForUserProfile(UserProfile).Root;
 
     /// <summary>Expands <c>%USERPROFILE%</c> (the home folder on Linux too) and other environment variables in a configured path.</summary>
     public static string Expand(string path) =>

@@ -19,6 +19,7 @@ static class ControlCommands
           kc sessions --live [--all] [--json]
           kc status <id> [--json]
           kc read <id> [--last N] [--json]
+          kc stats <id> [--json]
           kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]     (the text comes from stdin when it is not given)
           kc wait <id> [--timeout 10m] [--quiet | --json]
           kc pending <id> [--json]
@@ -87,6 +88,7 @@ static class ControlCommands
                 "sessions" => await ListLiveAsync(control, parsed, stdout, token),
                 "status" => await StatusAsync(control, Id(parsed), parsed, stdout, token),
                 "read" => Read(control, Id(parsed), parsed, stdout),
+                "stats" => Stats(control, Id(parsed), parsed, stdout),
                 "send" => await SendAsync(control, Id(parsed), parsed, stdout, token),
                 "wait" => await WaitAsync(control, Id(parsed), parsed, stdout, token),
                 "pending" => await PendingAsync(control, Id(parsed), parsed, stdout, token),
@@ -168,6 +170,14 @@ static class ControlCommands
         var status = await control.StatusAsync(id, cancellationToken);
         if (parsed.Json) WriteJson(stdout, status.ToJson());
         else PrintStatus(stdout, status);
+        return ExitCode.Ok;
+    }
+
+    static int Stats(SessionControl control, string id, Parsed parsed, TextWriter stdout)
+    {
+        var stats = control.Stats(id);
+        if (parsed.Json) WriteJson(stdout, stats.ToJson());
+        else stdout.Write(stats.ToText());
         return ExitCode.Ok;
     }
 

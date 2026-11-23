@@ -92,23 +92,41 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
     public async Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken) => (await LoadedModelAsync(cancellationToken)).Name;
 
     /// <summary>
-    /// What <c>GET /props</c> reports: the GGUF file name (<c>model_path</c>, without <c>.gguf</c>) and whether the model
-    /// takes images (<c>modalities.vision</c>); null for what is missing. <c>/props</c> sits beside <c>/v1</c>, under any path
-    /// prefix of the base URL.
+    /// What <c>GET /props</c> reports: the GGUF file name (<c>model_path</c>, without <c>.gguf</c>), whether the model
+    /// takes images (<c>modalities.vision</c>), the context per slot (<c>default_generation_settings.n_ctx</c>) and the
+    /// slot count (<c>total_slots</c>); null for what is missing. With <paramref name="askSlots"/> and no context in <c>/props</c>, <c>/slots</c> is asked too.
+    /// Both sit beside <c>/v1</c>, under any path prefix of the base URL.
     /// </summary>
-    public async Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken)
+    public async Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false)
     {
         string root = _baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? _baseUrl[..^3] : _baseUrl;
-        using var message = new HttpRequestMessage(HttpMethod.Get, root + "/props");
-        Authorize(message);
-        using var response = await http.SendAsync(message, cancellationToken);
-        if (!response.IsSuccessStatusCode) return new LoadedModelInfo(null, null);
-        var props = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
-        var path = (string?)props?["model_path"];
+        if (await GetJsonAsync(root + "/props", cancellationToken) is not { } props) return new LoadedModelInfo(null, null);
+        var path = (string?)props["model_path"];
         string file = path?[(path.LastIndexOfAny(['/', '\\']) + 1)..] ?? "";
         if (file.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) file = file[..^5];
-        bool? vision = props?["modalities"]?["vision"] is JsonValue v && v.TryGetValue<bool>(out bool seen) ? seen : null;
-        return new LoadedModelInfo(file.Length > 0 ? file : null, vision);
+        bool? vision = props["modalities"]?["vision"] is JsonValue v && v.TryGetValue<bool>(out bool seen) ? seen : null;
+        int? context = Positive(props["default_generation_settings"]?["n_ctx"]);
+        int? slots = Positive(props["total_slots"]);
+        if (askSlots && context is null && await GetJsonAsync(root + "/slots", cancellationToken) is JsonArray { Count: > 0 } list)
+        {
+            context = Positive(list[0]?["n_ctx"]);
+            slots ??= list.Count;
+        }
+        return new LoadedModelInfo(file.Length > 0 ? file : null, vision, context, slots);
+    }
+
+    static int? Positive(JsonNode? node) => node is JsonValue value && value.TryGetValue<int>(out int n) && n > 0 ? n : null;
+
+    async Task<JsonNode?> GetJsonAsync(string url, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Get, url);
+            Authorize(message);
+            using var response = await http.SendAsync(message, cancellationToken);
+            return response.IsSuccessStatusCode ? JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken)) : null;
+        }
+        catch (System.Text.Json.JsonException) { return null; }
     }
 
     /// <summary>One <c>data:</c> chunk's events. A chunk that can't be read is a retryable provider error.</summary>

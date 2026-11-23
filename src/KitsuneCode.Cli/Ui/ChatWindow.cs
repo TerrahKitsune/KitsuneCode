@@ -152,9 +152,9 @@ sealed partial class ChatWindow : Window
     {
         if (_host.Session is not { } s) return;
         long context = s.LastUsage?.PromptTokens ?? 0;
-        double percent = 100.0 * context / s.ModelConfig.ContextWindow;
+        string percent = s.ContextWindow is { } window ? $"{100.0 * context / window:0.0}%" : "?";
         string effort = s.EffectiveEffort is { } level ? $" · {level}" : "";
-        _info.Text = $"{s.Agent.Name} · {s.Model.Name}{effort} · {context:N0} tok · {percent:0.0}% ctx · {_sessionOutputTokens:N0} out ";
+        _info.Text = $"{s.Agent.Name} · {s.Model.Name}{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out ";
     }
 
     void SetWorking(bool working, string text)

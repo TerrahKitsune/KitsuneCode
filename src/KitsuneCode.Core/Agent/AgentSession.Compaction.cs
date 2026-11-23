@@ -121,7 +121,7 @@ public sealed partial class AgentSession
 
     async Task CompactIfNeededAsync(Totals totals, CancellationToken cancellationToken)
     {
-        if (_autoCompactionPaused || ContextEstimate < CompactAt * ModelConfig.ContextWindow) return;
+        if (_autoCompactionPaused || ContextWindow is not { } window || ContextEstimate < CompactAt * window) return;
         await CompactAsync("auto", cancellationToken, totals);
     }
 
@@ -194,7 +194,7 @@ public sealed partial class AgentSession
 
         if (Hooks.Has("PostCompact"))
         {
-            var input = HookInput("PostCompact");
+            var input = ContextHookInput("PostCompact");
             input["trigger"] = trigger;
             input["compact_summary"] = summary;
             await Hooks.RunAsync("PostCompact", input, null, cancellationToken);
@@ -248,7 +248,7 @@ public sealed partial class AgentSession
     {
         if (Hooks.Has("PreCompact"))
         {
-            var input = HookInput("PreCompact");
+            var input = ContextHookInput("PreCompact");
             input["trigger"] = trigger;
             if ((await Hooks.RunAsync("PreCompact", input, null, cancellationToken)).AdditionalContext is { } fromHook) return fromHook;
         }

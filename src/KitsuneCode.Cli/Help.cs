@@ -7,8 +7,8 @@ static class Help
         kc: the KitsuneCode agent harness.
 
         Commands:
-          kc [--continue | --session <id>] [--agent <name>] [--model <id>]   the full-screen view
-          kc run [--agent <name>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m]
+          kc [--continue | --session <id>] [--agent <name or .json file>] [--model <id>]   the full-screen view
+          kc run [--agent <name or .json file>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m]
                  [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt
           kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]
                  headless, alive between turns; asks wait for kc answer; ends with kc end, Ctrl+C or SIGTERM
@@ -20,6 +20,7 @@ static class Help
           kc sessions --live [--all]                   live sessions of this folder (--all: every folder)
           kc status <id>                               one session's details
           kc read <id> [--last N]                      the transcript, from the store
+          kc stats <id>                                turns, steps, finishes, tool calls, tokens, compactions, kc messages, time
           kc send <id> [text] [--wait [--timeout 10m]] a message: steering while a turn runs, else it starts one
           kc wait <id> [--timeout 10m]                 until the turn ends or the session asks for input
                                                        wait and send --wait print the final answer on stdout (--json: the done

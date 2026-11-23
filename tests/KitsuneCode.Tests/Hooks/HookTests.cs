@@ -92,6 +92,8 @@ public class HookTests
         var inputs = File.ReadAllLines(Input(h, "stop")).Where(l => l.Length > 0).Select(l => JsonNode.Parse(l)!).ToList();
         Assert.Equal([false, true], inputs.Select(i => (bool)i["stop_hook_active"]!));
         Assert.Equal(("first", "length"), ((string?)inputs[0]["last_assistant_message"], (string?)inputs[0]["finish_reason"]));
+        Assert.Equal((131072, 32768), ((int)inputs[0]["context_window"]!, (int)inputs[0]["max_output_tokens"]!));
+        Assert.True((long)inputs[0]["context_tokens"]! > 0);
     }
 
     [Fact]

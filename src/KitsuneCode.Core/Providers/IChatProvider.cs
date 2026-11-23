@@ -17,12 +17,12 @@ public interface IChatProvider
 /// <summary>A provider whose server can say which model it has loaded (llama.cpp).</summary>
 public interface ILoadedModelLookup
 {
-    /// <summary>What the server says about the loaded model. Throws when the server can't be asked.</summary>
-    Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken);
+    /// <summary>What the server says about the loaded model; <paramref name="askSlots"/> also asks <c>/slots</c> for the context when <c>/props</c> has none. Throws when the server can't be asked.</summary>
+    Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false);
 }
 
-/// <summary>The loaded model's name (the GGUF file name) and whether it takes images; null for what the server doesn't say.</summary>
-public sealed record LoadedModelInfo(string? Name, bool? Vision);
+/// <summary>The loaded model's name (the GGUF file name), whether it takes images, the context per slot and the slot count; null for what the server doesn't say.</summary>
+public sealed record LoadedModelInfo(string? Name, bool? Vision, int? ContextWindow = null, int? Slots = null);
 
 /// <summary>
 /// One model call. <see cref="Messages"/> is the context as the agent loop decided it (compaction applied); each

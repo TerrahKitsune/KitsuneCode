@@ -27,7 +27,8 @@ public static class DefaultAgents
         - Be concise.
         """;
 
-    public static string BuildJson() => $$"""
+    /// <param name="skillsDir">The skills folder to name; the user's default one when null.</param>
+    public static string BuildJson(string? skillsDir = null) => $$"""
         {
           "name": "build",
           "description": "Default agent with all built-in tools",
@@ -40,7 +41,7 @@ public static class DefaultAgents
           },
           "externalPaths": "ask",
           "onOutputLimit": { "action": "retry", "message": "Output limit reached. Carry on directly and break the work into smaller pieces.", "maxRetries": 2 },
-          "skills": ["%USERPROFILE%/.config/kitsunecode/skills"]
+          "skills": [{{Quote(skillsDir ?? "%USERPROFILE%/.config/kitsunecode/skills")}}]
         }
 
         """;

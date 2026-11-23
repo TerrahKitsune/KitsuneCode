@@ -75,6 +75,9 @@ public class CompactionTests
         Assert.Equal("KEEP THE QUEST", h.Provider.Requests[2].Messages[^1].Text);
         var input = JsonNode.Parse(File.ReadAllText(log))!;
         Assert.Equal(("PostCompact", "manual", "THE SUMMARY"), ((string?)input["hook_event_name"], (string?)input["trigger"], (string?)input["compact_summary"]));
+        Assert.Equal(1000, (int)input["context_window"]!);
+        Assert.Equal(32768, (int)input["max_output_tokens"]!);
+        Assert.True(input["context_tokens"]!.GetValueKind() == System.Text.Json.JsonValueKind.Number);
         Assert.Equal("sys\n\nAFTER COMPACT", h.Provider.Requests[3].SystemPrompt);
     }
 
