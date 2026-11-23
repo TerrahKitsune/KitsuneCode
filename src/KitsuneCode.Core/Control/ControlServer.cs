@@ -140,7 +140,8 @@ public sealed class ControlServer : IDisposable
             case "wait":
                 return await WaitAsync(request, null);
             case "cancel":
-                return ControlProtocol.Ok(new JsonObject { ["result"] = await _target.CancelAsync(_stop.Token) });
+                string cancelled = await _target.CancelAsync(_stop.Token);
+                return ControlProtocol.Ok(new JsonObject { ["result"] = cancelled, ["ending"] = _target.ExitsOnCancel && cancelled == ControlTarget.Cancelled });
             case "pending":
                 return ControlProtocol.Ok(new JsonObject { ["pending"] = PendingJson() });
             case "answer":

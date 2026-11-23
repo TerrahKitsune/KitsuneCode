@@ -18,7 +18,8 @@ public sealed record SessionStatus(
     public const string Idle = "idle";
     public const string Running = "running";
     public const string NotLive = "not live";
-    public const string Unknown = "unknown";
+    /// <summary>The lock is held but the pipe does not answer: the process is shutting down (or has only just started).</summary>
+    public const string Ending = "ending";
 
     public double? ContextPercent => ContextWindow is > 0 ? 100.0 * ContextTokens / ContextWindow : null;
 

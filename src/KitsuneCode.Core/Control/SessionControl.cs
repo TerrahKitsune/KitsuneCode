@@ -17,6 +17,9 @@ public sealed class SessionNotLiveException(string sessionId) : SessionException
 /// </summary>
 public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
 {
+    static readonly TimeSpan GoneTimeout = TimeSpan.FromSeconds(10);
+    static readonly TimeSpan GonePoll = TimeSpan.FromMilliseconds(50);
+
     bool IsLive(string sessionId) => SessionLock.IsHeld(paths.SessionLogDir(sessionId));
 
     SessionInfo Known(string sessionId) => store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
@@ -46,7 +49,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
     async Task<SessionStatus> LiveStatusAsync(SessionInfo row, CancellationToken cancellationToken)
     {
         try { return await ControlClient.StatusAsync(row.Id, cancellationToken); }
-        catch (SessionException) { return SessionStatus.FromStore(row, LastContextTokens(row.Id), live: true, SessionStatus.Unknown); }
+        catch (SessionException) { return SessionStatus.FromStore(row, LastContextTokens(row.Id), live: true, SessionStatus.Ending); }
     }
 
     long LastContextTokens(string sessionId) => store.Usage(sessionId).LastOrDefault(u => u.Purpose.Length == 0)?.PromptTokens ?? 0;
@@ -88,6 +91,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
     {
         RequireLive(sessionId);
         var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "cancel" }, cancellationToken);
+        if (reply["ending"]?.GetValue<bool>() == true) await WaitUntilGoneAsync(sessionId, cancellationToken);
         return reply["result"]!.GetValue<string>();
     }
 
@@ -143,6 +147,14 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
     {
         RequireLive(sessionId);
         await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "end" }, cancellationToken);
+        await WaitUntilGoneAsync(sessionId, cancellationToken);
+    }
+
+    /// <summary>Returns once the session's process has released its lock (it is gone), or after a short while if it is slow to exit.</summary>
+    async Task WaitUntilGoneAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + GoneTimeout;
+        while (IsLive(sessionId) && DateTime.UtcNow < deadline) await Task.Delay(GonePoll, cancellationToken);
     }
 }
 

@@ -24,6 +24,8 @@ public sealed class Message
     public MessageState State { get; set; } = MessageState.Complete;
     /// <summary>Written by KitsuneCode rather than typed by the user, e.g. a Stop hook's "continue".</summary>
     public bool Synthetic { get; init; }
+    /// <summary>What made a synthetic message (e.g. "output limit", "compaction"), shown by <c>kc read</c>; null when unknown.</summary>
+    public string? Source { get; init; }
     /// <summary>The normalised finish reason of the model call that produced an assistant message.</summary>
     public string? Finish { get; set; }
     public string? Error { get; set; }

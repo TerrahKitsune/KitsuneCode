@@ -482,9 +482,18 @@ public class FullControlTests
         kc.StandardInput.Close();
         string id = await SessionIdAsync(kc);
 
+        using var quiet = StartKc(dir.Path, "wait", id, "--quiet");
+        await quiet.WaitForExitAsync(Token).WaitAsync(Patience, Token);
+        Assert.Equal((0, ""), (quiet.ExitCode, await quiet.StandardOutput.ReadToEndAsync(Token)));
+
         using var end = StartKc(dir.Path, "end", id);
         await end.WaitForExitAsync(Token).WaitAsync(Patience, Token);
         Assert.Equal(0, end.ExitCode);
+
+        // kc end returns once the process has released the session, so it is not listed as live any more.
+        using var status = StartKc(dir.Path, "status", id, "--json");
+        await status.WaitForExitAsync(Token).WaitAsync(Patience, Token);
+        Assert.DoesNotContain("\"live\":true", await status.StandardOutput.ReadToEndAsync(Token));
         await kc.WaitForExitAsync(Token).WaitAsync(Patience, Token);
         Assert.Equal(0, kc.ExitCode);
     }
@@ -527,7 +536,7 @@ public class FullControlTests
         string text = await kc.StandardOutput.ReadToEndAsync(Token);
         await kc.WaitForExitAsync(Token);
         Assert.Equal(0, kc.ExitCode);
-        foreach (var expected in new[] { "kc wait", "kc pending", "kc answer", "kc end", "--cli-interactive", "Exit codes:", "4    kc wait", "5    kc wait", "130" })
+        foreach (var expected in new[] { "kc wait", "kc pending", "kc answer", "kc end", "--cli-interactive", "Exit codes:", "4    kc wait", "5    kc wait", "130", "--quiet", "final answer" })
             Assert.Contains(expected, text);
     }
 }

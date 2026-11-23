@@ -190,7 +190,7 @@ public sealed partial class AgentSession : IDisposable
         Info.Folder = target;
         _services.Store.UpdateSession(Info);
         Select(Agent.Name, Model.Name, ReasoningEffort);
-        AddUserMessage($"Working folder changed from {old} to {target}.", synthetic: true);
+        AddUserMessage($"Working folder changed from {old} to {target}.", synthetic: true, source: "working folder");
         Log.Write($"working folder changed from {old} to {target}");
         _ = Mcp.NotifyRootsChangedAsync();
         return target;
@@ -305,7 +305,7 @@ public sealed partial class AgentSession : IDisposable
                     Notify($"A Stop hook asked to continue {MaxStopContinues} times in a row without a tool call; the run ends here.");
                     break;
                 }
-                AddUserMessage(next, synthetic: true);
+                AddUserMessage(next, synthetic: true, source: "stop hook");
             }
             StartTitleGeneration(finish);
             return Done(finish, ExitCode.Ok);
@@ -411,7 +411,7 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
-    void AddUserMessage(string text, bool synthetic, IReadOnlyList<ToolImage>? images = null)
+    void AddUserMessage(string text, bool synthetic, IReadOnlyList<ToolImage>? images = null, string? source = null)
     {
         if (string.IsNullOrEmpty(Info.Title) && !synthetic)
         {
@@ -420,7 +420,7 @@ public sealed partial class AgentSession : IDisposable
         }
         var message = new Message
         {
-            SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = synthetic,
+            SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = synthetic, Source = source,
             CompletedAt = DateTimeOffset.UtcNow, Parts = { new TextPart { Text = text } },
         };
         foreach (var image in images ?? []) message.Parts.Add(new ImagePart { Image = image });

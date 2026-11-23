@@ -93,7 +93,8 @@ static class RunCommand
     {
         var target = new ControlTarget(session, () => true, null,
             (text, _) => { session.QueueMessage(text); return Task.FromResult(ControlTarget.Queued); },
-            _ => { cancel.Cancel(); return Task.FromResult(ControlTarget.Cancelled); });
+            _ => { cancel.Cancel(); return Task.FromResult(ControlTarget.Cancelled); },
+            exitsOnCancel: true);
         try { return new ControlServer(session.Id, target, events); }
         catch (IOException e)
         {

@@ -109,7 +109,7 @@ public sealed class TranscriptBuilder(List<Block> blocks)
         {
             if (m.Role == Role.User)
             {
-                if (m.Synthetic) Notice($"(continue) {m.Text}");
+                if (m.Synthetic) Notice($"({m.Source ?? "note"}) {m.Text}");
                 else User(m.Text);
                 continue;
             }

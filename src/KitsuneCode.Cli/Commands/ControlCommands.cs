@@ -19,8 +19,8 @@ static class ControlCommands
           kc sessions --live [--all] [--json]
           kc status <id> [--json]
           kc read <id> [--last N] [--json]
-          kc send <id> [text] [--wait [--timeout 10m]] [--json]     (the text comes from stdin when it is not given)
-          kc wait <id> [--timeout 10m] [--json]
+          kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]     (the text comes from stdin when it is not given)
+          kc wait <id> [--timeout 10m] [--quiet | --json]
           kc pending <id> [--json]
           kc answer <id> <pending id> allow | always | deny
           kc answer <id> <pending id> decline | cancel | '{"field":"value"}'     (elicitation; JSON may come from stdin)
@@ -33,12 +33,12 @@ static class ControlCommands
 
     static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue);
+    sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet);
 
     static Parsed Parse(string[] args)
     {
         var positionals = new List<string>();
-        bool json = false, all = false, wait = false;
+        bool json = false, all = false, wait = false, quiet = false;
         int? last = null;
         TimeSpan? timeout = null;
         string? jsonValue = null;
@@ -54,6 +54,7 @@ static class ControlCommands
                 case "--all": all = true; break;
                 case "--live": break;
                 case "--wait": wait = true; break;
+                case "--quiet": quiet = true; break;
                 case "--timeout":
                     timeout = i + 1 < args.Length && Duration.TryParse(args[++i], out var t) ? t : throw new UsageException("--timeout takes a duration such as 90s, 10m or 2h.");
                     break;
@@ -66,7 +67,8 @@ static class ControlCommands
                     break;
             }
         }
-        return new Parsed(args[0], positionals, json, all, last, wait, timeout, jsonValue);
+        if (quiet && json) throw new UsageException("--quiet and --json exclude each other.");
+        return new Parsed(args[0], positionals, json, all, last, wait, timeout, jsonValue, quiet);
     }
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
@@ -158,7 +160,7 @@ static class ControlCommands
         stdout.WriteLine($"  live:     {(status.Live ? $"yes (pid {status.Pid})" : "no")}");
         stdout.WriteLine($"  context:  {status.ContextTokens:N0} tokens{(status.ContextWindow is { } window ? $" of {window:N0} ({Percent(status)})" : "")}");
         stdout.WriteLine($"  messages: {status.Messages}{(status.Queued > 0 ? $", {status.Queued} queued" : "")}");
-        stdout.WriteLine($"  last use: {status.LastUsedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}");
+        stdout.WriteLine($"  last use: {status.LastUsedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm (zzz)", CultureInfo.InvariantCulture)}");
     }
 
     static async Task<int> StatusAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
@@ -192,6 +194,7 @@ static class ControlCommands
     static async Task<int> SendAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
         if (parsed.Timeout is not null && !parsed.Wait) throw new UsageException("--timeout needs --wait.");
+        if (parsed.Quiet && !parsed.Wait) throw new UsageException("--quiet needs --wait.");
         string text = await TextToSendAsync(parsed, cancellationToken);
         if (parsed.Wait) return Report(stdout, parsed, await control.SendAndWaitAsync(id, text, parsed.Timeout, cancellationToken), id);
         string result = await control.SendAsync(id, text, cancellationToken);
@@ -209,6 +212,7 @@ static class ControlCommands
     /// <summary>Prints how a wait ended and returns its exit code: the headless ones when the turn ended, 4 for pending input, 5 for the timeout.</summary>
     static int Report(TextWriter stdout, Parsed parsed, WaitOutcome outcome, string id)
     {
+        if (parsed.Quiet) return outcome.ExitCode;
         if (parsed.Json)
         {
             var json = outcome.ToJson();

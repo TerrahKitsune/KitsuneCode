@@ -268,4 +268,24 @@ public class ControlTests
         var result = await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal(ExitCode.Cancelled, result.ExitCode);
     }
+
+    [Fact]
+    public async Task A_session_that_holds_its_lock_but_has_no_pipe_is_ending_and_a_synthetic_message_is_labelled_by_its_source()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("ok");
+        using var session = h.NewSession();
+        var control = new SessionControl(h.Paths, h.Store);
+        Assert.Equal((true, SessionStatus.Ending), ((await control.StatusAsync(session.Id, Timeout)) is var s ? (s.Live, s.State) : default));
+
+        await session.RunAsync("go", CancellationToken.None);
+        h.Store.AppendMessage(new Message
+        {
+            SessionId = session.Id, Role = Role.User, AgentHash = "", Model = new ModelRef("", "", ""), Synthetic = true, Source = "output limit",
+            Parts = { new TextPart { Text = "carry on" } },
+        });
+        string text = TranscriptText.Render(control.Read(session.Id, null));
+        Assert.Contains("kc (output limit):\ncarry on", text);
+        Assert.Contains("you:\ngo", text);
+    }
 }

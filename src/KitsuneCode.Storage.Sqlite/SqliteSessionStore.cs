@@ -196,8 +196,8 @@ public sealed class SqliteSessionStore : ISessionStore
             using var tx = _db.BeginTransaction(deferred: false);
             message.Seq = Query("SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = $s", r => r.GetInt32(0), ("$s", message.SessionId))[0];
             Exec("""
-                INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, finish, error)
-                VALUES ($id, $s, $seq, $role, $agent, $mname, $provider, $mid, $created, $completed, $state, $synthetic, $finish, $error)
+                INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, source, finish, error)
+                VALUES ($id, $s, $seq, $role, $agent, $mname, $provider, $mid, $created, $completed, $state, $synthetic, $source, $finish, $error)
                 """, MessageParameters(message));
             WriteParts(message);
             Exec("UPDATE sessions SET last_used_at = $now, started = max(started, $real) WHERE id = $s", ("$now", Time(DateTimeOffset.UtcNow)), ("$real", message.Synthetic ? 0 : 1), ("$s", message.SessionId));
@@ -240,7 +240,7 @@ public sealed class SqliteSessionStore : ISessionStore
         ("$id", m.Id), ("$s", m.SessionId), ("$seq", m.Seq), ("$role", m.Role == Role.User ? "user" : "assistant"),
         ("$agent", m.AgentHash), ("$mname", m.Model.Name), ("$provider", m.Model.Provider), ("$mid", m.Model.Id),
         ("$created", Time(m.CreatedAt)), ("$completed", m.CompletedAt is { } c ? Time(c) : null),
-        ("$state", m.State.ToString().ToLowerInvariant()), ("$synthetic", m.Synthetic ? 1 : 0), ("$finish", m.Finish), ("$error", m.Error),
+        ("$state", m.State.ToString().ToLowerInvariant()), ("$synthetic", m.Synthetic ? 1 : 0), ("$source", m.Source), ("$finish", m.Finish), ("$error", m.Error),
     ];
 
     void WriteParts(Message message)
@@ -258,7 +258,7 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate)
         {
             var messages = Query("""
-                SELECT id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, finish, error
+                SELECT id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, finish, error, source
                 FROM messages WHERE session_id = $s ORDER BY seq
                 """, r => new Message
             {
@@ -266,7 +266,7 @@ public sealed class SqliteSessionStore : ISessionStore
                 AgentHash = r.GetString(3), Model = new ModelRef(r.GetString(4), r.GetString(5), r.GetString(6)),
                 CreatedAt = ParseTime(r.GetString(7)), CompletedAt = r.IsDBNull(8) ? null : ParseTime(r.GetString(8)),
                 State = Enum.Parse<MessageState>(r.GetString(9), ignoreCase: true), Synthetic = r.GetInt32(10) != 0,
-                Finish = Str(r, 11), Error = Str(r, 12),
+                Finish = Str(r, 11), Error = Str(r, 12), Source = Str(r, 13),
             }, ("$s", sessionId));
             var byId = messages.ToDictionary(m => m.Id);
             foreach (var (messageId, part) in Query("""

@@ -14,8 +14,7 @@ public static class TranscriptText
         foreach (var message in messages)
         {
             if (text.Length > 0) text.Append('\n');
-            text.Append(message.Role == Role.User ? "you" : "assistant");
-            if (message.Synthetic) text.Append(" (note)");
+            text.Append(Speaker(message));
             if (message.State != MessageState.Complete) text.Append($" [{message.State.ToString().ToLowerInvariant()}]");
             text.Append(":\n");
             foreach (var part in message.Parts)
@@ -39,6 +38,13 @@ public static class TranscriptText
             }
         }
         return text.ToString();
+    }
+
+    /// <summary>Who wrote the message: a synthetic one comes from kc itself, named by what made it, not from the user.</summary>
+    static string Speaker(Message message)
+    {
+        if (message.Role == Role.Assistant) return "assistant";
+        return message.Synthetic ? $"kc ({message.Source ?? "note"})" : "you";
     }
 
     static string OneLine(string value, int max)

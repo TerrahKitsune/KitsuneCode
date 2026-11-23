@@ -31,7 +31,7 @@ public sealed partial class AgentSession
             _services.Store.UpdateMessage(reply);
         }
         Notify($"Output limit reached; asking the model to carry on ({_outputLimitRetries}/{policy.MaxRetries}): {policy.Message}");
-        AddUserMessage(policy.Message, synthetic: true);
+        AddUserMessage(policy.Message, synthetic: true, source: "output limit");
         return true;
     }
 

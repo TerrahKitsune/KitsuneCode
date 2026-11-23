@@ -22,6 +22,8 @@ static class Help
           kc read <id> [--last N]                      the transcript, from the store
           kc send <id> [text] [--wait [--timeout 10m]] a message: steering while a turn runs, else it starts one
           kc wait <id> [--timeout 10m]                 until the turn ends or the session asks for input
+                                                       wait and send --wait print the final answer on stdout (--json: the done
+                                                       event instead; --quiet: nothing, only the exit code, read it with kc read)
           kc pending <id>                              what the session waits for, each with an id
           kc answer <id> <pending id> <answer>         allow | always | deny; decline | cancel | '{json}';
                                                        per question an option label, other:<text>, a|b for several

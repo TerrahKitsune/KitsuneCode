@@ -11,7 +11,7 @@ namespace KitsuneCode.Core.Control;
 public sealed class ControlTarget(
     AgentSession session, Func<bool> running, PendingInput? pending,
     Func<string, CancellationToken, Task<string>> send, Func<CancellationToken, Task<string>> cancel,
-    Func<string, string, CancellationToken, Task>? switchTo = null, Action? end = null)
+    Func<string, string, CancellationToken, Task>? switchTo = null, Action? end = null, bool exitsOnCancel = false)
 {
     public const string Queued = "queued";
     public const string Started = "started";
@@ -22,6 +22,9 @@ public sealed class ControlTarget(
     public const string SwitchAgent = "agent";
     public const string SwitchModel = "model";
     public const string SwitchEffort = "effort";
+
+    /// <summary>True when cancelling the run ends the process (plain <c>kc run</c>), so a caller can wait for it to be gone.</summary>
+    public bool ExitsOnCancel => exitsOnCancel;
 
     public SessionStatus Status() => SessionStatus.Of(session, running(), pending?.Waiting, Environment.ProcessId);
 

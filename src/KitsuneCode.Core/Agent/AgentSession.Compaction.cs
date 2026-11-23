@@ -200,7 +200,7 @@ public sealed partial class AgentSession
             await Hooks.RunAsync("PostCompact", input, null, cancellationToken);
         }
         // 3. A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.
-        if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true);
+        if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true, source: "compaction");
         RefreshEnvironment();
         await StartAsync("compact", cancellationToken);
         _contextTokens = 0;
