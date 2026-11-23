@@ -1,6 +1,7 @@
 using System.Text;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
@@ -53,6 +54,7 @@ static class RunCommand
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
 
         var sink = new JsonLinesSink(stdout, stderr);
+        var events = new EventBroadcaster(sink);
         using var store = new SqliteSessionStore(paths.Database);
         using var http = ProviderFactory.CreateHttpClient();
         var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer(options.Elicitation));
@@ -60,7 +62,7 @@ static class RunCommand
         AgentSession session;
         try
         {
-            session = OpenSession(services, sink, store, options);
+            session = OpenSession(services, events, store, options);
         }
         catch (Exception e) when (e is SessionException or ConfigException)
         {
@@ -70,12 +72,27 @@ static class RunCommand
 
         using (session)
         {
-            sink.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
+            events.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
+            using var control = StartControl(session, events, cancel);
             // The run waits for SessionStart itself, so a Ctrl+C during the hooks ends as a cancelled run (130).
             _ = session.StartAsync(options.Resume is not null ? "resume" : "startup", cancel.Token);
             var result = await session.RunAsync(prompt, cancel.Token, limits: options.Limits);
             await stdout.FlushAsync();
             return result.ExitCode;
+        }
+    }
+
+    /// <summary>Opens the control pipe for the run (steering and cancel from other sessions and the CLI); the run never waits for it, and ends it.</summary>
+    internal static ControlServer? StartControl(AgentSession session, EventBroadcaster events, CancellationTokenSource cancel)
+    {
+        var target = new ControlTarget(session, () => true, null,
+            (text, _) => { session.QueueMessage(text); return Task.FromResult(ControlTarget.Queued); },
+            _ => { cancel.Cancel(); return Task.FromResult(ControlTarget.Cancelled); });
+        try { return new ControlServer(session.Id, target, events); }
+        catch (IOException e)
+        {
+            session.Notify($"The control pipe could not be opened: {e.Message}");
+            return null;
         }
     }
 

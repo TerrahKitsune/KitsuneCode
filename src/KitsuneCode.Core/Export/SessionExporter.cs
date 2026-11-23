@@ -13,10 +13,12 @@ public static class SessionExporter
 {
     public const int FormatVersion = 1;
 
-    public static JsonObject Export(ISessionStore store, string sessionId)
+    /// <summary>The session as JSON; with <paramref name="lastMessages"/>, only that many of its newest messages.</summary>
+    public static JsonObject Export(ISessionStore store, string sessionId, int? lastMessages = null)
     {
         var session = store.GetSession(sessionId) ?? throw new ArgumentException($"No session {sessionId}.");
         var messages = store.Messages(sessionId);
+        if (lastMessages is { } keep) messages = [.. messages.Skip(Math.Max(0, messages.Count - keep))];
         var usage = store.Usage(sessionId).Where(u => u.MessageId is not null).ToDictionary(u => u.MessageId!);
         var snapshots = store.AgentSnapshots(sessionId);
         var names = snapshots.ToDictionary(s => s.Hash, s => s.Name);

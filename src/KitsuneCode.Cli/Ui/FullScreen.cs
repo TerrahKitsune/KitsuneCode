@@ -1,5 +1,6 @@
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Storage.Sqlite;
 using Terminal.Gui.App;
@@ -54,7 +55,9 @@ static class FullScreen
         using var http = ProviderFactory.CreateHttpClient();
         using IApplication app = Application.Create();
         var sink = new UiSink(app);
-        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), interactive: true, questions: new DialogQuestions(new DialogElicitation(app))), sink);
+        var events = new EventBroadcaster(sink);
+        var pending = new PendingInput();
+        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), interactive: true, questions: new DialogQuestions(new DialogElicitation(app)), pending: pending), events);
 
         string folder = Directory.GetCurrentDirectory();
         string source = "startup";
@@ -76,6 +79,7 @@ static class FullScreen
 
         app.Init(driver);
         using var window = new ChatWindow(app, host, sink);
+        host.EnableControl(session => window.ControlTargetFor(session, pending), events);
         window.ShowSession();
         window.Start(source);
         app.Run(window);

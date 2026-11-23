@@ -1,5 +1,6 @@
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Setup;
@@ -14,8 +15,14 @@ namespace KitsuneCode.Cli;
 /// <summary>Builds the services a session runs on, the same for the full-screen view and headless mode.</summary>
 static class SessionWiring
 {
-    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false, IQuestionAsker? questions = null)
+    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false, IQuestionAsker? questions = null, PendingInput? pending = null)
     {
+        if (pending is not null)
+        {
+            prompt = pending.Wrap(prompt);
+            elicitation = pending.Wrap(elicitation);
+            questions = pending.Wrap(questions);
+        }
         var webClient = WebFetchTool.CreateHttpClient();
         ISearchProvider? searchProvider = config.App.Search is { ApiKey: { } key } ? new TavilySearchProvider(key, webClient) : null;
         return Build(config, store, http, prompt, elicitation, interactive, webClient, searchProvider, questions);

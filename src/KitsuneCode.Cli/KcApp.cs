@@ -30,8 +30,10 @@ static class KcApp
         }
         if (args.Length == 0 || args[0].StartsWith("--")) return Ui.FullScreen.Run(paths, args);
         if (args is ["run", ..]) return await Headless.RunCommand.RunAsync(paths, args[1..]);
+        if (args is ["status" or "read" or "send" or "cancel" or "events", ..] || args is ["sessions", ..] && args.Contains("--live"))
+            return await Commands.ControlCommands.RunAsync(paths, args);
         if (args is ["sessions" or "projects" or "export" or "compact", ..]) return await Commands.SessionCommands.RunAsync(paths, args);
-        Console.Error.WriteLine("kc: unknown command. Try kc run, kc sessions, kc projects, kc export or kc compact.");
+        Console.Error.WriteLine("kc: unknown command. Try kc run, kc sessions, kc projects, kc export, kc compact, kc status, kc read, kc send, kc cancel or kc events.");
         return ExitCode.Usage;
     }
 

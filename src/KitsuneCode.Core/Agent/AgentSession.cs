@@ -355,6 +355,8 @@ public sealed partial class AgentSession : IDisposable
 
     public bool HasQueued { get { lock (_queued) return _queued.Count > 0; } }
 
+    public int QueuedCount { get { lock (_queued) return _queued.Count; } }
+
     public void QueueMessage(string text, IReadOnlyList<ToolImage>? images = null)
     {
         lock (_queued) _queued.Add(new QueuedMessage(text, images));

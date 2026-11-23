@@ -10,6 +10,8 @@ public interface ISessionStore : IDisposable
     /// <summary>Sessions of one folder (normalised, case-insensitive), or all when <paramref name="folder"/> is null; newest first.</summary>
     IReadOnlyList<SessionInfo> ListSessions(string? folder);
     void UpdateSession(SessionInfo session);
+    /// <summary>Sessions that record a live process, started or not (a fresh full-screen session has no message yet), of one folder or all; newest first. A recorded pid may be stale: the session lock decides.</summary>
+    IReadOnlyList<SessionInfo> ListRecordedLive(string? folder);
     /// <summary>Removes a session and all its rows.</summary>
     void DeleteSession(string id);
     /// <summary>The text of the user messages sent in a folder (all its sessions), newest first, at most <paramref name="limit"/>; synthetic ones are left out.</summary>

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Cli.Ui;
 using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Tools;
@@ -29,23 +30,25 @@ public class ChatWindowTests
     }
 
     /// <summary>Runs the window and <paramref name="script"/> (off the UI thread) against it, then stops the app.</summary>
-    static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script)
+    static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control = false)
     {
         string processFolder = Directory.GetCurrentDirectory();
-        try { DriveIn(h, script); }
+        try { DriveIn(h, script, control); }
         finally { Directory.SetCurrentDirectory(processFolder); }
     }
 
-    static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script)
+    static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control)
     {
         OnlyOn.Terminal();
         using IApplication app = Application.Create();
         app.Init(null);
         var sink = new UiSink(app);
         h.Tools.Add(new EchoTool());
-        using var host = new SessionHost(h.Services(), sink);
+        var events = new KitsuneCode.Core.Control.EventBroadcaster(sink);
+        using var host = new SessionHost(h.Services(), events);
         host.OpenNew(h.Folder);
         using var window = new ChatWindow(app, host, sink);
+        if (control) host.EnableControl(session => window.ControlTargetFor(session, new KitsuneCode.Core.Control.PendingInput()), events);
         window.ShowSession();
         Exception? failure = null;
         app.AddTimeout(TimeSpan.FromMilliseconds(100), () =>
@@ -178,6 +181,55 @@ public class ChatWindowTests
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Body.ToString() == "second"), "the newer earlier session");
             Assert.DoesNotContain(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "first");
         });
+    }
+
+    [Fact]
+    public void The_control_pipe_drives_the_window_like_the_keyboard()
+    {
+        using var h = new SessionHarness();
+        var gate = new GateTool();
+        h.Tools.Add(gate);
+        h.Provider.Text("first answer").ToolCall("gate", "{}").Text("second answer");
+        Drive(h, async (app, window) =>
+        {
+            var control = new SessionControl(h.Paths, h.Store);
+            string id = h.Store.ListRecordedLive(null).Single().Id;
+            var token = TestContext.Current.CancellationToken;
+
+            // Idle: send starts a turn, drawn as a typed message.
+            Assert.Equal(SessionStatus.Idle, (await control.StatusAsync(id, token)).State);
+            Assert.Equal(ControlTarget.Started, await control.SendAsync(id, "hello", token));
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the first answer");
+            Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "hello");
+
+            // Running: send queues, shown as queued, and joins at the next step; status says running.
+            Assert.Equal(ControlTarget.Started, await control.SendAsync(id, "use the gate", token));
+            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+            Assert.Equal(SessionStatus.Running, (await control.StatusAsync(id, token)).State);
+            Assert.Equal(ControlTarget.Queued, await control.SendAsync(id, "and then this", token));
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Body.ToString() == "and then this"), "the queued message");
+            gate.Release.SetResult();
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer) == 2, "the second answer");
+            Assert.Equal("and then this", h.Provider.Requests[^1].Messages.Last(m => m.Role == Role.User).Text);
+        }, control: true);
+    }
+
+    [Fact]
+    public void Cancel_over_the_control_pipe_stops_the_run_like_Esc_Esc()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Hang();
+        Drive(h, async (app, window) =>
+        {
+            var control = new SessionControl(h.Paths, h.Store);
+            string id = h.Store.ListRecordedLive(null).Single().Id;
+            var token = TestContext.Current.CancellationToken;
+            await control.SendAsync(id, "go", token);
+            await Until(app, () => h.Provider.Requests.Count == 1, "the request");
+            Assert.Equal(ControlTarget.Cancelled, await control.CancelAsync(id, token));
+            await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
+            Assert.Equal(ControlTarget.NothingRunning, await control.CancelAsync(id, token));
+        }, control: true);
     }
 
     [Fact]

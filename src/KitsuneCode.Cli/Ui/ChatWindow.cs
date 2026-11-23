@@ -303,9 +303,7 @@ sealed partial class ChatWindow : Window
             if (!_host.Running) return true; // nothing to cancel; Esc never quits
             if (DateTime.Now <= _escArmedUntil)
             {
-                ReturnQueuedToInput();
-                _host.Controller!.Execute(new CancelRun());
-                _state.Text = "Cancelling…";
+                CancelRunNow();
                 return true;
             }
             _escArmedUntil = DateTime.Now.AddSeconds(2);
@@ -329,6 +327,14 @@ sealed partial class ChatWindow : Window
             return true;
         }
         return base.OnKeyDown(key);
+    }
+
+    /// <summary>Esc-Esc: queued messages go back to the box and the run is cancelled.</summary>
+    void CancelRunNow()
+    {
+        ReturnQueuedToInput();
+        _host.Controller!.Execute(new CancelRun());
+        _state.Text = "Cancelling…";
     }
 
     /// <summary>Sends or runs what is in the box. Text that is refused (a command during a run, a missing folder) stays in the box.</summary>

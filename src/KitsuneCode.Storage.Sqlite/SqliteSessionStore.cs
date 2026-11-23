@@ -77,6 +77,14 @@ public sealed class SqliteSessionStore : ISessionStore
                 : Query($"SELECT {SessionColumns} FROM sessions s WHERE {Kept} AND s.folder_key = $key ORDER BY s.last_used_at DESC", ReadSession, ("$key", Folders.Key(folder)));
     }
 
+    public IReadOnlyList<SessionInfo> ListRecordedLive(string? folder)
+    {
+        lock (_gate)
+            return folder is null
+                ? Query($"SELECT {SessionColumns} FROM sessions s WHERE s.live_pid IS NOT NULL ORDER BY s.last_used_at DESC", ReadSession)
+                : Query($"SELECT {SessionColumns} FROM sessions s WHERE s.live_pid IS NOT NULL AND s.folder_key = $key ORDER BY s.last_used_at DESC", ReadSession, ("$key", Folders.Key(folder)));
+    }
+
     static SessionInfo ReadSession(SqliteDataReader r) => new()
     {
         Id = r.GetString(0), Folder = r.GetString(1), Title = r.GetString(2), CreatedAt = ParseTime(r.GetString(3)),
