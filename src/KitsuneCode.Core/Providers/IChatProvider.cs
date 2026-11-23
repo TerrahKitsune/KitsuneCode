@@ -35,8 +35,10 @@ public sealed record ChatRequest(
     IReadOnlyList<Message> Messages,
     IReadOnlyList<ToolDefinition> Tools,
     string? ReasoningEffort,
-    bool? VisionOverride = null)
+    bool? VisionOverride = null,
+    bool NoToolCalls = false)
 {
+    // NoToolCalls keeps the tool definitions in the request (so the prompt prefix and its cache stay) but forbids calling them.
     /// <summary>Whether images are sent: the session's resolved answer, else the model's configured flag, else no.</summary>
     public bool Vision => VisionOverride ?? Config.Vision ?? false;
 }

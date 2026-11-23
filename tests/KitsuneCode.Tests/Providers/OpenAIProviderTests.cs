@@ -262,4 +262,19 @@ public class OpenAIProviderTests
         Assert.Equal(ProviderErrorKind.StreamDropped, error.Kind);
         Assert.NotEmpty(seen.OfType<ReasoningChunk>());
     }
+    static readonly ToolDefinition Ping = new("ping", "Pings.", System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement);
+
+    [Fact]
+    public async Task A_request_that_forbids_tool_calls_keeps_the_tools_and_says_tool_choice_none()
+    {
+        var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
+        await Collect(http, Request() with { Tools = [Ping], NoToolCalls = true });
+        var body = System.Text.Json.Nodes.JsonNode.Parse(http.Bodies[0])!;
+        Assert.Equal("none", (string?)body["tool_choice"]);
+        Assert.Equal("ping", (string?)body["tools"]![0]!["function"]!["name"]);
+
+        var plain = new FakeHttp().Fixture("llama/reasoning-text.sse");
+        await Collect(plain, Request() with { Tools = [Ping] });
+        Assert.Null(System.Text.Json.Nodes.JsonNode.Parse(plain.Bodies[0])!["tool_choice"]);
+    }
 }

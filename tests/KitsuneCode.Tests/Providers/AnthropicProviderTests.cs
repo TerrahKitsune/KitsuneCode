@@ -246,4 +246,18 @@ public class AnthropicProviderTests
             + string.Join("\n", Directory.EnumerateFiles(h.Dir, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".sh")).Select(f => { try { return File.ReadAllText(f); } catch (IOException) { return ""; } }));
         Assert.DoesNotContain(KeyValue, everything);
     }
+    [Fact]
+    public async Task A_request_that_forbids_tool_calls_keeps_the_tools_and_says_tool_choice_none()
+    {
+        var ping = new ToolDefinition("ping", "Pings.", System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement);
+        var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
+        await Collect(http, Request(tools: [ping]) with { NoToolCalls = true });
+        var body = System.Text.Json.Nodes.JsonNode.Parse(http.Bodies[0])!;
+        Assert.Equal("none", (string?)body["tool_choice"]!["type"]);
+        Assert.Equal("ping", (string?)body["tools"]![0]!["name"]);
+
+        var plain = new FakeHttp().Fixture("anthropic/thinking-text.sse");
+        await Collect(plain, Request(tools: [ping]));
+        Assert.Null(System.Text.Json.Nodes.JsonNode.Parse(plain.Bodies[0])!["tool_choice"]);
+    }
 }

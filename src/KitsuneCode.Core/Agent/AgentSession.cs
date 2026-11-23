@@ -263,6 +263,7 @@ public sealed partial class AgentSession : IDisposable
             return Done("error", ExitCode.Failure);
         }
         _autoCompactionPaused = false;
+        _autoCompactionFailures = 0;
         try
         {
             if (_starting is { } starting) await starting.WaitAsync(token);

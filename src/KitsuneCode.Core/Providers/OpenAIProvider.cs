@@ -241,6 +241,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
                     ["name"] = t.Name, ["description"] = t.Description, ["parameters"] = JsonNode.Parse(t.Parameters.GetRawText()),
                 },
             })]);
+            if (request.NoToolCalls) body["tool_choice"] = "none";
         }
         if (request.ReasoningEffort is { } effort)
             body["chat_template_kwargs"] = new JsonObject { ["reasoning_effort"] = effort };

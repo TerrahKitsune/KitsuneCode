@@ -110,13 +110,33 @@ public sealed partial class AgentSession
         _ => 0,
     });
 
-    /// <summary>Set when automatic compaction couldn't help in this run, so it isn't retried on every step.</summary>
+    /// <summary>Set when automatic compaction can't help in this run (nothing to compact, or it failed <see cref="MaxCompactionFailures"/> times in a row), so it isn't retried on every step.</summary>
     bool _autoCompactionPaused;
+    int _autoCompactionFailures;
+
+    public const int MaxCompactionFailures = 3;
+    const string TextOnlyReminder = "Reply with the summary as plain text only. Do not call any tool.";
 
     void Skip(string trigger, string why)
     {
         if (trigger == "auto") _autoCompactionPaused = true;
         Notify(why);
+    }
+
+    /// <summary>
+    /// A compaction that failed. An automatic one is tried again at the next step while the context is still over the
+    /// threshold; after <see cref="MaxCompactionFailures"/> failures in a row automatic compaction pauses for the rest of the run,
+    /// with a notice and an error event.
+    /// </summary>
+    void CompactionFailed(string trigger, string why)
+    {
+        Notify(why);
+        if (trigger != "auto" || ++_autoCompactionFailures < MaxCompactionFailures) return;
+        _autoCompactionPaused = true;
+        string stopped = $"Automatic compaction failed {MaxCompactionFailures} times in a row and is paused until the next run; compact by hand with /compact, or the context may overflow.";
+        Log.Write(stopped);
+        _sink.Emit(new RunError(stopped, false));
+        Notify(stopped);
     }
 
     async Task CompactIfNeededAsync(Totals totals, CancellationToken cancellationToken)
@@ -144,27 +164,43 @@ public sealed partial class AgentSession
 
         string instructions = await CompactionInstructionsAsync(trigger, cancellationToken);
         var toSummarize = context.Take(keepFrom).ToList();
-        toSummarize.Add(new Message
+        ChatRequest SummaryRequest(string text) => new(Model, ModelConfig, SystemPrompt,
+            [.. toSummarize, new Message
+            {
+                SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true,
+                Parts = { new TextPart { Text = text } },
+            }], _tools.Definitions, EffectiveEffort, Vision, NoToolCalls: true);
+
+        // The tools stay in the request so the prompt prefix (and the server's cache of it) is the same, but none may be called.
+        // A model that calls one anyway gets one more try with a short instruction to answer in text.
+        string asked = instructions;
+        string summary, reasoning;
+        CallFinished finished;
+        UsageRecord usage;
+        for (int attempt = 1; ; attempt++)
         {
-            SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true,
-            Parts = { new TextPart { Text = instructions } },
-        });
-        var request = new ChatRequest(Model, ModelConfig, SystemPrompt, toSummarize, _tools.Definitions, EffectiveEffort, Vision);
-        var (summary, reasoning, finished, timer) = await SummarizeAsync(request, cancellationToken);
-        var usage = new UsageRecord
-        {
-            SessionId = Id, Model = Model, AgentHash = Agent.Snapshot.Hash,
-            PromptTokens = finished.Usage.Prompt, CachedTokens = finished.Usage.Cached, OutputTokens = finished.Usage.Output,
-            ReasoningTokens = finished.Usage.Reasoning, CacheWriteTokens = finished.Usage.CacheWrite, Finish = finished.Finish,
-            DurationMs = timer.ElapsedMs, TimeToFirstTokenMs = timer.FirstTokenMs, Timings = finished.Usage.Timings,
-        };
-        totals?.Add(usage);
-        _sink.Emit(new UsageReported(usage));
-        if (summary.Length == 0 || finished.Finish == "tool_calls")
-        {
+            CallTimer timer;
+            (summary, reasoning, finished, timer) = await SummarizeAsync(SummaryRequest(asked), cancellationToken);
+            usage = new UsageRecord
+            {
+                SessionId = Id, Model = Model, AgentHash = Agent.Snapshot.Hash,
+                PromptTokens = finished.Usage.Prompt, CachedTokens = finished.Usage.Cached, OutputTokens = finished.Usage.Output,
+                ReasoningTokens = finished.Usage.Reasoning, CacheWriteTokens = finished.Usage.CacheWrite, Finish = finished.Finish,
+                DurationMs = timer.ElapsedMs, TimeToFirstTokenMs = timer.FirstTokenMs, Timings = finished.Usage.Timings,
+            };
+            totals?.Add(usage);
+            _sink.Emit(new UsageReported(usage));
+            bool toolCall = finished.Finish == "tool_calls";
+            if (!toolCall && summary.Length > 0) break;
             _services.Store.AddUsage(usage);
-            Skip(trigger, finished.Finish == "tool_calls"
-                ? "Compaction failed: the model called a tool instead of writing the summary. The history is kept as it is."
+            if (toolCall && attempt == 1)
+            {
+                Log.Write($"compaction ({trigger}): the model called a tool instead of writing the summary; asking again for text only");
+                asked = instructions + "\n\n" + TextOnlyReminder;
+                continue;
+            }
+            CompactionFailed(trigger, toolCall
+                ? "Compaction failed: the model called a tool instead of writing the summary, twice. The history is kept as it is."
                 : "Compaction failed: the model wrote an empty summary. The history is kept as it is.");
             return false;
         }
@@ -201,6 +237,8 @@ public sealed partial class AgentSession
         }
         // 3. A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.
         if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true, source: "compaction");
+        _autoCompactionFailures = 0;
+        _autoCompactionPaused = false;
         RefreshEnvironment();
         await StartAsync("compact", cancellationToken);
         _contextTokens = 0;

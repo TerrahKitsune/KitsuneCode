@@ -168,6 +168,7 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
             })]);
             tools[^1]!["cache_control"] = Ephemeral();
             body["tools"] = tools;
+            if (request.NoToolCalls) body["tool_choice"] = new JsonObject { ["type"] = "none" };
         }
         if (request.Config.ReasoningLevels is { Budgets: { } budgets })
         {
