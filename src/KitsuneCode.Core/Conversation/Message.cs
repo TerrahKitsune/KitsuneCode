@@ -59,6 +59,12 @@ public sealed class ReasoningPart : Part
     public string? Redacted { get; set; }
 }
 
+/// <summary>An image the user attached to a message (pasted or <c>@path</c>), saved in the session's log folder.</summary>
+public sealed class ImagePart : Part
+{
+    public required Tools.ToolImage Image { get; init; }
+}
+
 public enum ToolStatus { Running, Ok, Error, Denied }
 
 public sealed class ToolCallPart : Part

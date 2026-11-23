@@ -7,17 +7,23 @@ namespace KitsuneCode.Core.Providers;
 /// <summary>Which of a tool call's images go to a vision model, and the text for the ones that don't.</summary>
 static class ToolImages
 {
+    /// <summary>Separates a message's text from the placeholder lines of its images.</summary>
+    public const string NL = "\n";
+
     public sealed record Sendable(string Text, IReadOnlyList<(string MimeType, string Base64)> Images);
 
     /// <summary>The image types the Anthropic API takes.</summary>
     public static readonly IReadOnlySet<string> AnthropicTypes = new HashSet<string> { "image/jpeg", "image/png", "image/gif", "image/webp" };
 
     /// <param name="acceptedTypes">The image types the API takes; null takes any.</param>
-    public static Sendable For(ToolCallPart call, IReadOnlySet<string>? acceptedTypes = null)
+    public static Sendable For(ToolCallPart call, IReadOnlySet<string>? acceptedTypes = null) => For(call.Output, call.Images, acceptedTypes);
+
+    /// <summary>The same for any text with images: the sendable ones, and a note in the text for each that isn't.</summary>
+    public static Sendable For(string output, IEnumerable<ToolImage> toolImages, IReadOnlySet<string>? acceptedTypes = null)
     {
-        var text = new StringBuilder(call.Output);
+        var text = new StringBuilder(output);
         var images = new List<(string, string)>();
-        foreach (var image in call.Images)
+        foreach (var image in toolImages)
         {
             if (acceptedTypes is not null && !acceptedTypes.Contains(image.MimeType))
             {

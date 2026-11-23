@@ -328,6 +328,7 @@ static class PartCodec
             ["truncated"] = c.Truncated, ["fullOutputPath"] = c.FullOutputPath,
             ["images"] = c.Images.Count == 0 ? null : JsonSerializer.SerializeToNode(c.Images, Options),
         }.ToJsonString()),
+        ImagePart i => ("image", "", JsonSerializer.SerializeToNode(i.Image, Options)!.ToJsonString()),
         CompactionPart k => ("compaction", k.Summary, new JsonObject { ["trigger"] = k.Trigger, ["keepFromSeq"] = k.KeepFromSeq }.ToJsonString()),
         _ => throw new NotSupportedException(part.GetType().Name),
     };
@@ -349,6 +350,7 @@ static class PartCodec
                 FullOutputPath = (string?)d["fullOutputPath"],
                 Images = d["images"] is JsonArray images ? images.Deserialize<List<ToolImage>>(Options)! : [],
             },
+            "image" => new ImagePart { Id = id, Image = JsonSerializer.Deserialize<ToolImage>(data!, Options)! },
             "compaction" => new CompactionPart { Id = id, Summary = text, Trigger = (string?)d?["trigger"] ?? "manual", KeepFromSeq = (int?)d?["keepFromSeq"] ?? 0 },
             _ => throw new NotSupportedException($"unknown part kind '{kind}'"),
         };

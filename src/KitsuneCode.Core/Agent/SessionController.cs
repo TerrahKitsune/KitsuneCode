@@ -3,7 +3,7 @@ namespace KitsuneCode.Core.Agent;
 /// <summary>What a front end (or later a control channel) can ask of a live session.</summary>
 public abstract record SessionCommand;
 
-public sealed record SendMessage(string Text) : SessionCommand;
+public sealed record SendMessage(string Text, IReadOnlyList<Tools.ToolImage>? Images = null) : SessionCommand;
 
 public sealed record CancelRun : SessionCommand;
 
@@ -45,7 +45,7 @@ public sealed class SessionController(AgentSession session)
         {
             case SendMessage send:
                 // Off the caller's thread: a run starts with hooks and MCP connections that would block a UI.
-                Start(token => Session.RunAsync(send.Text, token));
+                Start(token => Session.RunAsync(send.Text, token, images: send.Images));
                 return;
             case CompactNow:
                 Start(async token =>

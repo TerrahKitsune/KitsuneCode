@@ -208,7 +208,12 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         {
             if (m.Role == Role.User)
             {
-                UserContent().Add(new JsonObject { ["type"] = "text", ["text"] = string.IsNullOrWhiteSpace(m.Text) ? "(empty)" : m.Text });
+                var attached = m.Parts.OfType<ImagePart>().Select(p => p.Image).ToList();
+                var sendable = attached.Count == 0 ? null : request.Config.Vision ? ToolImages.For(m.Text, attached, ToolImages.AnthropicTypes) : new ToolImages.Sendable(m.Text + string.Concat(attached.Select(i => ToolImages.NL + i.Placeholder)), []);
+                string userText = sendable?.Text ?? m.Text;
+                UserContent().Add(new JsonObject { ["type"] = "text", ["text"] = string.IsNullOrWhiteSpace(userText) ? "(empty)" : userText });
+                foreach (var (mime, data) in sendable?.Images ?? [])
+                    UserContent().Add(new JsonObject { ["type"] = "image", ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = mime, ["data"] = data } });
                 continue;
             }
             pendingUser = null;

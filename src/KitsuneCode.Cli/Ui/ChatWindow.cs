@@ -70,7 +70,9 @@ sealed partial class ChatWindow : Window
         _app.Paste += (_, e) =>
         {
             if (!_input.HasFocus) return;
-            Insert(e.Text);
+            // A paste with no text may be an image on the clipboard.
+            if (string.IsNullOrEmpty(e.Text)) _ = PasteImageAsync();
+            else Insert(e.Text);
             e.Handled = true;
         };
         _transcript.Copied = text =>
@@ -182,6 +184,10 @@ sealed partial class ChatWindow : Window
             _completionMoved = true;
             key.Handled = true;
         }
+        else if (key == Key.Backspace && RemoveMarkerBeforeCaret())
+        {
+            key.Handled = true;
+        }
         else if (key == Key.Tab && _completions.Visible)
         {
             string chosen = _completionItems[_completions.SelectedItem ?? 0].Split(' ')[0];
@@ -216,6 +222,12 @@ sealed partial class ChatWindow : Window
         {
             key.Handled = true;
             if (_app.Clipboard is { } clipboard && clipboard.TryGetClipboardData(out var text) && !string.IsNullOrEmpty(text)) Insert(text);
+            else _ = PasteImageAsync();
+        }
+        else if (key == Key.V.WithAlt)
+        {
+            key.Handled = true;
+            _ = PasteImageAsync();
         }
     }
 
@@ -343,10 +355,11 @@ sealed partial class ChatWindow : Window
             OfferMove(session);
             return;
         }
+        var images = CollectImages(text, session);
         _builder.User(text);
         _transcript.Changed();
         SetWorking(true, "Working…");
-        _host.Controller!.Execute(new SendMessage(text));
+        _host.Controller!.Execute(new SendMessage(text, images));
         Watch(_host.Controller.CurrentRun!);
     }
 

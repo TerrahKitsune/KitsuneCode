@@ -1,6 +1,8 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using KitsuneCode.Cli.Ui;
 using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Tests.Agent;
@@ -273,6 +275,93 @@ public class ChatWindowTests
             await Until(app, () => window.Input.Text == "/title ", "/title to be filled in");
             Assert.DoesNotContain(window.Transcript.Blocks, b => b.Body.ToString().Contains("needs an argument"));
         });
+    }
+
+    sealed class FakeClipboard(byte[]? png) : IClipboardImageSource
+    {
+        public Task<byte[]?> ReadPngAsync(CancellationToken cancellationToken) => Task.FromResult(png);
+    }
+
+    static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==");
+
+    static SessionHarness VisionHarness() => new(paths =>
+        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"vision\": false", "\"vision\": true")));
+
+    [Fact]
+    public void A_pasted_image_gets_a_marker_and_goes_with_the_next_message_and_into_the_store()
+    {
+        using var h = VisionHarness();
+        h.Provider.Text("a cat");
+        Drive(h, async (app, window) =>
+        {
+            window.ClipboardImages = new FakeClipboard(Png);
+            await window.PasteImageAsync();
+            await Until(app, () => window.Input.Text == "[image 1] ", "the marker");
+            await Type(app, "what is this?", enter: false);
+            await OnUi(app, () => app.InjectKey(Key.Enter));
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+        });
+        var message = h.Store.Messages(h.Store.ListSessions(h.Folder).Single().Id).First(m => m.Role == Role.User);
+        Assert.Equal("[image 1] what is this?", message.Text);
+        var image = Assert.Single(message.Parts.OfType<ImagePart>()).Image;
+        Assert.Equal(Png, File.ReadAllBytes(image.Path));
+        Assert.Contains(h.Provider.Requests[0].Messages, m => m.Parts.OfType<ImagePart>().Any());
+        var exported = KitsuneCode.Core.Export.SessionExporter.Export(h.Store, message.SessionId)["messages"]!.AsArray()[0]!["parts"]!.AsArray();
+        Assert.Equal("image", exported[1]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Backspace_over_a_marker_removes_it_and_drops_the_image()
+    {
+        using var h = VisionHarness();
+        h.Provider.Text("ok");
+        Drive(h, async (app, window) =>
+        {
+            window.ClipboardImages = new FakeClipboard(Png);
+            await window.PasteImageAsync();
+            await Until(app, () => window.Input.Text == "[image 1] ", "the marker");
+            await OnUi(app, () => app.InjectKey(Key.Backspace));
+            await Until(app, () => window.Input.Text == "", "the marker to be removed");
+            await Type(app, "just text");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+        });
+        var message = h.Store.Messages(h.Store.ListSessions(h.Folder).Single().Id).First(m => m.Role == Role.User);
+        Assert.Empty(message.Parts.OfType<ImagePart>());
+    }
+
+    [Fact]
+    public void At_path_attaches_an_image_file_for_a_vision_model()
+    {
+        using var h = VisionHarness();
+        h.Provider.Text("ok");
+        File.WriteAllBytes(Path.Combine(h.Folder, "pic.png"), Png);
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "look at @pic.png please");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+        });
+        var message = h.Store.Messages(h.Store.ListSessions(h.Folder).Single().Id).First(m => m.Role == Role.User);
+        Assert.Equal("look at @pic.png please", message.Text);
+        Assert.Equal(Png, File.ReadAllBytes(Assert.Single(message.Parts.OfType<ImagePart>()).Image.Path));
+    }
+
+    [Fact]
+    public void A_model_without_vision_refuses_pasted_images_and_does_not_attach_at_path()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("ok");
+        File.WriteAllBytes(Path.Combine(h.Folder, "pic.png"), Png);
+        Drive(h, async (app, window) =>
+        {
+            window.ClipboardImages = new FakeClipboard(Png);
+            await window.PasteImageAsync();
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("can't see images")), "the refusal");
+            await Until(app, () => window.Input.Text == "", "an empty input");
+            await Type(app, "look at @pic.png");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+        });
+        var message = h.Store.Messages(h.Store.ListSessions(h.Folder).Single().Id).First(m => m.Role == Role.User);
+        Assert.Empty(message.Parts.OfType<ImagePart>());
     }
 
     [Fact]

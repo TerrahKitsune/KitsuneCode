@@ -220,7 +220,7 @@ public sealed partial class AgentSession : IDisposable
     /// Runs one turn: the prompt, then model calls and tool calls until the model stops, a limit is hit, the run is
     /// cancelled or the provider fails. <paramref name="limits"/> overrides the agent's own limits field by field.
     /// </summary>
-    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null)
+    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null, IReadOnlyList<ToolImage>? images = null)
     {
         await LoadedModelLookup;
         var watch = Stopwatch.StartNew();
@@ -242,7 +242,7 @@ public sealed partial class AgentSession : IDisposable
             if (_starting is { } starting) await starting.WaitAsync(token);
             await _tools.PrepareAsync(token);
             if (!synthetic) _outputLimitRetries = 0;
-            AddUserMessage(prompt, synthetic);
+            AddUserMessage(prompt, synthetic, images);
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -317,7 +317,7 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
-    void AddUserMessage(string text, bool synthetic)
+    void AddUserMessage(string text, bool synthetic, IReadOnlyList<ToolImage>? images = null)
     {
         if (string.IsNullOrEmpty(Info.Title) && !synthetic)
         {
@@ -329,6 +329,7 @@ public sealed partial class AgentSession : IDisposable
             SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = synthetic,
             CompletedAt = DateTimeOffset.UtcNow, Parts = { new TextPart { Text = text } },
         };
+        foreach (var image in images ?? []) message.Parts.Add(new ImagePart { Image = image });
         _services.Store.AppendMessage(message);
         _messages.Add(message);
         _pendingChars += text.Length;

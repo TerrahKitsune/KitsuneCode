@@ -173,7 +173,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             var m = request.Messages[i];
             if (m.Role == Role.User)
             {
-                messages.Add(new JsonObject { ["role"] = "user", ["content"] = m.Text });
+                messages.Add(new JsonObject { ["role"] = "user", ["content"] = UserContent(m, request.Config.Vision) });
                 continue;
             }
             var assistant = new JsonObject { ["role"] = "assistant", ["content"] = m.Text };
@@ -231,6 +231,19 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
     {
         if (!vision || call.Images.Count == 0) return JsonValue.Create(call.Output);
         var sendable = ToolImages.For(call);
+        var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = sendable.Text });
+        foreach (var (mime, data) in sendable.Images)
+            content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{data}" } });
+        return content;
+    }
+
+    /// <summary>A user message: its text, and its attached images as <c>image_url</c> parts for a vision model (a placeholder line otherwise).</summary>
+    static JsonNode UserContent(Message m, bool vision)
+    {
+        var images = m.Parts.OfType<ImagePart>().Select(p => p.Image).ToList();
+        if (images.Count == 0) return JsonValue.Create(m.Text);
+        if (!vision) return JsonValue.Create(m.Text + string.Concat(images.Select(i => ToolImages.NL + i.Placeholder)));
+        var sendable = ToolImages.For(m.Text, images);
         var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = sendable.Text });
         foreach (var (mime, data) in sendable.Images)
             content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{data}" } });

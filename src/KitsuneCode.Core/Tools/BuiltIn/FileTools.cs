@@ -32,7 +32,8 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
         - Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents "foo\n", you will receive "1: foo\n". For directories, entries are returned one per line (without line numbers) with a trailing `/` for subdirectories.
         - Any line longer than 2000 characters is truncated.
         - Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.
-        - Binary files (images, PDFs, executables) can't be read.
+        - Image files (png, jpg, gif, webp) are returned as images: a model that can see images sees them, others get a note that it is an image.
+        - Other binary files (PDFs, executables) can't be read.
         """;
 
     public JsonElement Parameters { get; } = ToolArgs.Schema("""
@@ -58,6 +59,7 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
 
         if (Directory.Exists(path)) return Task.FromResult(ReadDirectory(path, offset, limit));
         if (!File.Exists(path)) return Task.FromResult(ToolResult.Error($"File not found: {path}"));
+        if (ImageMimeType(path) is { } mime) return Task.FromResult(ReadImage(path, mime, context));
         if (ToolPaths.LooksBinary(path)) return Task.FromResult(ToolResult.Error($"Cannot read binary file: {path}"));
 
         var lines = File.ReadAllText(path).Replace("\r\n", "\n").Split('\n');
@@ -80,6 +82,28 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
             ? $"\n(Showing lines {offset}-{last} of {total}. Use offset={last + 1} to read more.)"
             : $"\n(End of file - total {total} lines)");
         return Task.FromResult(new ToolResult(output.ToString()));
+    }
+
+    /// <summary>The image type of a file by its extension, or null when it isn't one of the image files read returns.</summary>
+    public static string? ImageMimeType(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp", _ => null,
+    };
+
+    /// <summary>
+    /// An image file as a tool result the way MCP images are: a copy in the session's log folder, sent to vision
+    /// models; other models, and images over the size limit, get the placeholder text and a note.
+    /// </summary>
+    static ToolResult ReadImage(string path, string mime, ToolContext context)
+    {
+        var data = File.ReadAllBytes(path);
+        var image = data.LongLength > ToolImage.MaxSendBytes
+            ? new ToolImage(path, mime, ToolImage.Dimensions(data).Width, ToolImage.Dimensions(data).Height, data.LongLength)
+            : ToolImage.Save(data, mime, context.SessionLogDir, context.CallId, 1);
+        string note = image.TooLargeToSend
+            ? $"Image file {path} ({image.Bytes / (1024.0 * 1024.0):0.0} MB) is over the {ToolImage.MaxSendBytes / (1024 * 1024)} MB limit, so it is not sent."
+            : $"Image file {path} ({image.Size}).";
+        return new ToolResult($"{image.Placeholder}\n{note}") { Images = [image] };
     }
 
     static ToolResult ReadDirectory(string path, int offset, int limit)

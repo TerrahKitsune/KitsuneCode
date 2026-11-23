@@ -98,6 +98,7 @@ public static class SessionExporter
                 ["path"] = i.Path, ["mimeType"] = i.MimeType, ["width"] = i.Width, ["height"] = i.Height, ["bytes"] = i.Bytes,
             })]),
         },
+        ImagePart i => new JsonObject { ["type"] = "image", ["path"] = i.Image.Path, ["mimeType"] = i.Image.MimeType, ["width"] = i.Image.Width, ["height"] = i.Image.Height, ["bytes"] = i.Image.Bytes },
         CompactionPart k => new JsonObject { ["type"] = "compaction", ["trigger"] = k.Trigger, ["summary"] = k.Summary, ["keepFromSeq"] = k.KeepFromSeq },
         _ => throw new NotSupportedException(part.GetType().Name),
     };
