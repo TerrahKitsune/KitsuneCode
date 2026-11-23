@@ -183,6 +183,17 @@ public class PermissionTests
         Assert.Equal(@"C:\elsewhere\f", Assert.Single(Scan(@"'x' > C:\elsewhere\f", ShellKind.PowerShell).Outside));
     }
 
+    [Fact]
+    public void Quoted_strings_are_scanned_so_nested_shells_are_caught()
+    {
+        Assert.Equal(@"C:\x", Assert.Single(Scan(@"powershell -Command ""Remove-Item C:\x""").Outside));
+        Assert.Equal(@"C:\x", Assert.Single(Scan(@"powershell -Command 'Remove-Item C:\x'", ShellKind.PowerShell).Outside));
+        Assert.Equal(@"C:\x", Assert.Single(Scan(@"cmd /c ""rd /s C:\x""", ShellKind.PowerShell).Outside));
+        Assert.Equal(@"C:\x", Assert.Single(Scan(@"bash -c ""rm C:/x""").Outside));
+        Assert.Equal(@"C:\work", Assert.Single(Scan(@"git commit -m ""fix ../ links""").Outside)); // accepted false positive
+        Assert.Empty(Scan(@"git commit -m ""fix the docs""").Outside);
+    }
+
     [Theory]
     [InlineData("dotnet test --filter X", "dotnet test*")]
     [InlineData("git -C x log", "git*")]

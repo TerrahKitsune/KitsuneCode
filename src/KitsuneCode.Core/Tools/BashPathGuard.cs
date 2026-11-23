@@ -43,7 +43,7 @@ public static partial class BashPathGuard
                 {
                     // A target that is a substitution was split off the segment by the separators.
                     if (i + 1 == tokens.Count) { unresolvable.Add("a substitution"); continue; }
-                    string target = Unquote(tokens[++i]);
+                    string target = tokens[++i];
                     if (IgnoredTargets.Contains(target)) continue;
                     string expanded = ExpandHome(target, home);
                     if (expanded.AsSpan().IndexOfAny("$`%") >= 0 || Resolve(expanded, workingFolder, shell) is not { } path) unresolvable.Add(target);
@@ -52,7 +52,7 @@ public static partial class BashPathGuard
                 }
 
                 if (i == 0) continue;
-                string argument = Unquote(token);
+                string argument = token;
                 if (changesDirectory && !targetSeen && !argument.StartsWith('-'))
                 {
                     targetSeen = true;
@@ -91,12 +91,9 @@ public static partial class BashPathGuard
     static string ExpandHome(string value, string home) =>
         HomeForm().Match(value) is { Success: true } m ? home + value[m.Length..] : value;
 
-    static string Unquote(string token) =>
-        token.Length >= 2 && token[0] is '"' or '\'' && token[^1] == token[0] ? token[1..^1] : token;
+    static List<string> Tokens(string segment) => [.. TokenPattern().Matches(segment).Select(m => m.Value.Replace("\"", "").Replace("'", "")).Where(t => t.Length > 0)];
 
-    static List<string> Tokens(string segment) => [.. TokenPattern().Matches(segment).Select(m => m.Value)];
-
-    [GeneratedRegex(@"\d*>>?\|?|""[^""]*""|'[^']*'|[^\s>]+")]
+    [GeneratedRegex(@"\d*>>?\|?|[^\s>]+")]
     private static partial Regex TokenPattern();
 
     [GeneratedRegex(@"^\d*>>?\|?$")]
