@@ -98,6 +98,35 @@ public class CompactionRetryTests
     }
 
     [Fact]
+    public async Task A_provider_error_in_an_automatic_compaction_is_a_failed_compaction_and_the_run_carries_on()
+    {
+        using var h = TinyWindow();
+        h.Provider.Reply(Text("one", 600)).Fail(new ProviderException(ProviderErrorKind.Auth, "bad key")).Reply(Text("two", 200));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        var result = await session.RunAsync("second", CancellationToken.None);
+
+        Assert.Equal("stop", result.Finish);
+        Assert.Empty(h.Sink.Of<RunError>());
+        Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.StartsWith("Compaction failed") && n.Message.Contains("bad key"));
+    }
+
+    [Fact]
+    public async Task Failed_summary_requests_are_stored_as_compaction_calls_not_as_the_conversations()
+    {
+        using var h = TinyWindow();
+        h.Provider.Reply(Text("one", 100)).Reply(Text("two", 100)).Reply(ToolStep(700)).Reply(ToolStep(900));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        Assert.False(await session.CompactAsync("manual", CancellationToken.None));
+
+        var usage = h.Store.Usage(session.Id);
+        Assert.Equal([700, 900], usage.Where(u => u.Purpose == AgentSession.CompactionPurpose).Select(u => u.PromptTokens));
+        Assert.Equal(100, usage.Last(u => u.Purpose.Length == 0).PromptTokens);
+    }
+
+    [Fact]
     public async Task The_overflow_path_asks_for_a_summary_without_tool_calls_and_retries_it_too()
     {
         using var h = TinyWindow();

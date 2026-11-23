@@ -56,15 +56,7 @@ public sealed class ControlTarget(
     public Action PrepareEnd() => end ?? throw new SessionException($"Session {session.Id} was not started with kc run --cli-interactive, so there is nothing to end; it closes when its run or window does.");
 
     /// <summary>The text of the last answer the model gave, or null before there is one.</summary>
-    public string? LastAnswer()
-    {
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            try { return session.Messages.LastOrDefault(m => m.Role == Role.Assistant && m.Text.Length > 0)?.Text; }
-            catch (InvalidOperationException) { Thread.Yield(); }
-        }
-        return null;
-    }
+    public string? LastAnswer() => session.LastAnswer();
 
     /// <summary>Switches straight on the session (no window to keep in step).</summary>
     public static Func<string, string, CancellationToken, Task> SwitchOn(AgentSession session) => (what, value, _) =>
@@ -86,7 +78,7 @@ public sealed class ControlTarget(
         {
             if (controller.Running)
             {
-                controller.Session.QueueMessage(text);
+                if (!controller.Session.TryQueueMessage(text)) throw new SessionException("The run is past its last step and can't take the message.");
                 return Task.FromResult(Queued);
             }
             controller.Execute(new SendMessage(text));

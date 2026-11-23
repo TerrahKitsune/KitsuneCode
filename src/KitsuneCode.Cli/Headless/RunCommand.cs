@@ -92,7 +92,7 @@ static class RunCommand
     internal static ControlServer? StartControl(AgentSession session, EventBroadcaster events, CancellationTokenSource cancel)
     {
         var target = new ControlTarget(session, () => true, null,
-            (text, _) => { session.QueueMessage(text); return Task.FromResult(ControlTarget.Queued); },
+            (text, _) => session.TryQueueMessage(text) ? Task.FromResult(ControlTarget.Queued) : throw new SessionException("The run is past its last step and can't take the message."),
             _ => { cancel.Cancel(); return Task.FromResult(ControlTarget.Cancelled); },
             exitsOnCancel: true);
         try { return new ControlServer(session.Id, target, events); }

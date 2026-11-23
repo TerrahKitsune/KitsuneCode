@@ -88,6 +88,35 @@ public class SteeringTests
     }
 
     [Fact]
+    public async Task A_message_is_refused_once_the_run_is_past_its_last_step_and_accepted_again_in_the_next_run()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("a").Text("b");
+        using var session = h.NewSession();
+        Assert.True(session.TryQueueMessage("before any run"));
+        session.UnqueueAll();
+        await session.RunAsync("first", CancellationToken.None);
+        Assert.False(session.TryQueueMessage("too late"));
+        Assert.False(session.HasQueued);
+
+        var second = session.RunAsync("second", CancellationToken.None);
+        await second;
+        Assert.False(session.TryQueueMessage("too late again"));
+    }
+
+    [Fact]
+    public async Task A_message_queued_while_the_run_is_going_is_accepted_and_answered()
+    {
+        using var h = new SessionHarness();
+        AgentSession? session = null;
+        h.Tools.Add(new QueueingTool(() => Assert.True(session!.TryQueueMessage("also list the files"))));
+        h.Provider.ToolCall("queue", "{}").Text("done");
+        using var _ = session = h.NewSession();
+        await session.RunAsync("go", CancellationToken.None);
+        Assert.Contains(h.Provider.Requests[1].Messages, m => m.Text == "also list the files");
+    }
+
+    [Fact]
     public void Queued_messages_can_be_taken_back_newest_oldest_or_all()
     {
         using var h = new SessionHarness();

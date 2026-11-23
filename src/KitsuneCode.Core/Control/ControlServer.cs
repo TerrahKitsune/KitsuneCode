@@ -75,6 +75,7 @@ public sealed class ControlServer : IDisposable
 
     async Task ServeAsync(NamedPipeServerStream server)
     {
+        Action? release = null;
         try
         {
             using var reader = ControlProtocol.Reader(server);
@@ -101,7 +102,7 @@ public sealed class ControlServer : IDisposable
             }
             JsonObject reply;
             Action? afterReply = null;
-            try { (reply, afterReply) = await HandleAsync(command, request); }
+            try { (reply, afterReply, release) = await HandleAsync(command, request); }
             catch (Exception e) when (e is SessionException or Config.ConfigException) { reply = ControlProtocol.Error(e.Message); }
             catch (Exception e) when (e is not OperationCanceledException) { reply = ControlProtocol.Error($"{command} failed: {e.Message}"); }
             await Reply(writer, reply);
@@ -110,20 +111,26 @@ public sealed class ControlServer : IDisposable
         catch (Exception e) when (e is OperationCanceledException or IOException or ObjectDisposedException) { }
         finally
         {
+            // A waiter counts as done only once its reply has been written, or Dispose could close the pipe under it.
+            release?.Invoke();
             lock (_gate) _open.Remove(server);
             server.Dispose();
         }
     }
 
-    async Task<(JsonObject Reply, Action? AfterReply)> HandleAsync(string command, JsonObject request)
+    /// <summary>The reply, what to run after it has been written, and what to run when the request is over however it ended.</summary>
+    async Task<(JsonObject Reply, Action? AfterReply, Action? Release)> HandleAsync(string command, JsonObject request)
     {
         if (command == "end")
         {
             // The session ends right after it has answered, so the answer is not lost to a closing pipe.
             var end = _target.PrepareEnd();
-            return (ControlProtocol.Ok(new JsonObject { ["result"] = "ending" }), end);
+            return (ControlProtocol.Ok(new JsonObject { ["result"] = "ending" }), end, null);
         }
-        return (await HandleOtherAsync(command, request), null);
+        if (command == "wait") return await WaitAsync(request, null);
+        if (command == "send" && request["wait"]?.GetValue<bool>() == true && request["text"]?.GetValue<string>() is { } text && !string.IsNullOrWhiteSpace(text))
+            return await WaitAsync(request, text);
+        return (await HandleOtherAsync(command, request), null, null);
     }
 
     async Task<JsonObject> HandleOtherAsync(string command, JsonObject request)
@@ -135,10 +142,7 @@ public sealed class ControlServer : IDisposable
             case "send":
                 if (request["text"]?.GetValue<string>() is not { } text || string.IsNullOrWhiteSpace(text))
                     return ControlProtocol.Error("send needs a non-empty text.");
-                if (request["wait"]?.GetValue<bool>() == true) return await WaitAsync(request, text);
                 return ControlProtocol.Ok(new JsonObject { ["result"] = await _target.SendAsync(text, _stop.Token) });
-            case "wait":
-                return await WaitAsync(request, null);
             case "cancel":
                 string cancelled = await _target.CancelAsync(_stop.Token);
                 return ControlProtocol.Ok(new JsonObject { ["result"] = cancelled, ["ending"] = _target.ExitsOnCancel && cancelled == ControlTarget.Cancelled });
@@ -163,33 +167,49 @@ public sealed class ControlServer : IDisposable
     /// Waits for the turn that is running (or that <paramref name="text"/> starts or joins) to end, or for the session
     /// to ask for input, or for the timeout. A session that is idle when nothing is sent answers at once.
     /// </summary>
-    async Task<JsonObject> WaitAsync(JsonObject request, string? text)
+    async Task<(JsonObject Reply, Action? AfterReply, Action? Release)> WaitAsync(JsonObject request, string? text)
     {
         TimeSpan? timeout = request["timeoutMs"] is { } ms ? TimeSpan.FromMilliseconds(ms.GetValue<double>()) : null;
         RunDone? done = null;
-        using var subscription = _events.Subscribe(e => { if (e is RunDone d) Volatile.Write(ref done, d); });
+        bool queued = false;
+        // A message queued after the turn's last step starts the next turn, so a RunDone that arrives while it is still queued is not its turn's.
+        using var subscription = _events.Subscribe(e =>
+        {
+            if (e is RunDone d && !(Volatile.Read(ref queued) && _target.Status().Queued > 0)) Volatile.Write(ref done, d);
+        });
         var follower = new TaskCompletionSource();
         lock (_gate)
         {
-            if (_disposed) return ControlProtocol.Error("The session is closing.");
+            if (_disposed) return (ControlProtocol.Error("The session is closing."), null, null);
             _followerDone.Add(follower.Task);
         }
+        Action release = () => { follower.TrySetResult(); Untrack(follower.Task); };
         try
         {
             string? sent = text is null ? null : await _target.SendAsync(text, _stop.Token);
+            Volatile.Write(ref queued, sent == ControlTarget.Queued);
             bool active = sent is not null || _target.Status().State != SessionStatus.Idle;
             var deadline = timeout is { } t ? DateTime.UtcNow + t : (DateTime?)null;
             while (true)
             {
-                if (!active) return Outcome("finished", sent, _events.LastDone);
-                if (Volatile.Read(ref done) is { } finished) return Outcome("finished", sent, finished);
-                if (_target.Pending() is { Count: > 0 }) return Outcome("pending", sent, null);
-                if (deadline is { } at && DateTime.UtcNow >= at) return Outcome("timeout", sent, null);
-                lock (_gate) if (_disposed) return Outcome("finished", sent, _events.LastDone);
+                if (!active) return (Outcome("finished", sent, _events.LastDone), null, release);
+                if (Volatile.Read(ref done) is { } finished) return (Outcome("finished", sent, finished), null, release);
+                if (_target.Pending() is { Count: > 0 }) return (Outcome("pending", sent, null), null, release);
+                if (deadline is { } at && DateTime.UtcNow >= at) return (Outcome("timeout", sent, null), null, release);
+                lock (_gate) if (_disposed) return (Outcome("finished", sent, _events.LastDone), null, release);
                 await Task.Delay(50);
             }
         }
-        finally { follower.TrySetResult(); }
+        catch
+        {
+            release();
+            throw;
+        }
+    }
+
+    void Untrack(Task task)
+    {
+        lock (_gate) _followerDone.Remove(task);
     }
 
     JsonObject Outcome(string outcome, string? sent, RunDone? done)
@@ -230,6 +250,7 @@ public sealed class ControlServer : IDisposable
         {
             channel.Writer.TryComplete();
             done.TrySetResult();
+            lock (_gate) { _followers.Remove(channel.Writer); _followerDone.Remove(done.Task); }
         }
     }
 

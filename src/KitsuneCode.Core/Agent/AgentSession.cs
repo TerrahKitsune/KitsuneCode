@@ -55,6 +55,8 @@ public sealed partial class AgentSession : IDisposable
     readonly SessionServices _services;
     readonly IRunEventSink _sink;
     readonly List<Message> _messages;
+    /// <summary>Guards the list itself (add, remove, clear, and the readers on other threads), not the messages in it.</summary>
+    readonly object _messagesLock = new();
     ToolBox _tools = null!;
 
     public SessionInfo Info { get; }
@@ -69,6 +71,14 @@ public sealed partial class AgentSession : IDisposable
     public FileLog Log { get; }
     public string LogDir => _services.Config.Paths.SessionLogDir(Id);
     public IReadOnlyList<Message> Messages => _messages;
+    public int MessageCount { get { lock (_messagesLock) return _messages.Count; } }
+
+    /// <summary>The text of the last answer the model finished writing, or null before there is one. Safe to call while a run goes on.</summary>
+    public string? LastAnswer()
+    {
+        lock (_messagesLock)
+            return _messages.LastOrDefault(m => m.Role == Role.Assistant && m.State != MessageState.Streaming && m.Text.Length > 0)?.Text;
+    }
     public IReadOnlyList<ToolDefinition> OfferedTools => _tools.Definitions;
     public UsageRecord? LastUsage { get; private set; }
     /// <summary>"Always allow" answers and the repeat guard, for the life of this session.</summary>
@@ -264,6 +274,7 @@ public sealed partial class AgentSession : IDisposable
         }
         _autoCompactionPaused = false;
         _autoCompactionFailures = 0;
+        lock (_queued) _queueClosed = false;
         try
         {
             if (_starting is { } starting) await starting.WaitAsync(token);
@@ -300,7 +311,12 @@ public sealed partial class AgentSession : IDisposable
                     stopContinues = 0;
                     continue;
                 }
-                if (await StopHookAsync(reply, stopContinues > 0, token) is not { } next) break;
+                if (await StopHookAsync(reply, stopContinues > 0, token) is not { } next)
+                {
+                    if (CloseQueueIfEmpty()) break;
+                    stopContinues = 0;
+                    continue;
+                }
                 if (++stopContinues > MaxStopContinues)
                 {
                     Notify($"A Stop hook asked to continue {MaxStopContinues} times in a row without a tool call; the run ends here.");
@@ -345,6 +361,7 @@ public sealed partial class AgentSession : IDisposable
 
         RunResult Done(string reason, int exit)
         {
+            CloseQueue();
             var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
             _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
             return result;
@@ -365,6 +382,38 @@ public sealed partial class AgentSession : IDisposable
     public void QueueMessage(string text, IReadOnlyList<ToolImage>? images = null)
     {
         lock (_queued) _queued.Add(new QueuedMessage(text, images));
+    }
+
+    /// <summary>
+    /// Queues a message only while the run can still take it: false once the run is past its last step. A front end that
+    /// doesn't start another turn itself (plain <c>kc run</c>) uses this so a late message is refused instead of dropped.
+    /// </summary>
+    public bool TryQueueMessage(string text, IReadOnlyList<ToolImage>? images = null)
+    {
+        lock (_queued)
+        {
+            if (_queueClosed) return false;
+            _queued.Add(new QueuedMessage(text, images));
+            return true;
+        }
+    }
+
+    bool _queueClosed;
+
+    /// <summary>Closes the queue to <see cref="TryQueueMessage"/> when nothing is waiting, in one step, so no message can arrive between the check and the run ending.</summary>
+    bool CloseQueueIfEmpty()
+    {
+        lock (_queued)
+        {
+            if (_queued.Count > 0) return false;
+            _queueClosed = true;
+            return true;
+        }
+    }
+
+    void CloseQueue()
+    {
+        lock (_queued) _queueClosed = true;
     }
 
     /// <summary>Removes and returns the newest queued message, or null when none is waiting.</summary>
@@ -426,7 +475,7 @@ public sealed partial class AgentSession : IDisposable
         };
         foreach (var image in images ?? []) message.Parts.Add(new ImagePart { Image = image });
         _services.Store.AppendMessage(message);
-        _messages.Add(message);
+        lock (_messagesLock) _messages.Add(message);
         _pendingChars += text.Length;
     }
 
@@ -534,9 +583,9 @@ public sealed partial class AgentSession : IDisposable
                 _serverVision = info.Vision;
                 _serverContext = info.ContextWindow;
                 _serverSlots = info.Slots;
-                try { RefreshEnvironment(); }
-                catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
             }
+            try { RefreshEnvironment(); }
+            catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
         });
     }
 
@@ -598,14 +647,14 @@ public sealed partial class AgentSession : IDisposable
     /// <summary>Reads the environment block again (git state included).</summary>
     public void RefreshEnvironment()
     {
-        lock (_loadedModelLock)
-        {
-            var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
-            Environment = Agent.Config.Environment
-                ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
-                    _services.Config.App.Providers[ModelConfig.Provider].Type, _loadedModelName, DateTimeOffset.Now)
-                : null;
-        }
+        // Git can be slow, so the lock that the UI's getters take is held only to read the model name.
+        string? loadedName;
+        lock (_loadedModelLock) loadedName = _loadedModelName;
+        var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
+        Environment = Agent.Config.Environment
+            ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
+                _services.Config.App.Providers[ModelConfig.Provider].Type, loadedName, DateTimeOffset.Now)
+            : null;
     }
 
     /// <summary>The system prompt as sent: the agent's, what SessionStart hooks added, then the environment block.</summary>
@@ -831,7 +880,7 @@ public sealed partial class AgentSession : IDisposable
                     Model = session.Model, State = MessageState.Streaming,
                 };
                 session._services.Store.AppendMessage(_message);
-                session._messages.Add(_message);
+                lock (session._messagesLock) session._messages.Add(_message);
                 return _message;
             }
         }

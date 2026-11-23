@@ -43,7 +43,7 @@ public sealed partial class AgentSession
     public void Clear()
     {
         _services.Store.DeleteMessagesFrom(Id, 0);
-        _messages.Clear();
+        lock (_messagesLock) _messages.Clear();
         LastUsage = null;
         HookContext = null;
         _titleAttempted = true;
@@ -69,7 +69,7 @@ public sealed partial class AgentSession
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         _services.Store.DeleteMessagesFrom(Id, prompt.Seq);
-        _messages.RemoveRange(index, removed.Count);
+        lock (_messagesLock) _messages.RemoveRange(index, removed.Count);
         LastUsage = _services.Store.Usage(Id).LastOrDefault(u => u.Purpose.Length == 0);
         InitContextEstimate();
         Log.Write($"undid the last turn ({removed.Count} messages)");

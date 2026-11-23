@@ -100,7 +100,7 @@ sealed partial class ChatWindow
     {
         if (RefuseWhileRunning()) return;
         var session = _host.Session!;
-        if (!Dialogs.Confirm(_app, "Clear session", $"Delete all {session.Messages.Count} messages of this session?\nThis can't be undone. The session keeps its id and title.", "Clear")) return;
+        if (!Dialogs.Confirm(_app, "Clear session", $"Delete all {session.MessageCount} messages of this session?\nThis can't be undone. The session keeps its id and title.", "Clear")) return;
         session.Clear();
         ShowSession();
         Start("clear");
@@ -390,8 +390,8 @@ sealed partial class ChatWindow
 
     void CopyLastAnswer()
     {
-        var last = _host.Session!.Messages.LastOrDefault(m => m.Role == Role.Assistant && m.Text.Length > 0);
-        bool ok = last is not null && _app.Clipboard?.TrySetClipboardData(last.Text) == true;
+        var last = _host.Session!.LastAnswer();
+        bool ok = last is not null && _app.Clipboard?.TrySetClipboardData(last) == true;
         Notice(ok ? "Copied the last answer." : "Nothing to copy.");
     }
 

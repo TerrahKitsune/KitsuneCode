@@ -115,6 +115,9 @@ public sealed partial class AgentSession
     int _autoCompactionFailures;
 
     public const int MaxCompactionFailures = 3;
+
+    /// <summary>The usage <see cref="UsageRecord.Purpose"/> of a summary request that did not produce the summary.</summary>
+    public const string CompactionPurpose = "compaction";
     const string TextOnlyReminder = "Reply with the summary as plain text only. Do not call any tool.";
 
     void Skip(string trigger, string why)
@@ -142,7 +145,8 @@ public sealed partial class AgentSession
     async Task CompactIfNeededAsync(Totals totals, CancellationToken cancellationToken)
     {
         if (_autoCompactionPaused || ContextWindow is not { } window || ContextEstimate < CompactAt * window) return;
-        await CompactAsync("auto", cancellationToken, totals);
+        try { await CompactAsync("auto", cancellationToken, totals); }
+        catch (ProviderException e) { CompactionFailed("auto", $"Compaction failed: {e.Message}. The history is kept as it is."); }
     }
 
     /// <summary>
@@ -183,7 +187,7 @@ public sealed partial class AgentSession
             (summary, reasoning, finished, timer) = await SummarizeAsync(SummaryRequest(asked), cancellationToken);
             usage = new UsageRecord
             {
-                SessionId = Id, Model = Model, AgentHash = Agent.Snapshot.Hash,
+                SessionId = Id, Model = Model, AgentHash = Agent.Snapshot.Hash, Purpose = CompactionPurpose,
                 PromptTokens = finished.Usage.Prompt, CachedTokens = finished.Usage.Cached, OutputTokens = finished.Usage.Output,
                 ReasoningTokens = finished.Usage.Reasoning, CacheWriteTokens = finished.Usage.CacheWrite, Finish = finished.Finish,
                 DurationMs = timer.ElapsedMs, TimeToFirstTokenMs = timer.FirstTokenMs, Timings = finished.Usage.Timings,
@@ -217,7 +221,7 @@ public sealed partial class AgentSession
             KeepFromSeq = keepFrom < context.Count ? context[keepFrom].Seq : context[^1].Seq + 1,
         });
         _services.Store.AppendMessage(marker);
-        _messages.Add(marker);
+        lock (_messagesLock) _messages.Add(marker);
         _services.Store.AddUsage(new UsageRecord
         {
             SessionId = usage.SessionId, MessageId = marker.Id, Model = usage.Model, AgentHash = usage.AgentHash,
