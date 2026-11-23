@@ -100,6 +100,7 @@ public sealed partial class AgentSession : IDisposable
         }
         catch
         {
+            session.ReleaseClaim();
             services.Store.DeleteSession(info.Id);
             throw;
         }
@@ -120,24 +121,34 @@ public sealed partial class AgentSession : IDisposable
         }
         catch
         {
-            services.Store.Release(info.Id, services.ProcessId);
+            session.ReleaseClaim();
             throw;
         }
         return session;
     }
 
+    /// <summary>Takes the session lock (so no other kc has the session open) and records this process as the live one.</summary>
     void Claim()
     {
-        if (_services.Store.TryClaim(Id, _services.ProcessId) is { } other)
-            throw new SessionException($"Session {Id} is live in another process (pid {other}).");
+        _lock = SessionLock.TryAcquire(LogDir) ?? throw new SessionLockedException(SessionLock.OpenElsewhere(Id, Info.LivePid));
         Info.LivePid = _services.ProcessId;
+        _services.Store.UpdateSession(Info);
+    }
+
+    SessionLock? _lock;
+
+    void ReleaseClaim()
+    {
+        _services.Store.Release(Id, _services.ProcessId);
+        _lock?.Dispose();
+        _lock = null;
     }
 
     public void Dispose()
     {
         _titleCancel?.Cancel();
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        _services.Store.Release(Id, _services.ProcessId);
+        ReleaseClaim();
         // A session in which nothing was ever sent is not kept.
         if (_services.Store.GetSession(Id) is { Started: false }) _services.Store.DeleteSession(Id);
     }
@@ -856,4 +867,4 @@ public sealed partial class AgentSession : IDisposable
 }
 
 /// <summary>A session can't be opened or changed as asked.</summary>
-public sealed class SessionException(string message) : Exception(message);
+public class SessionException(string message) : Exception(message);

@@ -65,7 +65,7 @@ static class RunCommand
         catch (Exception e) when (e is SessionException or ConfigException)
         {
             stderr.WriteLine($"kc run: {e.Message}");
-            return e is ConfigException ? ExitCode.Usage : ExitCode.Failure;
+            return e is ConfigException or SessionLockedException ? ExitCode.Usage : ExitCode.Failure;
         }
 
         using (session)

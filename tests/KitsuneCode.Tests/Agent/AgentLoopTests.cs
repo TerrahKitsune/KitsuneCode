@@ -3,6 +3,7 @@ using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
 
 namespace KitsuneCode.Tests.Agent;
@@ -181,7 +182,7 @@ public class AgentLoopTests
             await session.RunAsync("first", CancellationToken.None);
             var services = h.Services();
             var other = new SessionServices { Config = services.Config, Store = services.Store, Providers = services.Providers, Tools = services.Tools, ProcessId = Environment.ProcessId + 1 };
-            var refused = Assert.Throws<SessionException>(() => AgentSession.Resume(other, h.Sink, id, null, null));
+            var refused = Assert.Throws<SessionLockedException>(() => AgentSession.Resume(other, h.Sink, id, null, null));
             Assert.Contains($"pid {Environment.ProcessId}", refused.Message);
         }
         using var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null);

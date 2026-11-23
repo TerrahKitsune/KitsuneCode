@@ -35,13 +35,13 @@ static class SessionCommands
             using var store = new SqliteSessionStore(paths.Database);
             return args switch
             {
-                ["sessions"] => ListSessions(store, Directory.GetCurrentDirectory()),
-                ["sessions", "--folder", var folder] => ListSessions(store, Path.GetFullPath(folder)),
-                ["sessions", "--all"] => ListSessions(store, null),
-                ["sessions", "delete", var id] => Delete(store, id),
-                ["sessions", "move", var id, var folder] => Move(store, id, folder),
+                ["sessions"] => ListSessions(paths, store, Directory.GetCurrentDirectory()),
+                ["sessions", "--folder", var folder] => ListSessions(paths, store, Path.GetFullPath(folder)),
+                ["sessions", "--all"] => ListSessions(paths, store, null),
+                ["sessions", "delete", var id] => Delete(paths, store, id),
+                ["sessions", "move", var id, var folder] => Move(paths, store, id, folder),
                 ["projects"] => ListProjects(store),
-                ["projects", "move", var from, var to] => MoveProject(store, from, to),
+                ["projects", "move", var from, var to] => MoveProject(paths, store, from, to),
                 ["export", var id] => Export(store, id, null),
                 ["export", var id, "--out", var file] => Export(store, id, file),
                 ["compact", var id] => await CompactAsync(paths, store, id),
@@ -63,7 +63,7 @@ static class SessionCommands
 
     static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
-    static int ListSessions(ISessionStore store, string? folder)
+    static int ListSessions(KitsunePaths paths, ISessionStore store, string? folder)
     {
         var sessions = store.ListSessions(folder);
         if (sessions.Count == 0)
@@ -73,43 +73,35 @@ static class SessionCommands
         }
         foreach (var s in sessions)
         {
-            string live = s.LivePid is { } pid && IsRunning(pid) ? $"  live (pid {pid})" : "";
+            string live = s.LivePid is { } pid && SessionLock.IsHeld(paths.SessionLogDir(s.Id)) ? $"  live (pid {pid})" : "";
             string where = folder is null ? $"  {s.Folder}" : "";
             Console.WriteLine($"{s.Id}  {When(s.LastUsedAt)}  {s.LastAgent}/{s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {s.DisplayTitle}{where}{live}");
         }
         return ExitCode.Ok;
     }
 
-    static bool IsRunning(int pid)
-    {
-        try { using var p = System.Diagnostics.Process.GetProcessById(pid); return !p.HasExited; }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; }
-    }
-
     static string Size(long chars) => chars < 1024 ? $"{chars} B" : chars < 1024 * 1024 ? $"{chars / 1024} KB" : $"{chars / (1024 * 1024)} MB";
 
     static SessionInfo Get(ISessionStore store, string id) => store.GetSession(id) ?? throw new SessionException($"No session {id}.");
 
-    static void RefuseIfLive(ISessionStore store, string id)
+    static void RefuseIfOpen(KitsunePaths paths, ISessionStore store, string id)
     {
-        if (store.TryClaim(id, Environment.ProcessId) is { } other)
-            throw new SessionException($"Session {id} is live in another process (pid {other}).");
-        store.Release(id, Environment.ProcessId);
+        if (SessionLock.Refusal(paths, store, id) is { } refusal) throw new SessionLockedException(refusal);
     }
 
-    static int Delete(ISessionStore store, string id)
+    static int Delete(KitsunePaths paths, ISessionStore store, string id)
     {
         var session = Get(store, id);
-        RefuseIfLive(store, id);
+        RefuseIfOpen(paths, store, id);
         store.DeleteSession(id);
         Console.WriteLine($"Deleted session {id} ({session.DisplayTitle}).");
         return ExitCode.Ok;
     }
 
-    static int Move(ISessionStore store, string id, string folder)
+    static int Move(KitsunePaths paths, ISessionStore store, string id, string folder)
     {
         var session = Get(store, id);
-        RefuseIfLive(store, id);
+        RefuseIfOpen(paths, store, id);
         session.Folder = Folders.Normalize(folder);
         if (!Directory.Exists(session.Folder)) throw new SessionException($"Folder {session.Folder} does not exist.");
         store.UpdateSession(session);
@@ -126,11 +118,11 @@ static class SessionCommands
         return ExitCode.Ok;
     }
 
-    static int MoveProject(ISessionStore store, string from, string to)
+    static int MoveProject(KitsunePaths paths, ISessionStore store, string from, string to)
     {
         string target = Folders.Normalize(to);
         if (!Directory.Exists(target)) throw new SessionException($"Folder {target} does not exist.");
-        foreach (var session in store.ListSessions(from)) RefuseIfLive(store, session.Id);
+        foreach (var session in store.ListSessions(from)) RefuseIfOpen(paths, store, session.Id);
         int moved = store.MoveFolder(from, target);
         Console.WriteLine($"Moved {moved} sessions from {Folders.Normalize(from)} to {target}.");
         return ExitCode.Ok;

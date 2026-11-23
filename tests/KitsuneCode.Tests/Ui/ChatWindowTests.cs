@@ -181,6 +181,21 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public async Task Resume_of_a_session_open_in_another_kc_is_refused_and_the_current_session_stays()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("a");
+        using var other = h.NewSession();
+        await other.RunAsync("theirs", CancellationToken.None);
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/resume " + other.Id);
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("is open in another kc")), "the refusal");
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "theirs");
+        });
+    }
+
+    [Fact]
     public void Resume_without_an_id_says_so_when_the_folder_has_no_other_session()
     {
         using var h = new SessionHarness();

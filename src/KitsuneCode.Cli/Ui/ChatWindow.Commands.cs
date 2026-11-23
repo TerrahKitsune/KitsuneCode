@@ -221,6 +221,7 @@ sealed partial class ChatWindow
     {
         if (RefuseWhileRunning()) return;
         if (_host.Session?.Id == id) return;
+        if (OpenElsewhere(id) is { } refusal) { Notice(refusal, error: true); return; }
         var previous = _host.Session!.Id;
         try
         {
@@ -237,13 +238,20 @@ sealed partial class ChatWindow
         Start("resume");
     }
 
+    /// <summary>The refusal for a session another kc has open, or null when its lock is free.</summary>
+    string? OpenElsewhere(string id) => SessionLock.Refusal(_host.Config.Paths, _host.Store, id);
+
+    /// <summary>The picker note for a session open in another kc. Only sessions that record a live process are probed.</summary>
+    string OpenInOtherKc(SessionInfo s) =>
+        s.LivePid is { } pid && SessionLock.IsHeld(_host.Config.Paths.SessionLogDir(s.Id)) ? $"  open in another kc (pid {pid})" : "";
+
     static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
     void ShowSessions(string folder)
     {
         var sessions = _host.Store.ListSessions(folder);
         if (sessions.Count == 0) { Notice($"No sessions in {folder}."); return; }
-        var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent}/{s.LastModel}  {When(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : "")}").ToList();
+        var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent}/{s.LastModel}  {When(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))}").ToList();
         var pick = Dialogs.Pick(_app, $"Sessions in {folder}", "Enter opens · d deletes · m moves · Esc closes", rows,
             new Dictionary<char, string> { ['d'] = "delete", ['m'] = "move" });
         if (pick is not { } chosen) return;
@@ -256,7 +264,7 @@ sealed partial class ChatWindow
             case "delete":
                 if (session.Id == _host.Session?.Id) { Notice("This session is open; open another one (or /new) before deleting it."); return; }
                 if (!Dialogs.Confirm(_app, "Delete session", $"Delete \"{session.DisplayTitle}\" ({session.Id}, {session.MessageCount} messages)?\nThis can't be undone.", "Delete")) return;
-                if (_host.Store.TryClaim(session.Id, Environment.ProcessId) is { } pid) { Notice($"Session {session.Id} is live in another process (pid {pid}).", error: true); return; }
+                if (OpenElsewhere(session.Id) is { } refusal) { Notice(refusal, error: true); return; }
                 _host.Store.DeleteSession(session.Id);
                 Notice($"Deleted session {session.Id}.");
                 break;
@@ -273,8 +281,7 @@ sealed partial class ChatWindow
         bool isOpen = _host.Session?.Id == id;
         if (isOpen && RefuseWhileRunning()) return;
         var info = _host.Store.GetSession(id) ?? throw new SessionException($"No session {id}.");
-        if (!isOpen && _host.Store.TryClaim(id, Environment.ProcessId) is { } pid) { Notice($"Session {id} is live in another process (pid {pid}).", error: true); return; }
-        if (!isOpen) _host.Store.Release(id, Environment.ProcessId);
+        if (!isOpen && OpenElsewhere(id) is { } refusal) { Notice(refusal, error: true); return; }
         if (isOpen) _host.Close();
         info.Folder = target;
         info.LivePid = null;
@@ -323,7 +330,7 @@ sealed partial class ChatWindow
                 int deleted = 0;
                 foreach (var session in _host.Store.ListSessions(project.Folder))
                 {
-                    if (_host.Store.TryClaim(session.Id, Environment.ProcessId) is { } pid) { Notice($"Skipped {session.Id}: live in another process (pid {pid}).", error: true); continue; }
+                    if (OpenElsewhere(session.Id) is not null) { Notice($"Skipped {session.Id}: open in another kc.", error: true); continue; }
                     _host.Store.DeleteSession(session.Id);
                     deleted++;
                 }
