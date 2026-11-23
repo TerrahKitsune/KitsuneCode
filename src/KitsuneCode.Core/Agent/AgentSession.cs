@@ -389,6 +389,7 @@ public sealed partial class AgentSession : IDisposable
 
     readonly object _loadedModelLock = new();
     string? _loadedModelName;
+    bool? _serverVision;
     string? _loadedModelFor;
 
     /// <summary>
@@ -405,32 +406,58 @@ public sealed partial class AgentSession : IDisposable
             if (modelAlias == _loadedModelFor) return;
             _loadedModelFor = modelAlias;
             _loadedModelName = null;
+            _serverVision = null;
         }
         LoadedModelLookup = Task.CompletedTask;
-        if (!string.IsNullOrWhiteSpace(ModelConfig.Name) || _services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic) return;
+        bool needsName = string.IsNullOrWhiteSpace(ModelConfig.Name);
+        bool needsVision = ModelConfig.Vision is null;
+        if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic || !(needsName || needsVision)) return;
         if (_services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return;
         string provider = ModelConfig.Provider;
         LoadedModelLookup = Task.Run(async () =>
         {
-            string? name = null;
+            LoadedModelInfo? info = null;
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                name = await lookup.LoadedModelNameAsync(timeout.Token);
+                info = await lookup.LoadedModelAsync(timeout.Token);
             }
             catch (Exception e)
             {
                 Log.Write($"could not read the loaded model from {provider}: {e.Message}");
             }
-            if (name is null) return;
+            if (info is null) return;
             lock (_loadedModelLock)
             {
                 if (_loadedModelFor != modelAlias) return;
-                _loadedModelName = name;
+                _loadedModelName = info.Name;
+                _serverVision = info.Vision;
                 try { RefreshEnvironment(); }
                 catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
             }
         });
+    }
+
+    /// <summary>
+    /// Whether the current model takes images, from the first of: the model's <c>vision</c> setting, what the llama.cpp server
+    /// reports (<c>/props</c>), Anthropic models (yes), else no. Every image check uses this.
+    /// </summary>
+    public bool Vision => VisionSetting.Value;
+
+    /// <summary>Where <see cref="Vision"/> came from: <c>config</c>, <c>server</c>, <c>Anthropic</c> or <c>default</c> (nothing said).</summary>
+    public string VisionSource => VisionSetting.Source;
+
+    (bool Value, string Source) VisionSetting
+    {
+        get
+        {
+            lock (_loadedModelLock)
+            {
+                if (ModelConfig.Vision is { } configured) return (configured, "config");
+                if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic) return (true, "Anthropic");
+                return _serverVision is { } seen ? (seen, "server") : (false, "default");
+            }
+        }
     }
 
     /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
@@ -517,7 +544,7 @@ public sealed partial class AgentSession : IDisposable
             var reply = new StreamingReply(this);
             try
             {
-                var request = new ChatRequest(Model, ModelConfig, SystemPrompt, Context(), _tools.Definitions, EffectiveEffort);
+                var request = new ChatRequest(Model, ModelConfig, SystemPrompt, Context(), _tools.Definitions, EffectiveEffort, Vision);
                 var provider = _services.Providers.For(Model.Provider);
                 var timer = new CallTimer();
                 await foreach (var e in provider.StreamAsync(request, cancellationToken))

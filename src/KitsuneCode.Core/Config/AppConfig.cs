@@ -50,7 +50,8 @@ public sealed class ModelConfig
     public PreserveReasoning PreserveReasoning { get; set; } = PreserveReasoning.CurrentTurn;
     public bool ThinkTags { get; set; }
     /// <summary>Whether the model takes images; tools' images go to it instead of a text placeholder.</summary>
-    public bool Vision { get; set; }
+    /// <summary>Whether the model takes images. Unset means detect: the llama.cpp server says, Anthropic models do, otherwise no.</summary>
+    public bool? Vision { get; set; }
     public ReasoningLevels? ReasoningLevels { get; set; }
     public string? ReasoningEffort { get; set; }
     public double? CompactAt { get; set; }

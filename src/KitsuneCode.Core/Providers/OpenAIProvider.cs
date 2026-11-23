@@ -88,21 +88,27 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
     }
 
+    /// <summary>The GGUF file name of the loaded model, without <c>.gguf</c>; null when the server doesn't say.</summary>
+    public async Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken) => (await LoadedModelAsync(cancellationToken)).Name;
+
     /// <summary>
-    /// The GGUF file name, without <c>.gguf</c>, that the server reports in <c>GET /props</c> (<c>model_path</c>);
-    /// null when the server doesn't say. <c>/props</c> sits beside <c>/v1</c>, under any path prefix of the base URL.
+    /// What <c>GET /props</c> reports: the GGUF file name (<c>model_path</c>, without <c>.gguf</c>) and whether the model
+    /// takes images (<c>modalities.vision</c>); null for what is missing. <c>/props</c> sits beside <c>/v1</c>, under any path
+    /// prefix of the base URL.
     /// </summary>
-    public async Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken)
+    public async Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken)
     {
         string root = _baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? _baseUrl[..^3] : _baseUrl;
         using var message = new HttpRequestMessage(HttpMethod.Get, root + "/props");
         Authorize(message);
         using var response = await http.SendAsync(message, cancellationToken);
-        if (!response.IsSuccessStatusCode) return null;
-        var path = (string?)JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?["model_path"];
+        if (!response.IsSuccessStatusCode) return new LoadedModelInfo(null, null);
+        var props = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        var path = (string?)props?["model_path"];
         string file = path?[(path.LastIndexOfAny(['/', '\\']) + 1)..] ?? "";
         if (file.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) file = file[..^5];
-        return file.Length > 0 ? file : null;
+        bool? vision = props?["modalities"]?["vision"] is JsonValue v && v.TryGetValue<bool>(out bool seen) ? seen : null;
+        return new LoadedModelInfo(file.Length > 0 ? file : null, vision);
     }
 
     /// <summary>One <c>data:</c> chunk's events. A chunk that can't be read is a retryable provider error.</summary>
@@ -173,7 +179,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             var m = request.Messages[i];
             if (m.Role == Role.User)
             {
-                messages.Add(new JsonObject { ["role"] = "user", ["content"] = UserContent(m, request.Config.Vision) });
+                messages.Add(new JsonObject { ["role"] = "user", ["content"] = UserContent(m, request.Vision) });
                 continue;
             }
             var assistant = new JsonObject { ["role"] = "assistant", ["content"] = m.Text };
@@ -196,7 +202,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             }
             messages.Add(assistant);
             foreach (var c in calls)
-                messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = c.CallId, ["content"] = ToolContent(c, request.Config.Vision) });
+                messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = c.CallId, ["content"] = ToolContent(c, request.Vision) });
         }
 
         var body = new JsonObject

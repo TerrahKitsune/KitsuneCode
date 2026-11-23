@@ -148,12 +148,20 @@ sealed partial class ChatWindow
             var models = _host.Config.App.Models.Keys.Order().ToList();
             var pick = Dialogs.Pick(_app, "Model", "Enter switches. Esc closes.", [.. models.Select(m => $"{m,-16} {_host.Config.App.Models[m].Provider}/{_host.Config.App.Models[m].Id}")],
                 selected: models.IndexOf(_host.Session!.Model.Name));
-            if (pick is null) return;
+            if (pick is null) { Notice(ModelSummary()); return; }
             name = models[pick.Value.Index];
         }
         _host.Controller!.Execute(new SwitchModel(name));
-        Notice($"Model: {_host.Session!.Model.Name}.");
+        Notice(ModelSummary());
         UpdateInfo();
+    }
+
+    /// <summary>The current model and whether it sees images, with where that answer came from (config, server, Anthropic or default).</summary>
+    string ModelSummary()
+    {
+        var session = _host.Session!;
+        string source = session.LoadedModelLookup.IsCompleted ? session.VisionSource : "still asking the server";
+        return $"Model: {session.Model.Name}. Sees images: {(session.Vision ? "yes" : "no")} ({source}).";
     }
 
     void SetEffort(string level)

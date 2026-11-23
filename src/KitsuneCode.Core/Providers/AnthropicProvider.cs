@@ -209,7 +209,7 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
             if (m.Role == Role.User)
             {
                 var attached = m.Parts.OfType<ImagePart>().Select(p => p.Image).ToList();
-                var sendable = attached.Count == 0 ? null : request.Config.Vision ? ToolImages.For(m.Text, attached, ToolImages.AnthropicTypes) : new ToolImages.Sendable(m.Text + string.Concat(attached.Select(i => ToolImages.NL + i.Placeholder)), []);
+                var sendable = attached.Count == 0 ? null : request.Vision ? ToolImages.For(m.Text, attached, ToolImages.AnthropicTypes) : new ToolImages.Sendable(m.Text + string.Concat(attached.Select(i => ToolImages.NL + i.Placeholder)), []);
                 string userText = sendable?.Text ?? m.Text;
                 UserContent().Add(new JsonObject { ["type"] = "text", ["text"] = string.IsNullOrWhiteSpace(userText) ? "(empty)" : userText });
                 foreach (var (mime, data) in sendable?.Images ?? [])
@@ -245,7 +245,7 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
             foreach (var c in m.ToolCalls)
                 UserContent().Add(new JsonObject
                 {
-                    ["type"] = "tool_result", ["tool_use_id"] = c.CallId, ["content"] = ToolResultContent(c, request.Config.Vision),
+                    ["type"] = "tool_result", ["tool_use_id"] = c.CallId, ["content"] = ToolResultContent(c, request.Vision),
                     ["is_error"] = c.Status != ToolStatus.Ok,
                 });
         }

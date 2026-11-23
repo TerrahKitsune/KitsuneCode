@@ -159,7 +159,7 @@ public sealed partial class AgentSession
             SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true,
             Parts = { new TextPart { Text = instructions } },
         });
-        var request = new ChatRequest(Model, ModelConfig, SystemPrompt, toSummarize, _tools.Definitions, EffectiveEffort);
+        var request = new ChatRequest(Model, ModelConfig, SystemPrompt, toSummarize, _tools.Definitions, EffectiveEffort, Vision);
         var (summary, reasoning, finished, timer) = await SummarizeAsync(request, cancellationToken);
         var usage = new UsageRecord
         {

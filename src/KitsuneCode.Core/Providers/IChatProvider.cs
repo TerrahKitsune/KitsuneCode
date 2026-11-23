@@ -17,9 +17,12 @@ public interface IChatProvider
 /// <summary>A provider whose server can say which model it has loaded (llama.cpp).</summary>
 public interface ILoadedModelLookup
 {
-    /// <summary>The loaded model's name, or null when the server doesn't report one. Throws when the server can't be asked.</summary>
-    Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken);
+    /// <summary>What the server says about the loaded model. Throws when the server can't be asked.</summary>
+    Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>The loaded model's name (the GGUF file name) and whether it takes images; null for what the server doesn't say.</summary>
+public sealed record LoadedModelInfo(string? Name, bool? Vision);
 
 /// <summary>
 /// One model call. <see cref="Messages"/> is the context as the agent loop decided it (compaction applied); each
@@ -31,7 +34,12 @@ public sealed record ChatRequest(
     string SystemPrompt,
     IReadOnlyList<Message> Messages,
     IReadOnlyList<ToolDefinition> Tools,
-    string? ReasoningEffort);
+    string? ReasoningEffort,
+    bool? VisionOverride = null)
+{
+    /// <summary>Whether images are sent: the session's resolved answer, else the model's configured flag, else no.</summary>
+    public bool Vision => VisionOverride ?? Config.Vision ?? false;
+}
 
 public sealed record ToolDefinition(string Name, string Description, JsonElement Parameters);
 

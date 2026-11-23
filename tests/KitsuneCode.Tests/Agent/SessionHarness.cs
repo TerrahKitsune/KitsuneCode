@@ -16,16 +16,18 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
     public List<ChatRequest> Requests { get; } = [];
     /// <summary>What the server reports as loaded; null means it doesn't say, and <see cref="LookupFails"/> means it can't be asked.</summary>
     public string? LoadedModel { get; set; }
+    /// <summary>What the server reports about images; null means it doesn't say.</summary>
+    public bool? LoadedVision { get; set; }
     public bool LookupFails { get; set; }
     public int Lookups { get; private set; }
     /// <summary>When set, the lookup waits for it, like a slow server.</summary>
     public Task? LookupWait { get; set; }
 
-    public async Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken)
+    public async Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken)
     {
         Lookups++;
         if (LookupWait is { } wait) await wait;
-        return LookupFails ? throw new HttpRequestException("connection refused") : LoadedModel;
+        return LookupFails ? throw new HttpRequestException("connection refused") : new LoadedModelInfo(LoadedModel, LoadedVision);
     }
 
     public IChatProvider For(string providerName) => this;

@@ -24,7 +24,8 @@ sealed partial class ChatWindow
     /// <summary>Attaches the clipboard's image, if there is one: a marker goes into the input box.</summary>
     public async Task PasteImageAsync()
     {
-        if (!_host.Session!.ModelConfig.Vision) { _app.Invoke(() => Notice(NoVision)); return; }
+        await _host.Session!.LoadedModelLookup;
+        if (!_host.Session!.Vision) { _app.Invoke(() => Notice(NoVision)); return; }
         var png = await ClipboardImages.ReadPngAsync(CancellationToken.None);
         _app.Invoke(() =>
         {
@@ -66,7 +67,7 @@ sealed partial class ChatWindow
             try { path = ToolPaths.Resolve(name, session.WorkingFolder); }
             catch (ArgumentException) { continue; }
             if (!File.Exists(path)) continue;
-            if (!session.ModelConfig.Vision) { Notice(NoVision); break; }
+            if (!session.Vision) { Notice(NoVision); break; }
             images.Add(ToolImage.Save(File.ReadAllBytes(path), mime, session.LogDir, "file-" + Ids.New(), 1));
         }
         return images;

@@ -90,7 +90,7 @@ public class EnvironmentBlockTests
     [Fact]
     public void A_configured_name_wins_and_the_server_is_not_asked()
     {
-        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\",")));
+        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\", \"vision\": false,")));
         h.Provider.LoadedModel = "Server-Model";
         using var session = h.NewSession("build", "local");
 

@@ -60,7 +60,7 @@ public static class FirstRunSetup
               "models": {
                 "local": {
                   "provider": "llama", "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
-                  "preserveReasoning": "currentTurn", "thinkTags": false, "vision": false,
+                  "preserveReasoning": "currentTurn", "thinkTags": false,
                   "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low"
                 }
               },

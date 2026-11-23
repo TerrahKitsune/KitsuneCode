@@ -284,8 +284,13 @@ public class ChatWindowTests
 
     static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==");
 
-    static SessionHarness VisionHarness() => new(paths =>
-        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"vision\": false", "\"vision\": true")));
+    /// <summary>A harness whose llama.cpp server says the model takes images; the config sets nothing.</summary>
+    static SessionHarness VisionHarness()
+    {
+        var h = new SessionHarness();
+        h.Provider.LoadedVision = true;
+        return h;
+    }
 
     [Fact]
     public void A_pasted_image_gets_a_marker_and_goes_with_the_next_message_and_into_the_store()
@@ -362,6 +367,17 @@ public class ChatWindowTests
         });
         var message = h.Store.Messages(h.Store.ListSessions(h.Folder).Single().Id).First(m => m.Role == Role.User);
         Assert.Empty(message.Parts.OfType<ImagePart>());
+    }
+
+    [Fact]
+    public void Model_with_a_name_says_whether_the_model_sees_images_and_where_that_came_from()
+    {
+        using var h = VisionHarness();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/model local");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Model: local. Sees images: yes (server)."), "the model line");
+        });
     }
 
     [Fact]
