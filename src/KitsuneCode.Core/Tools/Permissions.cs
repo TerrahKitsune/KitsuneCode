@@ -7,8 +7,8 @@ namespace KitsuneCode.Core.Tools;
 
 public enum PermissionAnswer { AllowOnce, AlwaysAllow, Deny }
 
-/// <summary>A tool call that needs the user's approval, and why.</summary>
-public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason);
+/// <summary>A tool call that needs the user's approval, and why. <paramref name="Remembers"/> is what "Always allow" will remember.</summary>
+public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null);
 
 /// <summary>Asks the user about a call whose permission is <c>ask</c>.</summary>
 public interface IPermissionPrompt
@@ -61,8 +61,8 @@ public static partial class PermissionRules
     /// A permission for one call. A shell command is split into the commands it chains (<c>;</c>, <c>&amp;</c>,
     /// <c>&amp;&amp;</c>, <c>||</c>, <c>|</c>, newlines, backticks, <c>$(…)</c>, <c>&lt;(…)</c>, <c>&gt;(…)</c>, PowerShell <c>@(…)</c>) and each
     /// part is decided on its own (deny patterns win, then allow, then ask, else the default); the call gets the
-    /// strictest answer, so it is allowed only when every part is and denied when any part is. A part that redirects
-    /// output (contains <c>&gt;</c>) is at least ask, since an allowed command could write anywhere. PowerShell matches ignore case.
+    /// strictest answer, so it is allowed only when every part is and denied when any part is. Where a command
+    /// writes or reads is <see cref="BashPathGuard"/>'s business. PowerShell matches ignore case.
     /// </summary>
     public static Permission Decide(ToolPermission permission, string? command, bool ignoreCase = false)
     {
@@ -73,12 +73,6 @@ public static partial class PermissionRules
     }
 
     static Permission DecideSegment(ToolPermission permission, string segment, bool ignoreCase)
-    {
-        var decision = DecideByPattern(permission, segment, ignoreCase);
-        return segment.Contains('>') ? Stricter(decision, Permission.Ask) : decision;
-    }
-
-    static Permission DecideByPattern(ToolPermission permission, string segment, bool ignoreCase)
     {
         if (permission.Deny.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Deny;
         if (permission.Allow.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Allow;
@@ -91,9 +85,21 @@ public static partial class PermissionRules
     /// make the answer stricter.
     /// </summary>
     public static IReadOnlyList<string> CommandSegments(string command) =>
-        [.. SeparatorPattern().Split(command)
+        [.. SeparatorPattern().Split(FdDuplicationPattern().Replace(command, " "))
             .Select(s => s.Trim().TrimStart('(', '{').TrimEnd(')', '}').Trim())
             .Where(s => s.Length > 0)];
+
+    /// <summary>
+    /// What "Always allow" remembers for a bash command: per chained command its first word, plus the second when it
+    /// is a subcommand (<c>dotnet test*</c>, <c>git log*</c>, <c>sleep*</c>).
+    /// </summary>
+    public static IReadOnlyList<string> Prefixes(string command, bool ignoreCase = false) =>
+        [.. CommandSegments(command)
+            .Select(s => s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Where(words => words.Length > 0)
+            .Select(words => (words.Length > 1 && SubcommandPattern().IsMatch(words[1]) ? $"{words[0]} {words[1]}" : words[0]) + "*")
+            .Select(prefix => ignoreCase ? prefix.ToLowerInvariant() : prefix)
+            .Distinct()];
 
     public static Permission Stricter(Permission a, Permission b) => (Permission)Math.Max((int)a, (int)b);
 
@@ -101,6 +107,12 @@ public static partial class PermissionRules
     public static Regex Wildcard(string pattern, bool ignoreCase = false) =>
         new("^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$",
             RegexOptions.Singleline | RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None));
+
+    [GeneratedRegex(@"\d*>&(?:\d+|-)")]
+    private static partial Regex FdDuplicationPattern();
+
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_-]*$")]
+    private static partial Regex SubcommandPattern();
 
     [GeneratedRegex(@"\$\(|<\(|>\(|@\(|&&|\|\||[;&|`\r\n]")]
     private static partial Regex SeparatorPattern();

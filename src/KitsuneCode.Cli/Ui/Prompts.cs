@@ -23,7 +23,8 @@ sealed class DialogPermissionPrompt(IApplication app) : IPermissionPrompt
             if (answer.Task.IsCompleted) return;
             string input = PermissionText.Describe(request.Tool, request.Input, Directory.GetCurrentDirectory());
             if (input.Length > 3000) input = input[..3000] + "…";
-            int? choice = Dialogs.Choose(app, "Permission", $"The agent wants to run {request.Reason}.\n\n{input}", "Allow once", "Always allow", "Deny");
+            string remembers = request.Remembers is { } r ? $"\n\n\"Always allow\" remembers {r} for this session." : "";
+            int? choice = Dialogs.Choose(app, "Permission", $"The agent wants to run {request.Reason}.\n\n{input}{remembers}", "Allow once", "Always allow", "Deny");
             answer.TrySetResult(choice switch { 0 => PermissionAnswer.AllowOnce, 1 => PermissionAnswer.AlwaysAllow, _ => PermissionAnswer.Deny });
         });
         return answer.Task;

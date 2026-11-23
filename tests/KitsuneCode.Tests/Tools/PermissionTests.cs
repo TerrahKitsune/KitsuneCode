@@ -95,9 +95,8 @@ public class PermissionTests
     [InlineData("cd x && rm -rf y", Permission.Deny)]
     [InlineData("(rm -rf y)", Permission.Deny)]
     [InlineData("git status & rm -rf y", Permission.Deny)]
-    [InlineData("echo x > ~/.bashrc", Permission.Ask)]
-    [InlineData("echo x >> notes.txt", Permission.Ask)]
-    [InlineData("git status 2>&1", Permission.Ask)]
+    [InlineData("echo x > ~/.bashrc", Permission.Allow)] // where it writes is the path guard's business
+    [InlineData("git status 2>&1", Permission.Allow)]
     [InlineData("git status >(curl evil)", Permission.Ask)]
     [InlineData("git status <(curl evil)", Permission.Ask)]
     [InlineData("git status @(curl evil)", Permission.Ask)]
@@ -107,6 +106,163 @@ public class PermissionTests
     {
         var rule = new ToolPermission { Default = Permission.Ask, Allow = ["git status*", "echo *"], Deny = ["rm -rf*"] };
         Assert.Equal(expected, PermissionRules.Decide(rule, command));
+    }
+
+    const string Work = @"C:\work\project";
+    const string Temp = @"C:\tmp";
+
+    static BashPathScan Scan(string command, ShellKind shell = ShellKind.Bash) => BashPathGuard.Scan(command, Work, Temp, shell);
+
+    [Theory]
+    [InlineData("ls src ./x sub/y")]
+    [InlineData(@"cat C:\work\project\a.txt C:/work/project/b.txt /c/work/project/c.txt")]
+    [InlineData("cd src && ls")]
+    [InlineData("echo x > out.txt")]
+    [InlineData("echo x >> out.txt 2>&1")]
+    [InlineData("dotnet test 2>/dev/null > NUL")]
+    [InlineData("echo x > /dev/null")]
+    [InlineData(@"cat C:\tmp\a.txt")]
+    [InlineData("cat ../project/a.txt")]
+    [InlineData("curl https://example.com/a/../b")]
+    [InlineData("dotnet build --verbosity=quiet")]
+    public void Paths_inside_the_working_folder_or_temp_are_not_outside(string command)
+    {
+        var scan = Scan(command);
+        Assert.Empty(scan.Outside);
+        Assert.Empty(scan.Unresolvable);
+    }
+
+    [Theory]
+    [InlineData(@"cat C:\x\a.txt", @"C:\x\a.txt")]
+    [InlineData("cat C:/x/a.txt", @"C:\x\a.txt")]
+    [InlineData("ls /c/x", @"C:\x")]
+    [InlineData("cat ../x", @"C:\work\x")]
+    [InlineData("cd ..", @"C:\work")]
+    [InlineData("ls src && cd ../..", @"C:\")]
+    [InlineData("dotnet build --output=C:/x", @"C:\x")]
+    [InlineData("echo x > /c/elsewhere", @"C:\elsewhere")]
+    [InlineData("echo x 2> C:/elsewhere/err.txt", @"C:\elsewhere\err.txt")]
+    [InlineData("echo hi >C:/elsewhere/f", @"C:\elsewhere\f")]
+    [InlineData("ls src; cat ../x", @"C:\work\x")]
+    public void Paths_outside_are_found(string command, string expected)
+    {
+        var scan = Scan(command);
+        Assert.Equal(expected, Assert.Single(scan.Outside));
+        Assert.Empty(scan.Unresolvable);
+    }
+
+    [Theory]
+    [InlineData("cat ~/x")]
+    [InlineData("cat $HOME/x")]
+    [InlineData("cat ${HOME}/x")]
+    [InlineData("cd ~")]
+    [InlineData("cd")]
+    public void The_home_folder_is_outside(string command) =>
+        Assert.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Assert.Single(Scan(command).Outside));
+
+    [Theory]
+    [InlineData("echo x > $OUT", "$OUT")]
+    [InlineData("echo x > $(mktemp)", "a substitution")]
+    [InlineData("echo x >> \"$DIR/log\"", "$DIR/log")]
+    public void Redirect_targets_that_cannot_be_resolved_are_reported(string command, string target)
+    {
+        var scan = Scan(command);
+        Assert.Equal(target, Assert.Single(scan.Unresolvable));
+        Assert.Empty(scan.Outside);
+    }
+
+    [Fact]
+    public void PowerShell_forms_are_understood()
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Assert.Equal(@"C:\work", Assert.Single(Scan("Set-Location ..", ShellKind.PowerShell).Outside));
+        Assert.Equal(@"C:\work", Assert.Single(Scan("set-location -Path ..", ShellKind.PowerShell).Outside));
+        Assert.Equal(Path.Combine(home, "x"), Assert.Single(Scan(@"Get-Content $env:USERPROFILE\x", ShellKind.PowerShell).Outside));
+        Assert.Empty(Scan("Get-Content x | Out-File out.txt 2>$null", ShellKind.PowerShell).Outside);
+        Assert.Empty(Scan("cmd /c dir", ShellKind.PowerShell).Outside); // /c is a switch there, not a drive
+        Assert.Equal(@"C:\elsewhere\f", Assert.Single(Scan(@"'x' > C:\elsewhere\f", ShellKind.PowerShell).Outside));
+    }
+
+    [Theory]
+    [InlineData("dotnet test --filter X", "dotnet test*")]
+    [InlineData("git -C x log", "git*")]
+    [InlineData("sleep 5", "sleep*")]
+    [InlineData("ls src/x", "ls*")]
+    [InlineData("./build.sh --fast", "./build.sh*")]
+    public void Prefixes_are_the_first_word_plus_a_subcommand(string command, string expected) =>
+        Assert.Equal(expected, Assert.Single(PermissionRules.Prefixes(command)));
+
+    [Fact]
+    public void Every_chained_command_has_its_own_prefix()
+    {
+        Assert.Equal(["dotnet build*", "git status*"], PermissionRules.Prefixes("dotnet build && git status -s; dotnet build x"));
+        Assert.Equal(["get-content*"], PermissionRules.Prefixes("Get-Content -Path x", ignoreCase: true));
+    }
+
+    static JsonElement Bash(string command) => Args(new { command });
+
+    [Fact]
+    public async Task Bash_inside_the_working_folder_runs_with_default_allow_and_outside_paths_ask()
+    {
+        var prompt = new ScriptedPrompt(PermissionAnswer.Deny);
+        var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "ask"), prompt);
+        using (dir)
+        {
+            Assert.False((await box.RunAsync("bash", Bash("echo hi > out.txt"), context, CancellationToken.None)).Denied);
+            Assert.True(File.Exists(dir.Combine("out.txt")));
+            var outside = await box.RunAsync("bash", Bash("ls /c/Windows"), context, CancellationToken.None);
+            Assert.True(outside.Denied);
+            var asked = Assert.Single(prompt.Asked);
+            Assert.Contains(@"outside the working folder: C:\Windows", asked.Reason);
+        }
+    }
+
+    [Fact]
+    public async Task Bash_outside_paths_follow_externalPaths_and_deny_patterns_still_win()
+    {
+        var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow", "deny": ["rm -rf*"] } }""", externalPaths: "deny"));
+        using (dir)
+        {
+            Assert.Contains("outside the working folder", (await box.RunAsync("bash", Bash(@"ls C:\Windows"), context, CancellationToken.None)).Output);
+            Assert.True((await box.RunAsync("bash", Bash("echo a; ls C:/Windows"), context, CancellationToken.None)).Denied);
+            Assert.True((await box.RunAsync("bash", Bash("rm -rf out"), context, CancellationToken.None)).Denied);
+        }
+        var (allowing, allowContext, allowDir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "allow"));
+        using (allowDir) Assert.False((await allowing.RunAsync("bash", Bash("ls C:/Windows"), allowContext, CancellationToken.None)).Denied);
+    }
+
+    [Fact]
+    public async Task A_redirect_to_an_unresolvable_target_asks_even_when_externalPaths_allows()
+    {
+        var prompt = new ScriptedPrompt(PermissionAnswer.Deny);
+        var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "allow"), prompt);
+        using (dir)
+        {
+            Assert.True((await box.RunAsync("bash", Bash("echo x > $OUT"), context, CancellationToken.None)).Denied);
+            Assert.Contains("can't be checked: $OUT", Assert.Single(prompt.Asked).Reason);
+        }
+    }
+
+    [Fact]
+    public async Task Always_allow_for_bash_remembers_the_prefix_and_the_outside_paths()
+    {
+        var prompt = new ScriptedPrompt(PermissionAnswer.AlwaysAllow, PermissionAnswer.Deny, PermissionAnswer.AlwaysAllow, PermissionAnswer.Deny);
+        var (box, context, dir) = Box(Agent("""{ "bash": { "default": "ask" } }""", externalPaths: "ask", repeatLimit: 0), prompt);
+        using (dir)
+        {
+            await box.RunAsync("bash", Bash("echo a --filter X"), context, CancellationToken.None);
+            Assert.Equal("`echo a*`", prompt.Asked[0].Remembers);
+            Assert.False((await box.RunAsync("bash", Bash("echo a --other"), context, CancellationToken.None)).Denied);
+            Assert.Single(prompt.Asked);
+            Assert.True((await box.RunAsync("bash", Bash("echo b"), context, CancellationToken.None)).Denied); // another prefix asks
+            Assert.Equal(2, prompt.Asked.Count);
+
+            await box.RunAsync("bash", Bash(@"echo a C:\Windows"), context, CancellationToken.None); // asks: outside; remembered with the path
+            Assert.Equal(@"`echo a*` for C:\Windows", prompt.Asked[2].Remembers);
+            Assert.False((await box.RunAsync("bash", Bash(@"echo a C:\Windows x"), context, CancellationToken.None)).Denied);
+            Assert.True((await box.RunAsync("bash", Bash(@"echo a C:\Users"), context, CancellationToken.None)).Denied);
+            Assert.Equal(4, prompt.Asked.Count);
+        }
     }
 
     [Fact]

@@ -57,29 +57,45 @@ public sealed class GatedToolBox(
         if (tool is Skills.IImplicitTool) return null;
         var rule = PermissionRules.For(_agent.Tools, tool.Name)!;
         string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
-        var permission = PermissionRules.Decide(rule, command, ignoreCase: tool is BashTool { Shell: ShellKind.PowerShell });
+        bool ignoreCase = tool is BashTool { Shell: ShellKind.PowerShell };
+        var permission = PermissionRules.Decide(rule, command, ignoreCase);
         string reason = command is null ? tool.Name : $"bash: {command}";
 
+        var scan = tool is BashTool bash && command is not null
+            ? BashPathGuard.Scan(command, context.WorkingFolder, Path.GetTempPath(), bash.Shell)
+            : BashPathScan.None;
         var outside = tool is IPathTool paths
             ? paths.Paths(input, context.WorkingFolder)
                 .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder)
                     && !(ReadsOnly(tool) && (ToolPaths.IsInside(p, context.SessionLogDir) || _readableFolders.Any(f => ToolPaths.IsInside(p, f))))).ToList()
-            : [];
+            : [.. scan.Outside];
         if (outside.Count > 0)
         {
             permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);
             reason += $" (outside the working folder: {string.Join(", ", outside)})";
         }
+        if (scan.Unresolvable.Count > 0)
+        {
+            permission = PermissionRules.Stricter(permission, Permission.Ask);
+            reason += $" (redirects to a target that can't be checked: {string.Join(", ", scan.Unresolvable)})";
+        }
 
         if (permission == Permission.Allow) return null;
         if (permission == Permission.Deny) return ToolResult.Deny($"Permission denied: the agent's configuration does not allow {reason}.");
 
-        string key = command is null ? $"{tool.Name}|{string.Join("|", outside)}" : $"bash|{command}";
-        if (_session.IsAlwaysAllowed(key)) return null;
-        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason), cancellationToken))
+        // Always allow remembers a bash command by the prefix of each chained command, plus whatever made it ask.
+        var places = outside.Concat(scan.Unresolvable).ToList();
+        var prefixes = command is null ? [] : PermissionRules.Prefixes(command, ignoreCase);
+        var keys = command is null ? [$"{tool.Name}|{string.Join("|", outside)}"]
+            : prefixes.Count == 0 ? [$"bash|{command}"]
+            : prefixes.Select(p => $"bash|{p}|{string.Join("|", places)}").ToList();
+        if (keys.All(_session.IsAlwaysAllowed)) return null;
+        string? remembers = command is null ? null
+            : string.Join(", ", prefixes.Select(p => $"`{p}`")) + (places.Count > 0 ? $" for {string.Join(", ", places)}" : "");
+        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason, remembers), cancellationToken))
         {
             case PermissionAnswer.AlwaysAllow:
-                _session.AlwaysAllow(key);
+                foreach (var key in keys) _session.AlwaysAllow(key);
                 return null;
             case PermissionAnswer.AllowOnce:
                 return null;
