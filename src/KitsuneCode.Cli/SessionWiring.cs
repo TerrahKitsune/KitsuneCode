@@ -30,7 +30,7 @@ static class SessionWiring
         Tools = (profile, session) =>
         {
             var shell = BuiltInTools.ResolveShell(profile.Config, config.App, ShellDetector.Detect);
-            List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead)];
+            List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead, webClient, searchProvider)];
             if (profile.Config.Skills.Count > 0) builtIn.Add(new SkillTool(profile.Skills));
             return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, prompt,
                 ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders);
