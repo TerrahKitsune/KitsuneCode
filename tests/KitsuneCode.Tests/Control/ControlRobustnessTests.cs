@@ -138,7 +138,7 @@ public class ControlRobustnessTests
         var input = JsonSerializer.SerializeToElement(new { filePath = "notes.txt", content = "x" });
 
         var answered = ask.AskAsync(new PermissionRequest("write", input, "write", WorkingFolder: session), Token);
-        for (int i = 0; i < 200 && pending.List().Count == 0; i++) await Task.Delay(10, Token);
+        await Wait.UntilAsync(() => !(pending.List().Count == 0), Token);
         var info = pending.List().Single();
         string text = (string)info.Details["text"]!;
         pending.Answer(info.Id, PendingAnswers.Permission("deny"));

@@ -22,18 +22,22 @@ public class DialogLayoutTests
         app.Init(null);
         Rectangle content = default;
         var controls = new List<Seen>();
+        bool dialogUp = false;
         app.AddTimeout(TimeSpan.FromMilliseconds(300), () =>
         {
             if (app.TopRunnableView is Dialog dialog)
             {
+                dialogUp = true;
                 content = dialog.Viewport;
                 foreach (var view in dialog.SubViews.Where(v => v is Label or TextField or ListView))
                     controls.Add(new Seen(view.GetType().Name, view is Label l ? l.Text : view is TextField t ? t.Text : "", view.Frame));
                 dialog.RequestStop();
             }
+            else app.RequestStop(); // no dialog came up: the show below must not wait for ever
             return false;
         });
         show(app);
+        Assert.True(dialogUp, "no dialog came up");
         return (content, controls);
     }
 
@@ -83,7 +87,7 @@ public class DialogLayoutTests
                 handled = Dialogs.HandlePaste("/pasted/example.txt");
                 text = field.Text;
             }
-            else (app.TopRunnableView as Dialog)?.RequestStop();
+            else app.RequestStop();
             (app.TopRunnableView as Dialog)?.RequestStop();
             return false;
         });

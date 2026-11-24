@@ -652,7 +652,7 @@ public class SessionToolsTests
         Assert.True((await control.StatusAsync(id, Token)).Live);
         // A session nobody wrote to is not kept; session_start always sends a prompt, so this one gets one too (the model server is not there, and that is fine).
         await control.SendAsync(id, "hello", Token);
-        for (int i = 0; i < 400 && !h.Store.GetSession(id)!.Started; i++) await Task.Delay(25, Token);
+        await Wait.UntilAsync(() => h.Store.GetSession(id)!.Started, Token);
         Assert.True(h.Store.GetSession(id)!.Started);
         Assert.Equal("Real child", h.Store.GetSession(id)!.Title); // the first message doesn't replace a title the parent chose
 
@@ -690,7 +690,7 @@ public class SessionToolsTests
         Assert.True(launcher.IsRunning(id));
         await control.EndAsync(id, Token);
         var tracked = (System.Collections.IDictionary)typeof(KcChildLauncher).GetField("_children", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(launcher)!;
-        for (int i = 0; i < 400 && tracked.Count > 0; i++) await Task.Delay(25, Token);
+        await Wait.UntilAsync(() => !(tracked.Count > 0), Token);
         Assert.Empty(tracked);
     }
 }

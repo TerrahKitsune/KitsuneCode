@@ -98,7 +98,7 @@ public class McpRootsTests
 
         current = second;
         await servers.NotifyRootsChangedAsync();
-        for (int i = 0; i < 100 && fake.Changes == 0; i++) await Task.Delay(50, TestContext.Current.CancellationToken);
+        await Wait.UntilAsync(() => !(fake.Changes == 0), TestContext.Current.CancellationToken);
         Assert.Equal(1, fake.Changes);
         Assert.Equal(new Uri(second).AbsoluteUri, await ListRoots(servers, dir));
     }

@@ -13,13 +13,13 @@ namespace KitsuneCode.Tests.Mcp;
 /// <summary>Against real Kitsune MCP servers; skipped where Kitsune isn't installed.</summary>
 public class McpServersTests
 {
-    // Where Kitsune and its MCP scripts are on this machine; KC_TEST_KITSUNE_EXE and KC_TEST_KITSUNE_LUA point elsewhere.
-    static readonly string Kitsune = Environment.GetEnvironmentVariable("KC_TEST_KITSUNE_EXE") ?? @"C:\Users\Terrah\Documents\GitHub\Lua-Kitsune\x64\Release\Kitsune.exe";
-    static readonly string KitsuneLua = Environment.GetEnvironmentVariable("KC_TEST_KITSUNE_LUA") ?? @"C:\Users\Terrah\.config\kitsune-mcp\main.lua";
+    // Where Kitsune and its MCP scripts are: KC_TEST_KITSUNE_EXE and KC_TEST_KITSUNE_LUA name them; without them these tests are skipped.
+    static readonly string Kitsune = Environment.GetEnvironmentVariable("KC_TEST_KITSUNE_EXE") ?? "";
+    static readonly string KitsuneLua = Environment.GetEnvironmentVariable("KC_TEST_KITSUNE_LUA") ?? "";
 
     static void RequireKitsune()
     {
-        if (!File.Exists(Kitsune) || !File.Exists(KitsuneLua)) Assert.Skip("Kitsune.exe or the kitsune-mcp scripts are not on this machine.");
+        if (!File.Exists(Kitsune) || !File.Exists(KitsuneLua)) Assert.Skip("Set KC_TEST_KITSUNE_EXE and KC_TEST_KITSUNE_LUA to run these tests against a real Kitsune.");
     }
 
     static AgentConfig Agent(string tools) =>

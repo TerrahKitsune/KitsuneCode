@@ -61,10 +61,14 @@ public class AgentFileTests
         using var dir = new TempDir();
         string profile = Directory.CreateDirectory(dir.Combine("profile")).FullName;
         string file = dir.File("elsewhere/mine.json", """{ "name": "mine", "systemPrompt": "p", "tools": {} }""");
-        var (exit, output) = await KcProcess.RunAsync(profile, null, "run", "--agent", file, "--max-steps", "1");
-        // No prompt on stdin: the usage error comes after the agent file was accepted, and a bad file is refused first.
-        Assert.Equal(2, exit);
-        var bad = await KcProcess.RunAsync(profile, null, "run", "--agent", dir.Combine("elsewhere", "missing.json"));
+        using var h = new SessionHarness(); // its config has a provider nothing listens on: the run starts with the agent and then fails to reach the model
+
+        var good = await KcProcess.RunWithInputAsync(profile, h.Paths.Root, "go", "run", "--agent", file, "--max-steps", "1");
+        var bad = await KcProcess.RunWithInputAsync(profile, h.Paths.Root, "go", "run", "--agent", dir.Combine("elsewhere", "missing.json"));
+
+        Assert.Contains("\"type\":\"session\"", good.Output);
+        Assert.Contains("\"agent\":\"mine\"", good.Output);
         Assert.Equal(2, bad.Exit);
+        Assert.Contains("missing.json", bad.Error);
     }
 }

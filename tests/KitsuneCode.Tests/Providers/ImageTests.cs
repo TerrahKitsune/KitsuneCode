@@ -10,8 +10,14 @@ using KitsuneCode.Storage.Sqlite;
 
 namespace KitsuneCode.Tests.Providers;
 
-public class ImageTests
+public class ImageTests : IDisposable
 {
+    // The key variables these tests set are cleared when the class is done with them.
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("KC_TEST_IMG_KEY", null);
+    }
+
     // A 3x2 PNG (header only matters for dimensions; the bytes are sent as they are).
     static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==");
 

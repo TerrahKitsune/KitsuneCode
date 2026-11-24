@@ -5,6 +5,7 @@ using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Tests.Agent;
 
+[Collection("ui")]
 public class SessionLockTests
 {
     static async Task<AgentSession> StartedSession(SessionHarness h)
@@ -146,7 +147,7 @@ public class SessionLockTests
             start = new ProcessStartInfo("bash", ["-c", $"exec 9>'{path}'; flock -n 9 && sleep 120"]);
         start.CreateNoWindow = true;
         var child = Process.Start(start)!;
-        for (int i = 0; i < 200 && !SessionLock.IsHeld(lockDir); i++) Thread.Sleep(50);
+        for (int i = 0; i < 600 && !SessionLock.IsHeld(lockDir); i++) Thread.Sleep(50); // a PowerShell child can take a while to start on a busy machine
         Assert.True(SessionLock.IsHeld(lockDir), "the child never took the lock");
         return child;
     }

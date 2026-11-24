@@ -14,8 +14,14 @@ namespace KitsuneCode.Tests.Providers;
 /// Replays Anthropic streams. No API key was available to record real ones, so the fixtures are written by hand in
 /// the documented SSE format (message_start … message_stop, thinking/signature/input_json deltas, error events).
 /// </summary>
-public class AnthropicProviderTests
+public class AnthropicProviderTests : IDisposable
 {
+    // The key variables these tests set are cleared when the class is done with them.
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable(KeyVariable, null);
+    }
+
     static readonly ModelRef Opus = new("opus", "anthropic", "claude-opus-5-5");
     const string KeyVariable = "KC_TEST_ANTHROPIC_KEY";
     const string KeyValue = "sk-ant-test-NEVER-LOGGED-42";

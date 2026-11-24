@@ -18,7 +18,11 @@ public class ImageAttachmentTests : IDisposable
 
     readonly TempDir _dir = new();
 
-    public void Dispose() => _dir.Dispose();
+    public void Dispose()
+    {
+        _dir.Dispose();
+        Environment.SetEnvironmentVariable("KC_TEST_ATTACH_KEY", null);
+    }
 
     ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c1" };
 

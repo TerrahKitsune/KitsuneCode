@@ -25,7 +25,7 @@ public class ControlServerWaitTests
         var control = new SessionControl(h.Paths, h.Store);
 
         var wait = control.SendAndWaitAsync(session.Id, "late", null, Timeout);
-        for (int i = 0; i < 200 && !session.HasQueued; i++) await Task.Delay(25, TestContext.Current.CancellationToken);
+        await Wait.UntilAsync(() => session.HasQueued, TestContext.Current.CancellationToken);
         Assert.True(session.HasQueued);
 
         // The turn ends with the message still queued: it is for the next turn, so this end is not its answer.
@@ -52,7 +52,7 @@ public class ControlServerWaitTests
         var control = new SessionControl(h.Paths, h.Store);
 
         var wait = control.SendAndWaitAsync(session.Id, "late", null, Timeout);
-        for (int i = 0; i < 200 && !session.HasQueued; i++) await Task.Delay(25, TestContext.Current.CancellationToken);
+        await Wait.UntilAsync(() => session.HasQueued, TestContext.Current.CancellationToken);
 
         // Esc-Esc hands the queued message back and no further turn-end event comes.
         session.UnqueueAll();
@@ -94,7 +94,7 @@ public class ControlServerWaitTests
         try
         {
             var wait = control.SendAndWaitAsync(session.Id, "go", null, Timeout);
-            for (int i = 0; i < 200 && controller.CurrentRun is null; i++) await Task.Delay(25, TestContext.Current.CancellationToken);
+            await Wait.UntilAsync(() => !(controller.CurrentRun is null), TestContext.Current.CancellationToken);
             await controller.CurrentRun!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             server.Dispose();
             var outcome = await wait.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);

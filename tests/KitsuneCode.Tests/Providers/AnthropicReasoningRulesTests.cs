@@ -7,8 +7,14 @@ using KitsuneCode.Tests.Agent;
 
 namespace KitsuneCode.Tests.Providers;
 
-public class AnthropicReasoningRulesTests
+public class AnthropicReasoningRulesTests : IDisposable
 {
+    // The key variables these tests set are cleared when the class is done with them.
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("KC_TEST_ANTHROPIC_KEY2", null);
+    }
+
     static readonly ModelRef Opus = new("opus", "anthropic", "claude-opus-5-5");
     static readonly ModelRef Sonnet = new("sonnet", "anthropic", "claude-sonnet-5-5");
 

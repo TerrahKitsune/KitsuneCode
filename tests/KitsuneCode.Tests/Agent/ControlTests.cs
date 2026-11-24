@@ -129,7 +129,7 @@ public class ControlTests
         Assert.Equal(ControlTarget.NothingRunning, await live.Control.CancelAsync(live.Id, Timeout));
 
         live.Controller.Execute(new SendMessage("go"));
-        for (int i = 0; i < 200 && h.Provider.Requests.Count == 0; i++) await Task.Delay(25, Timeout);
+        await Wait.UntilAsync(() => !(h.Provider.Requests.Count == 0), Timeout);
         Assert.Equal(ControlTarget.Cancelled, await live.Control.CancelAsync(live.Id, Timeout));
         var result = await live.Controller.CurrentRun!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal((ExitCode.Cancelled, "cancelled"), (result.ExitCode, result.Finish));
@@ -263,7 +263,7 @@ public class ControlTests
         var control = new SessionControl(h.Paths, h.Store);
 
         var run = session.RunAsync("go", cancel.Token);
-        for (int i = 0; i < 200 && h.Provider.Requests.Count == 0; i++) await Task.Delay(25, Timeout);
+        await Wait.UntilAsync(() => !(h.Provider.Requests.Count == 0), Timeout);
         // A plain run ends with its cancel, so the command waits for the session to be gone, which it is once the process lets go of the lock.
         var cancelling = control.CancelAsync(session.Id, Timeout);
         var result = await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);

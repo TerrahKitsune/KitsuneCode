@@ -206,7 +206,7 @@ public class CompactionTests
 
         using var cancel = new CancellationTokenSource();
         var compacting = session.CompactAsync("manual", cancel.Token);
-        for (int i = 0; i < 400 && !h.Store.Messages(session.Id).Any(m => m.Parts.OfType<CompactionPart>().Any()); i++) await Task.Delay(25, TestContext.Current.CancellationToken);
+        await Wait.UntilAsync(() => h.Store.Messages(session.Id).Any(m => m.Parts.OfType<CompactionPart>().Any()), TestContext.Current.CancellationToken);
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => compacting);
 

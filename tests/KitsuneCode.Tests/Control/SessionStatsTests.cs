@@ -92,4 +92,33 @@ public class SessionStatsTests
         Assert.Empty((JsonArray)JsonNode.Parse(all.Output)!["sessions"]!);
         Assert.Equal(2, (await KcProcess.RunAsync(profile, null, "sessions", "delete", "x", "--json")).Exit);
     }
+
+    [Fact]
+    public async Task Kc_stats_and_kc_export_out_print_a_real_sessions_numbers_and_write_its_file()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("the answer");
+        string id;
+        using (var session = h.NewSession())
+        {
+            await session.RunAsync("hello", CancellationToken.None);
+            id = session.Id;
+        }
+        using var dir = new TempDir();
+        string profile = Directory.CreateDirectory(dir.Combine("profile")).FullName;
+
+        var text = await KcProcess.RunAsync(profile, h.Paths.Root, "stats", id);
+        var json = await KcProcess.RunAsync(profile, h.Paths.Root, "stats", id, "--json");
+        string exported = dir.Combine("session.json");
+        var export = await KcProcess.RunAsync(profile, h.Paths.Root, "export", id, "--out", exported);
+
+        Assert.True(text.Exit == 0, text.Output);
+        Assert.Contains("turns", text.Output);
+        Assert.Contains(id, text.Output);
+        Assert.Equal(1, (int)System.Text.Json.Nodes.JsonNode.Parse(json.Output)!["turns"]!);
+        Assert.True(export.Exit == 0, export.Output);
+        var written = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(exported))!;
+        Assert.Equal(id, (string)written["session"]!["id"]!);
+        Assert.Equal("the answer", (string)written["messages"]![1]!["parts"]![0]!["text"]!);
+    }
 }

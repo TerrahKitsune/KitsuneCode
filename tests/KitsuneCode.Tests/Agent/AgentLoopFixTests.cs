@@ -52,7 +52,7 @@ public class AgentLoopFixTests
         using var session = h.NewSession();
         using var cancel = new CancellationTokenSource();
         var first = session.RunAsync("first", cancel.Token);
-        for (int i = 0; i < 400 && h.Provider.Requests.Count == 0; i++) await Task.Delay(10, TestContext.Current.CancellationToken);
+        await Wait.UntilAsync(() => !(h.Provider.Requests.Count == 0), TestContext.Current.CancellationToken);
         session.QueueMessage("steer that was never read");
         await cancel.CancelAsync();
         Assert.Equal("cancelled", (await first).Finish);

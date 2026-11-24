@@ -411,7 +411,7 @@ public class SubAgentTests
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
 
         var run = rig.Parent.RunAsync("go", cancel.Token);
-        for (int i = 0; i < 400 && rig.Provider.Requests.Count < 2; i++) await Task.Delay(25, Token);
+        await Wait.UntilAsync(() => !(rig.Provider.Requests.Count < 2), Token);
         Assert.Equal(2, rig.Provider.Requests.Count);
         cancel.Cancel();
         var result = await run.WaitAsync(Patience, Token);

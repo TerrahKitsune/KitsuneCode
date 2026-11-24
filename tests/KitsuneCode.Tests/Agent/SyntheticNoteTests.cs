@@ -3,6 +3,7 @@ using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Tests.Agent;
 
+[Collection("ui")]
 public class SyntheticNoteTests
 {
     static Message User(string id, string text, bool synthetic) =>

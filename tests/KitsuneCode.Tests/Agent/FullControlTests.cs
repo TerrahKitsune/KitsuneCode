@@ -122,7 +122,7 @@ public class FullControlTests
         f.Harness.Provider.Hang();
         f.Start();
         f.Controller.Execute(new SendMessage("go"));
-        for (int i = 0; i < 200 && f.Harness.Provider.Requests.Count == 0; i++) await Task.Delay(25, Token);
+        await Wait.UntilAsync(() => !(f.Harness.Provider.Requests.Count == 0), Token);
 
         var timeout = await f.Control.WaitAsync(f.Id, TimeSpan.FromMilliseconds(300), Token);
         Assert.Equal(("timeout", ExitCode.Timeout), (timeout.Outcome, timeout.ExitCode));
@@ -146,7 +146,7 @@ public class FullControlTests
         var run = new InteractiveRun(session, events, new PendingInput(), new RunLimits { MaxSteps = 1 }, null);
         var running = run.RunAsync("", "startup");
         var control = new SessionControl(h.Paths, h.Store);
-        for (int i = 0; i < 200 && !(await ReachableAsync(control, session.Id)); i++) await Task.Delay(25, Token);
+        await Wait.UntilAsync(async () => await ReachableAsync(control, session.Id), Token);
 
         var outcome = await control.SendAndWaitAsync(session.Id, "go", null, Token);
         Assert.Equal(("finished", ExitCode.Limit), (outcome.Outcome, outcome.ExitCode));
@@ -385,7 +385,7 @@ public class FullControlTests
         var run = new InteractiveRun(session, events, pending, new RunLimits(), null);
         var running = run.RunAsync("", "startup");
         var control = new SessionControl(h.Paths, h.Store);
-        for (int i = 0; i < 200 && !(await ReachableAsync(control, session.Id)); i++) await Task.Delay(25, Token);
+        await Wait.UntilAsync(async () => await ReachableAsync(control, session.Id), Token);
 
         // Alive and idle before any turn; a turn ends and it stays alive.
         Assert.Equal(SessionStatus.Idle, (await control.StatusAsync(session.Id, Token)).State);
@@ -422,7 +422,7 @@ public class FullControlTests
         var run = new InteractiveRun(session, events, new PendingInput(), new RunLimits(), null);
         var running = run.RunAsync("start", "startup");
         var control = new SessionControl(h.Paths, h.Store);
-        for (int i = 0; i < 200 && h.Provider.Requests.Count == 0; i++) await Task.Delay(25, Token);
+        await Wait.UntilAsync(() => !(h.Provider.Requests.Count == 0), Token);
 
         Assert.Equal(ControlTarget.Cancelled, await control.CancelAsync(session.Id, Token));
         var cancelled = await control.WaitAsync(session.Id, null, Token);
@@ -520,10 +520,13 @@ public class FullControlTests
         await empty.WaitForExitAsync(Token).WaitAsync(Patience, Token);
         Assert.Equal((2, true), (empty.ExitCode, (await empty.StandardError.ReadToEndAsync(Token)).Contains("no prompt on stdin")));
 
+        // With a prompt on stdin, so the option itself is what is refused.
         using var idle = StartKc(dir.Path, "run", "--idle-timeout", "5m");
+        await idle.StandardInput.WriteAsync("go");
         idle.StandardInput.Close();
         await idle.WaitForExitAsync(Token).WaitAsync(Patience, Token);
         Assert.Equal(2, idle.ExitCode);
+        Assert.Contains("--idle-timeout needs --cli-interactive", await idle.StandardError.ReadToEndAsync(Token));
     }
 
     [Fact]
