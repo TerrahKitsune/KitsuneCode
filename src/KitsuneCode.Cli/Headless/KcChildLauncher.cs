@@ -37,6 +37,7 @@ sealed class KcChildLauncher(Action<ProcessStartInfo>? configure = null) : IChil
         else { info.ArgumentList.Add("--cwd"); info.ArgumentList.Add(start.Folder); }
         if (start.Agent is { Length: > 0 } agent) { info.ArgumentList.Add("--agent"); info.ArgumentList.Add(agent); }
         if (start.Model is { Length: > 0 } model) { info.ArgumentList.Add("--model"); info.ArgumentList.Add(model); }
+        if (start.Title is { Length: > 0 } title) { info.ArgumentList.Add("--title"); info.ArgumentList.Add(title); }
 
         configure?.Invoke(info);
         var process = Process.Start(info) ?? throw new SessionException("The child process could not be started.");

@@ -77,6 +77,11 @@ static class RunCommand
 
         using (session)
         {
+            if (options.Title is { Length: > 0 } title && session.Info.Title.Length == 0)
+            {
+                session.Info.Title = title;
+                store.UpdateSession(session.Info);
+            }
             events.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
             if (options.Interactive)
             {
@@ -145,6 +150,8 @@ sealed class RunOptions
     public bool Interactive { get; private set; }
     /// <summary>The session that started this one with the session tools (an internal option, not in --help): the run ends when that session's process does.</summary>
     public string? Parent { get; private set; }
+    /// <summary>The title of a new session (an internal option, for children started with a title).</summary>
+    public string? Title { get; private set; }
     public TimeSpan? IdleTimeout { get; private set; }
 
     public static RunOptions Parse(string[] args)
@@ -176,6 +183,7 @@ sealed class RunOptions
                 case "--max-steps": options.Limits.MaxSteps = Count(Value(), "--max-steps"); break;
                 case "--cli-interactive": options.Interactive = true; break;
                 case "--parent": options.Parent = Value(); break;
+                case "--title": options.Title = Value(); break;
                 case "--idle-timeout":
                     options.IdleTimeout = Duration.TryParse(Value(), out var idle) ? idle : throw new UsageException("--idle-timeout takes a duration such as 30m, 90s or 2h.");
                     break;

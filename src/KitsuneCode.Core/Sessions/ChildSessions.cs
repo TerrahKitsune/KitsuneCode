@@ -5,7 +5,7 @@ using KitsuneCode.Core.Storage;
 namespace KitsuneCode.Core.Sessions;
 
 /// <summary>What starting a child needs: its parent, the folder, and either a new session's agent and model or a stored session to start again.</summary>
-public sealed record ChildStart(string ParentId, string Folder, string? Agent, string? Model, string? ResumeId);
+public sealed record ChildStart(string ParentId, string Folder, string? Agent, string? Model, string? ResumeId, string? Title = null);
 
 /// <summary>Starts a <c>kc run --cli-interactive --parent</c> process for the session tools and returns the child's session id once it has one.</summary>
 public interface IChildLauncher
@@ -38,17 +38,10 @@ public sealed class ChildSessions(string callerId, Func<string> folder, SessionC
     /// <summary>This session's children, oldest first.</summary>
     public IReadOnlyList<SessionInfo> List() => store.Children(callerId);
 
-    public void Rename(string id, string title)
-    {
-        var info = Child(id);
-        info.Title = title.Trim();
-        store.UpdateSession(info);
-    }
-
     /// <summary>Starts a new child and returns its id; the first message is the caller's to send.</summary>
-    public async Task<string> StartAsync(string? agent, string? model, CancellationToken cancellationToken)
+    public async Task<string> StartAsync(string? agent, string? model, string? title, CancellationToken cancellationToken)
     {
-        return await launcher.StartAsync(new ChildStart(callerId, folder(), agent, model, null), cancellationToken);
+        return await launcher.StartAsync(new ChildStart(callerId, folder(), agent, model, null, title), cancellationToken);
     }
 
     /// <summary>

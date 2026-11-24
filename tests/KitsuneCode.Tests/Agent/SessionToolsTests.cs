@@ -38,6 +38,7 @@ public class SessionToolsTests
             var session = start.ResumeId is { } resume
                 ? AgentSession.Resume(h.Services(), events, resume, start.Agent, start.Model, start.ParentId)
                 : AgentSession.Create(h.Services(), events, start.Folder, start.Agent, start.Model, start.ParentId);
+            if (start.Title is { } title) { session.Info.Title = title; h.Store.UpdateSession(session.Info); }
             lock (Pending) Pending[session.Id] = pending;
             var run = new InteractiveRun(session, events, pending, new RunLimits(), null, () => true);
             // The session closes when its run ends, as the process's `using` does, so its lock is released.
@@ -488,13 +489,14 @@ public class SessionToolsTests
         var children = parent.Children!;
         var control = new SessionControl(h.Paths, h.Store);
 
-        string id = await children.StartAsync(null, null, Token);
+        string id = await children.StartAsync(null, null, "Real child", Token);
         Assert.Equal(parent.Id, h.Store.GetSession(id)!.ParentId);
         Assert.True((await control.StatusAsync(id, Token)).Live);
         // A session nobody wrote to is not kept; session_start always sends a prompt, so this one gets one too (the model server is not there, and that is fine).
         await control.SendAsync(id, "hello", Token);
         for (int i = 0; i < 400 && !h.Store.GetSession(id)!.Started; i++) await Task.Delay(25, Token);
         Assert.True(h.Store.GetSession(id)!.Started);
+        Assert.Equal("Real child", h.Store.GetSession(id)!.Title); // the first message doesn't replace a title the parent chose
 
         await control.EndAsync(id, Token);
         Assert.False((await control.StatusAsync(id, Token)).Live);
@@ -510,7 +512,7 @@ public class SessionToolsTests
         using var h = new SessionHarness();
         h.ChildLauncher = new KcChildLauncher(info => RunKcDll(info, h));
         using var parent = h.NewSession();
-        var error = await Assert.ThrowsAsync<SessionException>(() => parent.Children!.StartAsync("no-such-agent", null, Token));
+        var error = await Assert.ThrowsAsync<SessionException>(() => parent.Children!.StartAsync("no-such-agent", null, null, Token));
         Assert.Contains("no-such-agent", error.Message);
     }
 }

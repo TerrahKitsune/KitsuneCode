@@ -86,13 +86,12 @@ public static class SessionTools
             string? agent = ToolArgs.OptionalString(input, "agent"), model = ToolArgs.OptionalString(input, "model");
             string? effort = ToolArgs.OptionalString(input, "effort"), title = ToolArgs.OptionalString(input, "title");
 
-            string id = await Children.StartAsync(agent, model, cancellationToken);
+            string id = await Children.StartAsync(agent, model, string.IsNullOrWhiteSpace(title) ? null : title.Trim(), cancellationToken);
             var control = Children.Control;
             try
             {
                 // Effort changes between turns, so it is set before the first message starts one.
                 if (!string.IsNullOrWhiteSpace(effort)) await control.SwitchAsync(id, ControlTarget.SwitchEffort, effort, cancellationToken);
-                if (!string.IsNullOrWhiteSpace(title)) Children.Rename(id, title);
                 await control.SendAsync(id, prompt, cancellationToken);
             }
             catch (SessionException e)
