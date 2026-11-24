@@ -28,16 +28,15 @@ public static class SessionTools
     ];
 
     /// <summary>One line naming what a child is waiting for, as <c>session_wait</c> and <c>session_list</c> show it.</summary>
-    internal static string PendingLine(PendingInfo p)
+    internal static string PendingLine(PendingInfo p) => $"  {p.Id} ({p.Kind}): {PendingText(p)}";
+
+    /// <summary>What a pending request asks, without its id.</summary>
+    internal static string PendingText(PendingInfo p) => p.Kind switch
     {
-        string what = p.Kind switch
-        {
-            PendingInfo.Permission => (string?)p.Details["reason"] ?? (string?)p.Details["tool"] ?? "a permission",
-            PendingInfo.Elicitation => $"{(string?)p.Details["server"]}: {(string?)p.Details["message"]}",
-            _ => string.Join(" | ", (p.Details["questions"] as JsonArray ?? []).Select(q => (string?)q?["question"])),
-        };
-        return $"  {p.Id} ({p.Kind}): {what}";
-    }
+        PendingInfo.Permission => (string?)p.Details["reason"] ?? (string?)p.Details["tool"] ?? "a permission",
+        PendingInfo.Elicitation => $"{(string?)p.Details["server"]}: {(string?)p.Details["message"]}",
+        _ => string.Join(" | ", (p.Details["questions"] as JsonArray ?? []).Select(q => (string?)q?["question"])),
+    };
 
     static string Brief(string? text, int max = 2000)
     {

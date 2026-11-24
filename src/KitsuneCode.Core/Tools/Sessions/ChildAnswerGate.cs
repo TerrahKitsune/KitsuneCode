@@ -41,7 +41,7 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
             : prefixes.Select(p => $"child|bash|{p}").ToList();
         if (keys.All(permissions.IsAlwaysAllowed)) return Verdict.Allowed;
 
-        string asked = SessionTools.PendingLine(pending).Trim();
+        string asked = SessionTools.PendingText(pending);
         string shown = $"Child {childId} ({childAgent ?? "unknown agent"}) asked {asked}";
         var input = JsonSerializer.SerializeToElement(new { child = childId, agent = childAgent, asked, coordinatorChose = elicitation ? "accept" : "allow", reason });
         string remembers = command is null ? $"{tool}" : string.Join(", ", prefixes.Select(p => $"`{p}`"));
