@@ -23,6 +23,9 @@ public interface ISessionStore : IDisposable
     /// <summary>Moves every session of <paramref name="oldFolder"/> to <paramref name="newFolder"/>; returns how many.</summary>
     int MoveFolder(string oldFolder, string newFolder);
 
+    /// <summary>The sessions started by <paramref name="parentId"/>, oldest first, started or not.</summary>
+    IReadOnlyList<SessionInfo> Children(string parentId);
+
     /// <summary>
     /// Marks the session live in process <paramref name="pid"/>. Returns the other live pid instead when another
     /// process that is still running holds it.
@@ -65,6 +68,8 @@ public sealed class SessionInfo
     public long Size { get; set; }
     /// <summary>True once a real (non-synthetic) message was sent in the session, so notes like the /cd one don't start it and /clear doesn't un-start it.</summary>
     public bool Started { get; set; }
+    /// <summary>The session that started this one as a child with the session tools, or null for a session a person started.</summary>
+    public string? ParentId { get; set; }
     /// <summary>The title, or a placeholder for a session without one.</summary>
     public string DisplayTitle => Title.Length > 0 ? Title : "(untitled)";
 }

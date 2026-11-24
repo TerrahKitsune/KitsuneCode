@@ -10,13 +10,13 @@ namespace KitsuneCode.Core.Agent;
 /// </summary>
 public static class EnvironmentBlock
 {
-    public static string Build(string workingFolder, string shellName, ModelConfig model, ProviderType provider, string? loadedModelName, DateTimeOffset now) => $"""
+    public static string Build(string workingFolder, string shellName, ModelConfig model, ProviderType provider, string? loadedModelName, DateTimeOffset now, string? startedBy = null) => $"""
         Date: {now:yyyy-MM-dd}
         Working folder: {workingFolder}
         System: {SystemName()}, shell: {shellName}
         Model: {ModelLine(model, provider, loadedModelName)}
         Git: {GitLine(workingFolder)}
-        """;
+        """ + (startedBy is null ? "" : $"\nStarted by: {startedBy}");
 
     /// <summary>
     /// The model's name, in order: the configured name, the model the llama.cpp server reports, the Anthropic model

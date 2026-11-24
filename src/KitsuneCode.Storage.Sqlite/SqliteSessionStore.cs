@@ -33,8 +33,8 @@ public sealed class SqliteSessionStore : ISessionStore
     {
         lock (_gate)
             Exec("""
-                INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at, last_agent, last_model, effort, live_pid)
-                VALUES ($id, $folder, $key, $title, $created, $used, $agent, $model, $effort, $pid)
+                INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at, last_agent, last_model, effort, live_pid, parent_id)
+                VALUES ($id, $folder, $key, $title, $created, $used, $agent, $model, $effort, $pid, $parent)
                 """, SessionParameters(s));
     }
 
@@ -43,7 +43,7 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate)
             Exec("""
                 UPDATE sessions SET folder = $folder, folder_key = $key, title = $title, last_used_at = max(last_used_at, $used),
-                    last_agent = $agent, last_model = $model, effort = $effort, live_pid = $pid
+                    last_agent = $agent, last_model = $model, effort = $effort, live_pid = $pid, parent_id = $parent
                 WHERE id = $id
                 """, SessionParameters(s));
     }
@@ -52,14 +52,14 @@ public sealed class SqliteSessionStore : ISessionStore
     [
         ("$id", s.Id), ("$folder", Folders.Normalize(s.Folder)), ("$key", Folders.Key(s.Folder)), ("$title", s.Title),
         ("$created", Timestamps.Utc(s.CreatedAt)), ("$used", Timestamps.Utc(s.LastUsedAt)), ("$agent", s.LastAgent), ("$model", s.LastModel),
-        ("$effort", s.ReasoningEffort), ("$pid", s.LivePid),
+        ("$effort", s.ReasoningEffort), ("$pid", s.LivePid), ("$parent", s.ParentId),
     ];
 
     const string SessionColumns = """
         s.id, s.folder, s.title, s.created_at, s.last_used_at, s.last_agent, s.last_model, s.effort, s.live_pid,
         (SELECT count(*) FROM messages m WHERE m.session_id = s.id),
         (SELECT coalesce(sum(length(p.text)), 0) FROM parts p JOIN messages m ON m.id = p.message_id WHERE m.session_id = s.id),
-        s.started
+        s.started, s.parent_id
         """;
 
     public SessionInfo? GetSession(string id)
@@ -90,8 +90,13 @@ public sealed class SqliteSessionStore : ISessionStore
     {
         Id = r.GetString(0), Folder = r.GetString(1), Title = r.GetString(2), CreatedAt = Timestamps.ParseUtc(r.GetString(3)),
         LastUsedAt = Timestamps.ParseUtc(r.GetString(4)), LastAgent = Str(r, 5), LastModel = Str(r, 6), ReasoningEffort = Str(r, 7),
-        LivePid = r.IsDBNull(8) ? null : r.GetInt32(8), MessageCount = r.GetInt32(9), Size = r.GetInt64(10), Started = r.GetInt32(11) != 0,
+        LivePid = r.IsDBNull(8) ? null : r.GetInt32(8), MessageCount = r.GetInt32(9), Size = r.GetInt64(10), Started = r.GetInt32(11) != 0, ParentId = Str(r, 12),
     };
+
+    public IReadOnlyList<SessionInfo> Children(string parentId)
+    {
+        lock (_gate) return Query($"SELECT {SessionColumns} FROM sessions s WHERE s.parent_id = $p ORDER BY s.created_at", ReadSession, ("$p", parentId));
+    }
 
     public void DeleteSession(string id)
     {

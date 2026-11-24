@@ -87,6 +87,9 @@ public sealed partial class AgentSession : IDisposable
     public SessionPermissions Permissions { get; } = new();
     /// <summary>The files the model has read or written, kept with the session so a resume counts them as read.</summary>
     public FileReadTracker FilesRead { get; }
+
+    /// <summary>Set while the session runs as a child of another (<c>kc run --parent</c>): the environment block names the parent, and the session tools are not offered.</summary>
+    public string? ParentSessionId { get; init; }
     public McpServers Mcp { get; }
     public HookRunner Hooks { get; private set; } = null!;
     /// <summary>What SessionStart hooks added; sent after the system prompt.</summary>
@@ -105,11 +108,12 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>Starts a new session in <paramref name="folder"/>.</summary>
-    public static AgentSession Create(SessionServices services, IRunEventSink sink, string folder, string? agent, string? model)
+    /// <param name="parentId">The session that starts this one as a child (the session tools); recorded, and named in the environment block.</param>
+    public static AgentSession Create(SessionServices services, IRunEventSink sink, string folder, string? agent, string? model, string? parentId = null)
     {
-        var info = new SessionInfo { Id = Ids.NewSession(), Folder = Folders.Normalize(folder) };
+        var info = new SessionInfo { Id = Ids.NewSession(), Folder = Folders.Normalize(folder), ParentId = parentId };
         services.Store.CreateSession(info);
-        var session = new AgentSession(services, info, sink, []);
+        var session = new AgentSession(services, info, sink, []) { ParentSessionId = parentId };
         session.Claim();
         try
         {
@@ -126,10 +130,12 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>Opens a stored session; refused when another live process has it.</summary>
-    public static AgentSession Resume(SessionServices services, IRunEventSink sink, string sessionId, string? agent, string? model)
+    /// <param name="parentId">Set when the session's parent starts it again as its child; a session a person opens has no parent line.</param>
+    public static AgentSession Resume(SessionServices services, IRunEventSink sink, string sessionId, string? agent, string? model, string? parentId = null)
     {
         var info = services.Store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
-        var session = new AgentSession(services, info, sink, [.. services.Store.Messages(sessionId)]);
+        if (parentId is not null) info.ParentId = parentId;
+        var session = new AgentSession(services, info, sink, [.. services.Store.Messages(sessionId)]) { ParentSessionId = parentId };
         session.FilesRead.Restore(services.Store.FileReads(sessionId));
         session.Claim();
         try
@@ -680,9 +686,17 @@ public sealed partial class AgentSession : IDisposable
             var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
             Environment = Agent.Config.Environment
                 ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
-                    _services.Config.App.Providers[ModelConfig.Provider].Type, loadedName, DateTimeOffset.Now)
+                    _services.Config.App.Providers[ModelConfig.Provider].Type, loadedName, DateTimeOffset.Now, StartedByLine())
                 : null;
         }
+    }
+
+    /// <summary>The "started by" line of a child session: who its user messages and its questions and permission requests come from and go to.</summary>
+    string? StartedByLine()
+    {
+        if (ParentSessionId is not { } parent) return null;
+        string agent = _services.Store.GetSession(parent)?.LastAgent ?? "unknown agent";
+        return $"session {parent} (agent {agent}) started this session. Its messages arrive as your user messages; your questions and permission requests go to it, not to a person.";
     }
 
     /// <summary>The system prompt as sent: the agent's, what SessionStart hooks added, then the environment block.</summary>

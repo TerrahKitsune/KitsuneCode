@@ -78,7 +78,11 @@ static class RunCommand
         using (session)
         {
             events.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
-            if (options.Interactive) return await new InteractiveRun(session, events, pending!, options.Limits, options.IdleTimeout).RunAsync(prompt, options.Resume is not null ? "resume" : "startup");
+            if (options.Interactive)
+            {
+                Func<bool>? parentAlive = options.Parent is { } parent ? () => SessionLock.IsHeld(paths.SessionLogDir(parent)) : null;
+                return await new InteractiveRun(session, events, pending!, options.Limits, options.IdleTimeout, parentAlive).RunAsync(prompt, options.Resume is not null ? "resume" : "startup");
+            }
             using var control = StartControl(session, events, cancel);
             // The run waits for SessionStart itself, so a Ctrl+C during the hooks ends as a cancelled run (130).
             _ = session.StartAsync(options.Resume is not null ? "resume" : "startup", cancel.Token);
@@ -110,10 +114,10 @@ static class RunCommand
             string id = resume == RunOptions.Latest
                 ? store.ListSessions(options.Cwd).FirstOrDefault()?.Id ?? throw new SessionException($"No session to continue in {options.Cwd}.")
                 : resume;
-            return AgentSession.Resume(services, sink, id, options.Agent, options.Model);
+            return AgentSession.Resume(services, sink, id, options.Agent, options.Model, options.Parent);
         }
         if (!Directory.Exists(options.Cwd)) throw new SessionException($"Folder {options.Cwd} does not exist.");
-        return AgentSession.Create(services, sink, options.Cwd, options.Agent, options.Model);
+        return AgentSession.Create(services, sink, options.Cwd, options.Agent, options.Model, options.Parent);
     }
 }
 
@@ -139,6 +143,8 @@ sealed class RunOptions
     public string Elicitation { get; private set; } = "decline";
     /// <summary>Stay alive between turns and wait for kc send, kc answer and kc end.</summary>
     public bool Interactive { get; private set; }
+    /// <summary>The session that started this one with the session tools (an internal option, not in --help): the run ends when that session's process does.</summary>
+    public string? Parent { get; private set; }
     public TimeSpan? IdleTimeout { get; private set; }
 
     public static RunOptions Parse(string[] args)
@@ -169,6 +175,7 @@ sealed class RunOptions
                     break;
                 case "--max-steps": options.Limits.MaxSteps = Count(Value(), "--max-steps"); break;
                 case "--cli-interactive": options.Interactive = true; break;
+                case "--parent": options.Parent = Value(); break;
                 case "--idle-timeout":
                     options.IdleTimeout = Duration.TryParse(Value(), out var idle) ? idle : throw new UsageException("--idle-timeout takes a duration such as 30m, 90s or 2h.");
                     break;
@@ -176,6 +183,7 @@ sealed class RunOptions
             }
         }
         if (options.IdleTimeout is not null && !options.Interactive) throw new UsageException("--idle-timeout needs --cli-interactive.");
+        if (options.Parent is not null && !options.Interactive) throw new UsageException("--parent needs --cli-interactive.");
         return options;
     }
 

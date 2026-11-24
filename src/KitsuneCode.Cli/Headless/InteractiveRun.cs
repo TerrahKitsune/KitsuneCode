@@ -20,6 +20,9 @@ sealed class InteractiveRun
     readonly PendingInput _pending;
     readonly RunLimits _limits;
     readonly TimeSpan? _idleTimeout;
+    readonly Func<bool>? _parentAlive;
+    DateTime _parentCheckedAt = DateTime.UtcNow;
+    public static readonly TimeSpan ParentCheckEvery = TimeSpan.FromSeconds(3);
     readonly CancellationTokenSource _end = new();
     readonly Lock _gate = new();
     CancellationTokenSource? _turnCancel;
@@ -29,8 +32,10 @@ sealed class InteractiveRun
     /// <summary>Set once the run is shutting down, under the gate: no turn may start after the last one has been collected.</summary>
     bool _closing;
 
-    public InteractiveRun(AgentSession session, EventBroadcaster events, PendingInput pending, RunLimits limits, TimeSpan? idleTimeout)
+    /// <param name="parentAlive">For a child of another session: says whether the parent is still there; the run ends, as <c>kc end</c> does, when it isn't.</param>
+    public InteractiveRun(AgentSession session, EventBroadcaster events, PendingInput pending, RunLimits limits, TimeSpan? idleTimeout, Func<bool>? parentAlive = null)
     {
+        _parentAlive = parentAlive;
         _session = session;
         _events = events;
         _pending = pending;
@@ -134,6 +139,15 @@ sealed class InteractiveRun
         {
             try { await Task.Delay(200, _end.Token); }
             catch (OperationCanceledException) { break; }
+            if (_parentAlive is not null && DateTime.UtcNow - _parentCheckedAt >= ParentCheckEvery)
+            {
+                _parentCheckedAt = DateTime.UtcNow;
+                if (!_parentAlive())
+                {
+                    _session.Notify("The session that started this one has ended: ending.");
+                    break;
+                }
+            }
             if (_idleTimeout is not { } limit || Running || _pending.List().Count > 0) continue;
             DateTime since;
             lock (_gate) since = _idleSince;
