@@ -40,6 +40,7 @@ static class Help
           3    a run limit was reached
           4    kc wait / kc send --wait: the session is waiting for input (see kc pending)
           5    kc wait / kc send --wait: the --timeout ran out
+          6    the run ended with finish "context": the context is full and compaction can't make room
           130  the turn was cancelled (Esc Esc, kc cancel, Ctrl+C in kc run)
         """;
 }

@@ -105,20 +105,31 @@ public sealed partial class AgentSession
         _ => 0,
     });
 
-    /// <summary>Set when automatic compaction can't help in this run (nothing to compact, or it failed <see cref="MaxCompactionFailures"/> times in a row), so it isn't retried on every step.</summary>
+    /// <summary>Set when automatic compaction failed <see cref="MaxCompactionFailures"/> times in a row, so it isn't retried on every step.</summary>
     bool _autoCompactionPaused;
     int _autoCompactionFailures;
 
     public const int MaxCompactionFailures = 3;
 
+    /// <summary>The share of the context (by size) that compacting a turn in progress must free, or fewer steps are kept.</summary>
+    const double MinFreedShare = 0.2;
+
     /// <summary>The usage <see cref="UsageRecord.Purpose"/> of a summary request that did not produce the summary.</summary>
     public const string CompactionPurpose = "compaction";
     const string TextOnlyReminder = "Reply with the summary as plain text only. Do not call any tool.";
 
+    /// <summary>The message count at which an automatic compaction found nothing to compact; it looks again once the turn has grown.</summary>
+    int _skippedAtMessages = -1;
+    bool _skipNoticed;
+
     void Skip(string trigger, string why)
     {
-        if (trigger == "auto") _autoCompactionPaused = true;
-        Notify(why);
+        if (trigger != "auto") { Notify(why); return; }
+        _skippedAtMessages = MessageCount;
+        // One notice per run; the later ones go to the log.
+        if (_skipNoticed) Log.Write(why);
+        else Notify(why);
+        _skipNoticed = true;
     }
 
     /// <summary>
@@ -139,7 +150,7 @@ public sealed partial class AgentSession
 
     async Task CompactIfNeededAsync(Totals totals, CancellationToken cancellationToken)
     {
-        if (_autoCompactionPaused || ContextWindow is not { } window || ContextEstimate < CompactAt * window) return;
+        if (_autoCompactionPaused || _skippedAtMessages == MessageCount || ContextWindow is not { } window || ContextEstimate < CompactAt * window) return;
         try { await CompactAsync("auto", cancellationToken, totals); }
         catch (ProviderException e) { CompactionFailed("auto", $"Compaction failed: {e.Message}. The history is kept as it is."); }
     }
@@ -226,6 +237,7 @@ public sealed partial class AgentSession
         if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true, source: "compaction");
         _autoCompactionFailures = 0;
         _autoCompactionPaused = false;
+        _skippedAtMessages = -1;
         RefreshEnvironment();
         await StartAsync("compact", cancellationToken);
         _contextTokens = 0;
@@ -253,8 +265,17 @@ public sealed partial class AgentSession
             if (context[i].Role == Role.User && !context[i].Synthetic && context[i].Seq > 0) prompt = i;
         if (prompt < 0) return null;
         var steps = Enumerable.Range(prompt + 1, context.Count - prompt - 1).Where(i => context[i].Role == Role.Assistant).ToList();
+        // The last KeepSteps steps stay, unless that leaves too little to summarize: a few big tool results can be most of the
+        // context, and keeping them whole would free nothing. Then fewer stay, down to the last step.
         int keep = Math.Max(1, Agent.Config.Compaction.KeepSteps);
-        int keepFrom = steps.Count > keep ? steps[^keep] : prompt + 1;
+        long total = context.Sum(MessageChars);
+        int kept = Math.Min(keep, steps.Count);
+        for (; kept > 1; kept--)
+        {
+            long freed = context.Take(steps[steps.Count - kept]).Sum(MessageChars);
+            if (freed >= total * MinFreedShare) break;
+        }
+        int keepFrom = kept > 0 ? steps[steps.Count - kept] : prompt + 1;
         int first = LastCompaction is null ? 0 : 1;
         bool somethingNew = Enumerable.Range(first, Math.Max(0, keepFrom - first)).Any(i => i != prompt);
         return somethingNew ? (keepFrom, prompt) : null;

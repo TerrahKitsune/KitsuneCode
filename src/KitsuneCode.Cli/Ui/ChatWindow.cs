@@ -167,7 +167,7 @@ sealed partial class ChatWindow : Window
                 _sessionOutputTokens += u.Usage.OutputTokens;
                 break;
             case RunDone done:
-                SetWorking(false, done.Finish switch { "cancelled" => "Cancelled", "error" => "Failed", "limit" => "Stopped at a limit", _ => "Ready" });
+                SetWorking(false, done.Finish switch { "cancelled" => "Cancelled", "error" => "Failed", "limit" => "Stopped at a limit", "context" => "Context full", _ => "Ready" });
                 if (done.Finish == "cancelled") Notice("⨯ Cancelled");
                 break;
         }

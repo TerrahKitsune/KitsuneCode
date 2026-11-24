@@ -43,6 +43,8 @@ public static class ExitCode
     public const int InputPending = 4;
     /// <summary><c>kc wait</c> and <c>kc send --wait</c>: the timeout ran out first.</summary>
     public const int Timeout = 5;
+    /// <summary>The run ended because the context is full and compaction can't make room (finish reason <c>context</c>).</summary>
+    public const int Context = 6;
     public const int Cancelled = 130;
 }
 
@@ -274,6 +276,8 @@ public sealed partial class AgentSession : IDisposable
         }
         _autoCompactionPaused = false;
         _autoCompactionFailures = 0;
+        _skippedAtMessages = -1;
+        _skipNoticed = false;
         lock (_queued) _queueClosed = false;
         try
         {
@@ -293,12 +297,20 @@ public sealed partial class AgentSession : IDisposable
                 catch (ProviderException e) when (e.Kind == ProviderErrorKind.ContextOverflow)
                 {
                     Log.Write("context overflow; compacting and retrying once", e);
-                    if (!await CompactAsync("overflow", token, totals)) throw;
+                    if (!await CompactAsync("overflow", token, totals)) throw new ContextFullException(e.Message);
                     if (totals.Steps >= effective.MaxSteps) throw new LimitReachedException("maxSteps");
                     totals.Steps++;
-                    reply = await CallModelAsync(totals, token);
+                    try { reply = await CallModelAsync(totals, token); }
+                    catch (ProviderException again) when (again.Kind == ProviderErrorKind.ContextOverflow) { throw new ContextFullException(again.Message); }
                 }
                 finish = reply.Finish ?? "stop";
+                if (finish == "length" && !reply.ToolCalls.Any() && FilledContextWindow())
+                {
+                    // Cut off by the window, not by the output limit: the same as an overflow, compact and carry on.
+                    Log.Write("the reply was cut off by the context window; compacting");
+                    if (!await CompactAsync("overflow", token, totals)) throw new ContextFullException("The reply was cut off because the context window is full.");
+                    continue;
+                }
                 if (finish == "length" && !reply.ToolCalls.Any() && TryRetryAfterOutputLimit(reply)) continue;
                 if (reply.ToolCalls.Any())
                 {
@@ -339,6 +351,12 @@ public sealed partial class AgentSession : IDisposable
         catch (LimitReachedException e)
         {
             return Limit(e.Limit);
+        }
+        catch (ContextFullException e)
+        {
+            Log.Write("context full: " + e.Message);
+            _sink.Emit(new RunError($"The context is full and compaction can't make room: {e.Message}", false));
+            return Done("context", ExitCode.Context);
         }
         catch (ProviderException e)
         {
@@ -874,6 +892,12 @@ public sealed partial class AgentSession : IDisposable
         MaxToolCalls = overrides?.MaxToolCalls ?? Agent.Config.Limits.MaxToolCalls,
         MaxSteps = overrides?.MaxSteps ?? Agent.Config.Limits.MaxSteps,
     };
+
+    /// <summary>The context is full and compacting didn't help (or was already tried): the run ends with finish <c>context</c>.</summary>
+    sealed class ContextFullException(string message) : Exception(message);
+
+    /// <summary>Whether the last reply used up the context window: prompt and output together reach it.</summary>
+    bool FilledContextWindow() => ContextWindow is { } window && LastUsage is { } u && u.PromptTokens + u.OutputTokens >= window * 0.99;
 
     sealed class LimitReachedException(string limit) : Exception($"Run limit {limit} reached.")
     {
