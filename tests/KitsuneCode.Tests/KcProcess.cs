@@ -7,6 +7,26 @@ static class KcProcess
 {
     static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
 
+    /// <summary>Like <see cref="RunAsync"/>, with what kc wrote to stderr as well.</summary>
+    public static async Task<(int Exit, string Output, string Error)> RunWithErrorsAsync(string profile, string? home, params string[] args)
+    {
+        var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), .. args])
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+            WorkingDirectory = profile,
+        };
+        start.Environment["USERPROFILE"] = profile;
+        start.Environment["HOME"] = profile;
+        if (home is null) start.Environment.Remove("KITSUNECODE_HOME");
+        else start.Environment["KITSUNECODE_HOME"] = home;
+        using var kc = Process.Start(start)!;
+        kc.StandardInput.Close();
+        var error = kc.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+        string output = await kc.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await kc.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(Patience, TestContext.Current.CancellationToken);
+        return (kc.ExitCode, output, await error);
+    }
+
     public static async Task<(int Exit, string Output)> RunAsync(string profile, string? home, params string[] args)
     {
         var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), .. args])

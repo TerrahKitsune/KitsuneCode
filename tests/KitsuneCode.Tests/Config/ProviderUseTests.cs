@@ -1,0 +1,273 @@
+using System.Net;
+using System.Text.Json.Nodes;
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Tests.Agent;
+
+namespace KitsuneCode.Tests.Config;
+
+/// <summary>A model that is gone or disabled falls back to the default; the model list; the CLI.</summary>
+public class ProviderUseTests
+{
+    static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    static void AddOther(KitsunePaths paths)
+    {
+        string text = File.ReadAllText(paths.ConfigFile).Replace("\"models\": {", "\"models\": { \"other\": { \"provider\": \"llama\", \"id\": \"other-id\", \"contextWindow\": 1000 },");
+        File.WriteAllText(paths.ConfigFile, text);
+    }
+
+    static string Fallback(RecordingSink sink, string model) =>
+        sink.Of<Notice>().Select(n => n.Message).Single(m => m.StartsWith($"Model '{model}' is not available"));
+
+    [Fact]
+    public void An_agents_model_that_is_disabled_or_gone_gives_the_default_model_with_a_notice()
+    {
+        using var h = new SessionHarness(paths =>
+        {
+            AddOther(paths);
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "picky.json"), """{ "name": "picky", "model": "other" }""");
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "lost.json"), """{ "name": "lost", "model": "nowhere" }""");
+        });
+        new ProviderStore(h.Paths).SetDisabled("other", true);
+
+        using var disabled = h.NewSession("picky");
+        Assert.Equal("local", disabled.Model.Name);
+        Assert.Contains("using the default model 'local'", Fallback(h.Sink, "other"));
+        using var gone = h.NewSession("lost");
+        Assert.Equal("local", gone.Model.Name);
+        Assert.Contains("using the default model 'local'", Fallback(h.Sink, "nowhere"));
+    }
+
+    [Fact]
+    public void The_model_option_names_a_disabled_model_and_the_default_takes_its_place_with_a_notice()
+    {
+        using var h = new SessionHarness(AddOther);
+        new ProviderStore(h.Paths).SetDisabled("other", true);
+
+        using var session = h.NewSession(model: "other");
+
+        Assert.Equal("local", session.Model.Name);
+        Assert.Contains("'other'", Fallback(h.Sink, "other"));
+    }
+
+    [Fact]
+    public async Task A_resumed_session_whose_model_was_disabled_since_continues_on_the_default_model_with_a_notice()
+    {
+        using var h = new SessionHarness(AddOther);
+        h.Provider.Text("hi");
+        string id;
+        using (var first = h.NewSession(model: "other"))
+        {
+            Assert.Equal("other", first.Model.Name);
+            await first.RunAsync("hello", Token);
+            id = first.Id;
+        }
+        new ProviderStore(h.Paths).SetDisabled("other", true);
+
+        using var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null);
+
+        Assert.Equal("local", resumed.Model.Name);
+        Assert.Contains("'other'", Fallback(h.Sink, "other"));
+    }
+
+    [Fact]
+    public void Switching_to_a_disabled_model_is_refused_and_an_enabled_one_works()
+    {
+        using var h = new SessionHarness(AddOther);
+        using var session = h.NewSession();
+        session.SwitchModel("other");
+        Assert.Equal("other", session.Model.Name);
+
+        new ProviderStore(h.Paths).SetDisabled("other", true);
+        var stale = h.Services();
+        using var again = AgentSession.Create(stale, h.Sink, h.Folder, null, null);
+        var e = Assert.Throws<SessionException>(() => again.SwitchModel("other"));
+        Assert.Contains("not available", e.Message);
+        Assert.Equal("local", again.Model.Name);
+    }
+
+    [Fact]
+    public void A_session_with_no_model_at_all_says_how_to_add_one()
+    {
+        using var dir = new TempDir();
+        var paths = new KitsunePaths(dir.Path);
+        Core.Setup.FirstRunSetup.Ensure(paths, () => new ShellConfig { Kind = ShellKind.Bash, Path = "bash" });
+        var services = new SessionServices { Config = ConfigLoader.Load(paths), Store = new Storage_(paths).Store, Providers = new ScriptedProvider(), Tools = (_, _) => new KitsuneCode.Core.Tools.ToolBox([]) };
+        var e = Assert.Throws<SessionException>(() => AgentSession.Create(services, new RecordingSink(), dir.Path, null, null));
+        Assert.Contains("/providers", e.Message);
+        services.Store.Dispose();
+    }
+
+    sealed class Storage_(KitsunePaths paths)
+    {
+        public KitsuneCode.Storage.Sqlite.SqliteSessionStore Store { get; } = new(paths.Database);
+    }
+
+    // ---- the model list
+
+    sealed class FakeServer(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        public List<HttpRequestMessage> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return Task.FromResult(answer(request));
+        }
+    }
+
+    static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
+
+    const string Key = "sk-list-KEY-555";
+
+    [Fact]
+    public async Task An_openai_list_is_asked_with_a_bearer_key_and_gives_the_ids_in_order()
+    {
+        using var dir = new TempDir();
+        var server = new FakeServer(_ => Json("""{ "data": [ { "id": "zeta" }, { "id": "alpha", "object": "model" } ] }"""));
+        var provider = new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "https://cloud/v1/", ApiKey = SecretRef.Parse("{file:" + dir.File("k.txt", Key) + "}") };
+
+        var list = await ModelLister.ListAsync(new HttpClient(server), provider, Token);
+
+        Assert.Equal(["alpha", "zeta"], list.Ids);
+        Assert.Null(list.Problem);
+        var request = Assert.Single(server.Requests);
+        Assert.Equal("https://cloud/v1/models", request.RequestUri!.ToString());
+        Assert.Equal($"Bearer {Key}", request.Headers.Authorization!.ToString());
+    }
+
+    [Fact]
+    public async Task An_anthropic_list_is_asked_with_x_api_key_and_the_version_header()
+    {
+        var server = new FakeServer(_ => Json("""{ "data": [ { "id": "claude-sonnet-5-5", "type": "model" } ], "has_more": false }"""));
+        string name = "KC_TEST_LIST_" + Guid.NewGuid().ToString("N")[..8];
+        Environment.SetEnvironmentVariable(name, Key);
+        try
+        {
+            var provider = new ProviderConfig { Type = ProviderType.Anthropic, ApiKey = SecretRef.Parse("{env:" + name + "}") };
+            var list = await ModelLister.ListAsync(new HttpClient(server), provider, Token);
+
+            Assert.Equal(["claude-sonnet-5-5"], list.Ids);
+            var request = Assert.Single(server.Requests);
+            Assert.StartsWith("https://api.anthropic.com/v1/models", request.RequestUri!.ToString());
+            Assert.Equal(Key, request.Headers.GetValues("x-api-key").Single());
+            Assert.Equal("2023-06-01", request.Headers.GetValues("anthropic-version").Single());
+            Assert.Null(request.Headers.Authorization);
+        }
+        finally { Environment.SetEnvironmentVariable(name, null); }
+    }
+
+    [Fact]
+    public async Task A_provider_without_a_list_gives_a_reason_without_the_key_so_the_menu_can_offer_add_by_id()
+    {
+        using var dir = new TempDir();
+        var provider = new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "https://cloud/v1", ApiKey = SecretRef.Parse("{file:" + dir.File("k.txt", Key) + "}") };
+
+        var notFound = await ModelLister.ListAsync(new HttpClient(new FakeServer(_ => new HttpResponseMessage(HttpStatusCode.NotFound))), provider, Token);
+        Assert.Null(notFound.Ids);
+        Assert.Equal("HTTP 404", notFound.Problem);
+
+        var noData = await ModelLister.ListAsync(new HttpClient(new FakeServer(_ => Json("""{ "oops": 1 }"""))), provider, Token);
+        Assert.Null(noData.Ids);
+
+        var missingKey = new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "https://cloud/v1", ApiKey = SecretRef.Parse("{file:" + dir.Combine("nope.txt") + "}") };
+        var noKey = await ModelLister.ListAsync(new HttpClient(new FakeServer(_ => Json("{}"))), missingKey, Token);
+        Assert.Null(noKey.Ids);
+        Assert.DoesNotContain(Key, noKey.Problem);
+    }
+
+    // ---- the CLI
+
+    static string Prepare(TempDir dir, bool withOther = false)
+    {
+        string home = dir.Combine("home");
+        var paths = new KitsunePaths(home);
+        Core.Setup.FirstRunSetup.Ensure(paths, () => new ShellConfig { Kind = ShellKind.Bash, Path = "bash" });
+        TestProviders.Bootstrap(paths);
+        if (withOther) new ProviderStore(paths).AddModel("llama", "other", new ModelEntry("o"));
+        return home;
+    }
+
+    [Fact]
+    public async Task Kc_providers_json_lists_providers_models_enabled_default_and_the_file()
+    {
+        using var dir = new TempDir();
+        string home = Prepare(dir, withOther: true);
+        new ProviderStore(new KitsunePaths(home)).SetDisabled("other", true);
+        File.WriteAllText(Path.Combine(home, "providers", "hand.jsonc"), "// by hand\n{ \"connection\": { \"type\": \"anthropic\" }, \"models\": { \"hm\": { \"id\": \"h\" } } }");
+
+        var (exit, output, _) = await KcProcess.RunWithErrorsAsync(dir.Path, home, "providers", "--json");
+
+        Assert.Equal(0, exit);
+        var json = JsonNode.Parse(output)!;
+        Assert.Equal(1, (int)json["formatVersion"]!);
+        Assert.Equal("local", (string?)json["defaultModel"]);
+        var providers = json["providers"]!.AsArray().ToDictionary(p => (string)p!["name"]!);
+        Assert.False((bool)providers["llama"]!["readOnly"]!);
+        Assert.True((bool)providers["hand"]!["readOnly"]!);
+        Assert.EndsWith("hand.jsonc", (string)providers["hand"]!["file"]!);
+        var models = providers["llama"]!["models"]!.AsArray().ToDictionary(m => (string)m!["key"]!);
+        Assert.True((bool)models["local"]!["enabled"]!);
+        Assert.True((bool)models["local"]!["default"]!);
+        Assert.False((bool)models["other"]!["enabled"]!);
+        Assert.False((bool)models["other"]!["default"]!);
+        Assert.Equal("anthropic", (string?)providers["hand"]!["type"]);
+
+        var (textExit, text, _) = await KcProcess.RunWithErrorsAsync(dir.Path, home, "providers");
+        Assert.Equal(0, textExit);
+        Assert.Contains("llama", text);
+        Assert.Contains("hand.jsonc, read only", text);
+        Assert.Contains("other", text);
+        Assert.DoesNotContain("api-key", text);
+    }
+
+    [Fact]
+    public async Task Kc_models_disable_and_enable_toggle_a_model_the_default_and_a_jsonc_file_are_refused()
+    {
+        using var dir = new TempDir();
+        string home = Prepare(dir, withOther: true);
+        File.WriteAllText(Path.Combine(home, "providers", "hand.jsonc"), "// by hand\n{ \"connection\": { \"type\": \"anthropic\" }, \"models\": { \"hm\": { \"id\": \"h\" } } }");
+
+        var disabled = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "other");
+        Assert.Equal(0, disabled.Exit);
+        Assert.False(ConfigLoader.Load(new KitsunePaths(home)).App.IsAvailable("other"));
+        var enabled = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "enable", "other");
+        Assert.Equal(0, enabled.Exit);
+        Assert.True(ConfigLoader.Load(new KitsunePaths(home)).App.IsAvailable("other"));
+
+        var theDefault = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "local");
+        Assert.Equal(1, theDefault.Exit);
+        Assert.Contains("default model", theDefault.Error);
+        var hand = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "hm");
+        Assert.Equal(1, hand.Exit);
+        Assert.Contains("hand.jsonc has comments: edit it by hand, or rename it to .json to manage it here", hand.Error);
+        var unknown = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "ghost");
+        Assert.Equal(1, unknown.Exit);
+        Assert.Equal(2, (await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "toggle", "x")).Exit);
+    }
+
+    [Fact]
+    public async Task A_headless_run_with_no_providers_stops_with_the_message_and_the_one_time_move_happens_in_the_real_kc()
+    {
+        using var empty = new TempDir();
+        var none = await KcProcess.RunWithErrorsAsync(empty.Path, empty.Combine("home"), "run", "--cli-interactive");
+        Assert.Equal(2, none.Exit);
+        Assert.Contains("no providers: run kc to add one, or add providers/<name>.json", none.Error);
+
+        using var old = new TempDir();
+        string home = old.Combine("home");
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, "config.json"), """
+            { "providers": { "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:1/v1" } },
+              "models": { "local": { "provider": "llama", "id": "local" } }, "defaults": { "model": "local" } }
+            """);
+        var listed = await KcProcess.RunWithErrorsAsync(old.Path, home, "providers");
+        Assert.Equal(0, listed.Exit);
+        Assert.Contains("local", listed.Output);
+        Assert.True(File.Exists(Path.Combine(home, "providers", "llama.json")));
+        Assert.True(File.Exists(Path.Combine(home, "config.json.bak")));
+    }
+}
