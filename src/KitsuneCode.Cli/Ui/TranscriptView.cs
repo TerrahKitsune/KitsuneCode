@@ -191,6 +191,10 @@ sealed class TranscriptView : View
         SetNeedsDraw();
     }
 
+    public void ScrollToStart() { _follow = false; _scroll = 0; Changed(); }
+
+    public void ScrollToEnd() { _follow = true; Changed(); }
+
     public void Scroll(int delta)
     {
         int max = Math.Max(0, _lines.Count - Viewport.Height);

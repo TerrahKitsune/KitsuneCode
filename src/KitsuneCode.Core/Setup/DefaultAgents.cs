@@ -51,6 +51,7 @@ public static class DefaultAgents
         {
           "name": "build",
           "description": "Default agent with all built-in tools",
+          "color": "#5fafff",
           "systemPrompt": {{Quote(BuildPrompt)}},
           "contextFiles": ["AGENTS.md"],
           "tools": {
@@ -69,6 +70,7 @@ public static class DefaultAgents
         {
           "name": "coordinator",
           "description": "Starts and manages other sessions in the project; no edit, no bash",
+          "color": "#c792ea",
           "systemPrompt": {{Quote(CoordinatorPrompt)}},
           "contextFiles": ["AGENTS.md"],
           "tools": {
@@ -85,6 +87,7 @@ public static class DefaultAgents
         {
           "name": "plan",
           "description": "Read-only planning agent",
+          "color": "#ffaf5f",
           "systemPrompt": {{Quote(PlanPrompt)}},
           "contextFiles": ["AGENTS.md"],
           "tools": { "read": "allow", "list": "allow", "glob": "allow", "grep": "allow", "webfetch": "allow", "websearch": "allow", "question": "allow", "subagent": "allow" }

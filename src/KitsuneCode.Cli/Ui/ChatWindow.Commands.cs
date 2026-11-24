@@ -55,8 +55,8 @@ sealed partial class ChatWindow
         return true;
     }
 
-    const string Keys = "Keys: Enter sends · Shift+Enter new line · Ctrl+V or terminal paste · Tab switches transcript/input · " +
-        "↑↓ pick a block, Enter/Space or click toggles · drag selects and copies, Ctrl+C copies · PgUp/PgDn/wheel scroll · Esc Esc cancels · " +
+    const string Keys = "Keys: Enter sends · Shift+Enter new line · Ctrl+V or terminal paste · Tab / Shift+Tab next / previous agent · Ctrl+T moves into the transcript (Esc or Ctrl+T back) · " +
+        "in the transcript ↑↓ pick a block, Enter/Space toggles; a click on a tool or thinking row toggles it · drag selects and copies, Ctrl+C copies · PgUp/PgDn/wheel/Ctrl+Home/Ctrl+End scroll · Esc Esc cancels · " +
         "a leading space sends text that starts with /";
 
     void Command(string text)
@@ -128,12 +128,25 @@ sealed partial class ChatWindow
         return true;
     }
 
+    /// <summary>The agents in the order the picker lists them (and Tab cycles through them).</summary>
+    List<string> AgentNames() => [.. _host.Config.Agents.Values.OrderBy(a => a.Name).Select(a => a.Name)];
+
+    /// <summary>Tab and Shift+Tab: switches to the next or previous agent as <c>/agent</c> does, between turns only.</summary>
+    void CycleAgent(int direction)
+    {
+        if (RefuseWhileRunning()) return;
+        var session = _host.Session!;
+        if (session.ParentSessionId is not null) { Notice("This session was started by another; its agent can't be switched."); return; }
+        string next = AgentCycle.Next(AgentNames(), session.Agent.Name, direction);
+        if (next != session.Agent.Name) SwitchAgent(next);
+    }
+
     void SwitchAgent(string name)
     {
         if (RefuseWhileRunning()) return;
         if (name.Length == 0)
         {
-            var agents = _host.Config.Agents.Values.OrderBy(a => a.Name).ToList();
+            var agents = _host.Config.Agents.Values.OrderBy(a => a.Name).ToList(); // the order AgentNames() and Tab use
             var pick = Dialogs.Pick(_app, "Agent", "Enter switches. Esc closes.", [.. agents.Select(a => $"{a.Name,-16} {a.Description}")],
                 selected: agents.FindIndex(a => a.Name == _host.Session!.Agent.Name));
             if (pick is null) return;

@@ -8,6 +8,8 @@ public sealed class AgentConfig
 {
     public string Name { get; set; } = "";
     public string? Description { get; set; }
+    /// <summary>The agent's colour for the window frame and its name in the status bar: <c>"#rrggbb"</c>. Unset means the plain look.</summary>
+    public string? Color { get; set; }
     public string? Model { get; set; }
     public string? ReasoningEffort { get; set; }
     public string? SystemPrompt { get; set; }

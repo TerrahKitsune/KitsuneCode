@@ -72,6 +72,7 @@ sealed partial class ChatWindow : Window
     public TranscriptView Transcript => _transcript;
     public Editor Input => _input;
     public string State => _state.Text;
+    public string? AgentName => _host.Session?.Agent.Name;
 
     public ChatWindow(IApplication app, SessionHost host, UiSink sink)
     {
@@ -93,8 +94,9 @@ sealed partial class ChatWindow : Window
         _spinner.Style = new SpinnerStyle.Dots();
         _state.X = 2; _state.Y = Pos.AnchorEnd(1);
         _info.X = Pos.AnchorEnd(); _info.Y = Pos.AnchorEnd(1);
+        _agentName.X = Pos.Left(_info) - Pos.Func(_ => _agentName.Text.Length); _agentName.Y = Pos.AnchorEnd(1);
         _children.X = 2; _children.Y = Pos.AnchorEnd(1);
-        Add(_transcript, _inputFrame, _completions, _spinner, _state, _info, _children);
+        Add(_transcript, _inputFrame, _completions, _spinner, _state, _agentName, _info, _children);
         StartChildrenLine();
 
         _input.KeyDown += OnInputKey;
@@ -133,7 +135,7 @@ sealed partial class ChatWindow : Window
     }
 
     /// <summary>The title names the session's folder, so a /cd shows at a glance.</summary>
-    void ShowFolder() => Title = $"KitsuneCode — {_host.Session!.WorkingFolder}  (Tab: transcript/input · ↑↓ Enter: expand · /help)";
+    void ShowFolder() => Title = $"KitsuneCode — {_host.Session!.WorkingFolder}  (Tab: agent · Ctrl+T: transcript · /help)";
 
     void OfferMove(AgentSession session)
     {
@@ -178,13 +180,44 @@ sealed partial class ChatWindow : Window
         UpdateInfo();
     }
 
+    // ---- agent colour
+
+    readonly Label _agentName = new() { HotKeySpecifier = NoHotKey.Specifier };
+
+    /// <summary>The colour the window frame and the agent name have now, or null for the plain look. For tests.</summary>
+    public (byte R, byte G, byte B)? AppliedColor { get; private set; }
+
+    /// <summary>
+    /// Colours the window frame and the agent's name in the status bar with the agent's <c>color</c>; no colour (or none valid) is the plain look.
+    /// A terminal that can't show true colour gets the nearest colour it has.
+    /// </summary>
+    void ApplyAgentColor()
+    {
+        AppliedColor = Core.Config.AgentColor.TryParse(_host.Session?.Agent.Config.Color, out var rgb) ? rgb : null;
+        if (AppliedColor is { } c)
+        {
+            var color = new Color(c.R, c.G, c.B);
+            var normal = GetAttributeForRole(VisualRole.Normal);
+            Border!.View?.SetScheme(new Scheme(new Terminal.Gui.Drawing.Attribute(color, normal.Background)));
+            _agentName.SetScheme(new Scheme(new Terminal.Gui.Drawing.Attribute(color, normal.Background)));
+        }
+        else
+        {
+            Border!.View?.SetScheme(null);
+            _agentName.SetScheme(null);
+        }
+        SetNeedsDraw();
+    }
+
     void UpdateInfo()
     {
         if (_host.Session is not { } s) return;
         long context = s.LastUsage?.PromptTokens ?? 0;
         string percent = s.ContextWindow is { } window ? $"{100.0 * context / window:0.0}%" : "?";
         string effort = s.EffectiveEffort is { } level ? $" · {level}" : "";
-        _info.Text = $"{s.Agent.Name} · {s.Model.Name}{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out ";
+        _agentName.Text = s.Agent.Name;
+        _info.Text = $" · {s.Model.Name}{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out ";
+        ApplyAgentColor();
     }
 
     void SetWorking(bool working, string text)
@@ -232,8 +265,34 @@ sealed partial class ChatWindow : Window
         else if (key == Key.Tab)
         {
             key.Handled = true;
+            CycleAgent(+1);
+        }
+        else if (key == Key.Tab.WithShift)
+        {
+            key.Handled = true;
+            CycleAgent(-1);
+        }
+        else if (key == Key.T.WithCtrl)
+        {
+            key.Handled = true;
             _transcript.SetFocus();
             SetNeedsDraw();
+        }
+        else if (key == Key.PageUp || key == Key.PageDown)
+        {
+            // The input keeps the focus; these scroll the transcript.
+            key.Handled = true;
+            _transcript.Scroll((key == Key.PageUp ? -1 : 1) * Math.Max(1, _transcript.Viewport.Height - 1));
+        }
+        else if (key == Key.Home.WithCtrl)
+        {
+            key.Handled = true;
+            _transcript.ScrollToStart();
+        }
+        else if (key == Key.End.WithCtrl)
+        {
+            key.Handled = true;
+            _transcript.ScrollToEnd();
         }
         else if (key == Key.Enter)
         {
@@ -334,6 +393,7 @@ sealed partial class ChatWindow : Window
     {
         if (key == Key.Esc)
         {
+            if (_transcript.HasFocus) { _input.SetFocus(); SetNeedsDraw(); return true; } // Esc leaves the transcript
             if (_completions.Visible) { _input.Text = ""; return true; }
             if (!_host.Running) return true; // nothing to cancel; Esc never quits
             if (DateTime.Now <= _escArmedUntil)
@@ -350,10 +410,15 @@ sealed partial class ChatWindow : Window
             });
             return true;
         }
-        if (key == Key.Tab)
+        if (key == Key.T.WithCtrl)
         {
-            if (_input.HasFocus) _transcript.SetFocus(); else _input.SetFocus();
+            if (_transcript.HasFocus) _input.SetFocus(); else _transcript.SetFocus();
             SetNeedsDraw();
+            return true;
+        }
+        if (key == Key.Tab || key == Key.Tab.WithShift)
+        {
+            CycleAgent(key == Key.Tab ? +1 : -1);
             return true;
         }
         if (key == Key.C.WithCtrl && _transcript.HasSelection)

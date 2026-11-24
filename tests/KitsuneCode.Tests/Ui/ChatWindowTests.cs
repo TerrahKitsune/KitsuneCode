@@ -120,8 +120,8 @@ public class ChatWindowTests
             Assert.Contains("echo: hi", tool.Body.ToString());
             Assert.False(tool.Expanded);
 
-            // Tab to the transcript, pick the last collapsible block (the tool), toggle it.
-            await OnUi(app, () => { app.InjectKey(Key.Tab); app.InjectKey(Key.CursorDown); app.InjectKey(Key.CursorDown); app.InjectKey(Key.Enter); });
+            // Ctrl+T into the transcript, pick the last collapsible block (the tool), toggle it.
+            await OnUi(app, () => { app.InjectKey(Key.T.WithCtrl); app.InjectKey(Key.CursorDown); app.InjectKey(Key.CursorDown); app.InjectKey(Key.Enter); });
             await Until(app, () => tool.Expanded, "the tool block to expand");
         });
     }
@@ -688,6 +688,89 @@ public class ChatWindowTests
     }
 
     static Task Key_(IApplication app, Key key) => OnUi(app, () => app.InjectKey(key));
+
+    // ---- Tab switches agents, and the agent's colour
+
+    [Fact]
+    public void Tab_and_Shift_Tab_cycle_the_agents_in_picker_order_keep_the_input_focused_and_recolour_the_window()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            Assert.Equal("build", window.AgentName);
+            await OnUi(app, () => Assert.Equal(((byte)95, (byte)175, (byte)255), window.AppliedColor)); // build: sky blue
+
+            await Key_(app, Key.Tab);
+            Assert.Equal("coordinator", window.AgentName);
+            await OnUi(app, () =>
+            {
+                Assert.Equal(((byte)199, (byte)146, (byte)234), window.AppliedColor);
+                Assert.Equal(new Terminal.Gui.Drawing.Color(199, 146, 234), window.Border!.View!.GetAttributeForRole(Terminal.Gui.Drawing.VisualRole.Normal).Foreground);
+                Assert.True(window.Input.HasFocus, "the input keeps the focus");
+            });
+            await Key_(app, Key.Tab);
+            Assert.Equal("plan", window.AgentName);
+            await OnUi(app, () => Assert.Equal(((byte)255, (byte)175, (byte)95), window.AppliedColor));
+            await Key_(app, Key.Tab);
+            Assert.Equal("build", window.AgentName); // wraps round
+            await Key_(app, Key.Tab.WithShift);
+            Assert.Equal("plan", window.AgentName);
+            await Key_(app, Key.Tab.WithShift);
+            Assert.Equal("coordinator", window.AgentName);
+        });
+    }
+
+    [Fact]
+    public void An_agent_without_a_colour_gets_the_plain_look_again()
+    {
+        using var h = new SessionHarness(paths => File.WriteAllText(Path.Combine(paths.AgentsDir, "aaa.json"), """{ "name": "aaa", "systemPrompt": "p" }"""));
+        Drive(h, async (app, window) =>
+        {
+            await Key_(app, Key.Tab.WithShift); // build is after aaa in the order: the previous one is aaa
+            Assert.Equal("aaa", window.AgentName);
+            await OnUi(app, () => Assert.Null(window.AppliedColor));
+            await Key_(app, Key.Tab);
+            Assert.Equal("build", window.AgentName);
+            await OnUi(app, () => Assert.NotNull(window.AppliedColor));
+        });
+    }
+
+    [Fact]
+    public void Tab_while_a_turn_runs_says_so_and_changes_nothing()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Hang();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "go");
+            await Until(app, () => window.State == "Working…", "the run to start");
+
+            await Key_(app, Key.Tab);
+
+            Assert.Equal("build", window.AgentName);
+            await OnUi(app, () => Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.Notice && b.Body.ToString().Contains("A run is in progress")));
+            await Key_(app, Key.Esc);
+            await Key_(app, Key.Esc);
+            await Until(app, () => window.State is "Cancelled" or "Ready", "the run to be cancelled");
+        });
+    }
+
+    [Fact]
+    public void Ctrl_T_moves_into_the_transcript_and_Esc_or_Ctrl_T_comes_back()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            await OnUi(app, () => Assert.True(window.Input.HasFocus));
+            await Key_(app, Key.T.WithCtrl);
+            await OnUi(app, () => Assert.True(window.Transcript.HasFocus));
+            await Key_(app, Key.Esc);
+            await OnUi(app, () => Assert.True(window.Input.HasFocus));
+            await Key_(app, Key.T.WithCtrl);
+            await Key_(app, Key.T.WithCtrl);
+            await OnUi(app, () => Assert.True(window.Input.HasFocus));
+        });
+    }
 
     static int Answers(ChatWindow window) => window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer);
 
