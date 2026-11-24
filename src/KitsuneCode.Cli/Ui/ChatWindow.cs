@@ -110,15 +110,12 @@ sealed partial class ChatWindow : Window
         MoveSession(session.Id, folder);
     }
 
-    /// <summary>Runs SessionStart hooks off the UI thread (source startup or resume).</summary>
+    /// <summary>Starts the SessionStart hooks (source startup or resume). Called directly, not through a task, so a run that begins next already finds them pending and waits for them.</summary>
     public void Start(string source)
     {
-        var session = _host.Session!;
-        _ = Task.Run(async () =>
-        {
-            try { await session.StartAsync(source, CancellationToken.None); }
-            catch (Exception e) { _app.Invoke(() => Notice($"SessionStart hooks failed: {e.Message}", error: true)); }
-        });
+        _host.Session!.StartAsync(source, CancellationToken.None).ContinueWith(
+            hooks => _app.Invoke(() => Notice($"SessionStart hooks failed: {hooks.Exception!.GetBaseException().Message}", error: true)),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
     }
 
     void Notice(string text, bool error = false)
@@ -368,12 +365,12 @@ sealed partial class ChatWindow : Window
     bool _refused;
 
     /// <summary>Starts a turn, or during a run queues the message for the next step. False when it was refused.</summary>
-    bool Send(string text)
+    bool Send(string text, bool fromInputBox = true)
     {
         if (_host.Session is not { } session) return false;
         if (_host.Running)
         {
-            session.QueueMessage(text, CollectImages(text, session));
+            session.QueueMessage(text, CollectImages(text, session, fromInputBox));
             _builder.User(text, queued: true);
             _transcript.Changed();
             return true;
@@ -383,7 +380,7 @@ sealed partial class ChatWindow : Window
             OfferMove(session);
             return false;
         }
-        var images = CollectImages(text, session);
+        var images = CollectImages(text, session, fromInputBox);
         _builder.User(text);
         _transcript.Changed();
         SetWorking(true, "Working…");

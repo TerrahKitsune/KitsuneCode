@@ -311,6 +311,9 @@ static class MarkdownRenderer
                 case AutolinkInline auto:
                     cells.AddRange(Text(auto.Url, Styled(attr, ink | Ink.Link)));
                     break;
+                case HtmlEntityInline entity:
+                    cells.AddRange(Text(entity.Transcoded.ToString(), Styled(attr, ink)));
+                    break;
                 case HtmlInline html:
                     cells.AddRange(Text(html.Tag, Styled(attr, ink)));
                     break;

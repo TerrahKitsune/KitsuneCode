@@ -44,6 +44,19 @@ public class MarkdownRendererTests
     static TextStyle StyleAt(StyledLine line, int column) => line.Spans.First(s => column >= s.Start && column < s.Start + s.Length).Attr.Style;
 
     [Fact]
+    public void A_link_reference_definition_does_not_break_the_spans_of_the_text_after_it()
+    {
+        var lines = MarkdownRenderer.Render("[ref]: https://example.com\n\nsee **bold** text", 60);
+        Assert.Contains(lines, l => l.Text.TrimEnd() == "see bold text");
+    }
+
+    [Fact]
+    public void Html_entities_render_as_the_characters_they_stand_for()
+    {
+        Assert.Equal(["AT&T <b> \"q\" é"], Text("AT&amp;T &lt;b&gt; &quot;q&quot; &eacute;"));
+    }
+
+    [Fact]
     public void The_example_answer_renders_every_element_without_markup()
     {
         var rows = Text(Example);

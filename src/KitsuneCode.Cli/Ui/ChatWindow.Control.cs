@@ -44,7 +44,7 @@ sealed partial class ChatWindow
         EnsureOpen(session);
         if (session.FolderMissing) throw new SessionException($"The session's folder {session.WorkingFolder} no longer exists.");
         bool steering = _host.Running;
-        if (!Send(text)) throw new SessionException("The session did not take the message.");
+        if (!Send(text, fromInputBox: false)) throw new SessionException("The session did not take the message.");
         return steering ? ControlTarget.Queued : ControlTarget.Started;
     }
 

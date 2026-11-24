@@ -486,6 +486,30 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void A_message_from_outside_does_not_use_up_the_pasted_images_and_a_queued_one_takes_its_images_back()
+    {
+        using var h = VisionHarness();
+        Drive(h, async (app, window) =>
+        {
+            window.ClipboardImages = new FakeClipboard(Png);
+            await window.PasteImageAsync();
+            await Until(app, () => window.Input.Text == "[image 1] ", "the marker");
+            using var other = h.NewSession();
+            await OnUi(app, () =>
+            {
+                Assert.Empty(window.CollectImages("[image 1]", other, fromInputBox: false));
+                var queued = new AgentSession.QueuedMessage("see [image 3] and [image 3] [image 7] [image 9]", [.. window.CollectImages("[image 1]", other)]);
+                Assert.Empty(window.CollectImages("[image 1]", other));
+                var two = ToolImage.Save(Png, "image/png", other.LogDir, "second", 1);
+                queued = queued with { Images = [.. queued.Images!, two] };
+                // Old 3 is the first image, old 7 the second; 9 has none left and goes. The pasted list had been emptied by the send.
+                Assert.Equal("see [image 1] and [image 1] [image 2] ", window.RestoreImages(queued));
+                Assert.Equal(2, window.CollectImages("[image 1] [image 2]", other).Count);
+            });
+        });
+    }
+
+    [Fact]
     public void At_path_attaches_an_image_file_for_a_vision_model()
     {
         using var h = VisionHarness();

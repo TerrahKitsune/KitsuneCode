@@ -26,6 +26,9 @@ sealed class InteractiveRun
     Task? _turn;
     DateTime _idleSince = DateTime.UtcNow;
 
+    /// <summary>Set once the run is shutting down, under the gate: no turn may start after the last one has been collected.</summary>
+    bool _closing;
+
     public InteractiveRun(AgentSession session, EventBroadcaster events, PendingInput pending, RunLimits limits, TimeSpan? idleTimeout)
     {
         _session = session;
@@ -42,6 +45,7 @@ sealed class InteractiveRun
     {
         lock (_gate)
         {
+            if (_closing) throw new SessionException("The session is ending.");
             if (_turn is { IsCompleted: false })
             {
                 _session.QueueMessage(text);
@@ -71,7 +75,7 @@ sealed class InteractiveRun
         lock (_gate)
         {
             _idleSince = DateTime.UtcNow;
-            if (result.ExitCode == ExitCode.Cancelled || _end.IsCancellationRequested) return;
+            if (result.ExitCode == ExitCode.Cancelled || _end.IsCancellationRequested || _closing) return;
             if (_session.UnqueueOldest() is { } next) StartTurn(next.Text);
         }
     }
@@ -114,7 +118,7 @@ sealed class InteractiveRun
             Console.CancelKeyPress -= onCtrlC;
             JobObject.GracefulStop = null;
             Task? turn;
-            lock (_gate) { _turnCancel?.Cancel(); turn = _turn; }
+            lock (_gate) { _closing = true; _turnCancel?.Cancel(); turn = _turn; }
             if (turn is not null)
             {
                 try { await turn.WaitAsync(CancelGrace); }

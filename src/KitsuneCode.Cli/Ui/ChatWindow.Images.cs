@@ -26,7 +26,14 @@ sealed partial class ChatWindow
     {
         await _host.Session!.LoadedModelLookup;
         if (!_host.Session!.Vision) { _app.Invoke(() => Notice(NoVision)); return; }
-        var png = await ClipboardImages.ReadPngAsync(CancellationToken.None);
+        byte[]? png;
+        try { png = await ClipboardImages.ReadPngAsync(CancellationToken.None); }
+        catch (Exception e)
+        {
+            // Nobody awaits this task, so a failure would otherwise vanish.
+            _app.Invoke(() => Notice($"Could not read the clipboard: {e.Message}", error: true));
+            return;
+        }
         _app.Invoke(() =>
         {
             if (png is null)
@@ -38,6 +45,24 @@ sealed partial class ChatWindow
             var image = ToolImage.Save(png, "image/png", _host.Session!.LogDir, "paste-" + Ids.New(), 1);
             _pendingImages.Add(image);
             Insert($"[image {_pendingImages.Count}] ");
+        });
+    }
+
+    /// <summary>
+    /// A queued message that goes back into the box: its pasted images return to the pending list under new marker numbers,
+    /// and a marker with no image left is dropped, so no marker can later match a different image.
+    /// </summary>
+    internal string RestoreImages(AgentSession.QueuedMessage queued)
+    {
+        var images = queued.Images ?? [];
+        var numbers = new Dictionary<int, int>();
+        return Marker.Replace(queued.Text, m =>
+        {
+            int old = int.Parse(m.Groups[1].Value);
+            if (numbers.TryGetValue(old, out int known)) return $"[image {known}]";
+            if (numbers.Count >= images.Count) return "";
+            _pendingImages.Add(images[numbers.Count]);
+            return $"[image {numbers[old] = _pendingImages.Count}]";
         });
     }
 
@@ -56,13 +81,17 @@ sealed partial class ChatWindow
     /// The images that go with <paramref name="text"/>: the pasted ones whose marker is still in it, and the image files
     /// it names with <c>@path</c>. Models that can't see images get a notice for those and none are attached.
     /// </summary>
-    IReadOnlyList<ToolImage> CollectImages(string text, AgentSession session)
+    internal IReadOnlyList<ToolImage> CollectImages(string text, AgentSession session, bool fromInputBox = true)
     {
         var images = new List<ToolImage>();
-        foreach (Match m in Marker.Matches(text))
-            if (int.Parse(m.Groups[1].Value) is var n && n >= 1 && n <= _pendingImages.Count && !images.Contains(_pendingImages[n - 1]))
-                images.Add(_pendingImages[n - 1]);
-        _pendingImages.Clear();
+        // Text that didn't come from the box (kc send) has none of the user's markers and must not use up their pasted images.
+        if (fromInputBox)
+        {
+            foreach (Match m in Marker.Matches(text))
+                if (int.Parse(m.Groups[1].Value) is var n && n >= 1 && n <= _pendingImages.Count && !images.Contains(_pendingImages[n - 1]))
+                    images.Add(_pendingImages[n - 1]);
+            _pendingImages.Clear();
+        }
 
         foreach (Match m in AtPath.Matches(text))
         {

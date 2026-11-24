@@ -35,7 +35,12 @@ sealed class WindowsClipboardImages : IClipboardImageSource
             _ = process.StandardError.ReadToEndAsync(cancellationToken);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            await process.WaitForExitAsync(timeout.Token);
+            try { await process.WaitForExitAsync(timeout.Token); }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                throw;
+            }
             return process.ExitCode == 0 && File.Exists(file) ? await File.ReadAllBytesAsync(file, cancellationToken) : null;
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or OperationCanceledException or IOException)

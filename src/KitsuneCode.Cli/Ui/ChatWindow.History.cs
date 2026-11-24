@@ -87,7 +87,7 @@ sealed partial class ChatWindow
         if (_host.Session?.UnqueueNewest() is not { } queued) return false;
         _builder.RemoveQueued(queued.Text);
         _transcript.Changed();
-        ShowFromHistory(queued.Text);
+        ShowFromHistory(RestoreImages(queued));
         _historyAt = -1;
         return true;
     }

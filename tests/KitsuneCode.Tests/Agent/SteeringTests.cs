@@ -143,7 +143,9 @@ public class SteeringTests
         Assert.Equal(["", "", "queued"], blocks.Select(b => b.Status));
         builder.RemoveQueued("later");
         Assert.Equal(2, blocks.Count);
-        Assert.False(builder.Apply(new QueuedMessageSent("not queued")));
+        // One that was never drawn as queued (sent while a dialog was open) is drawn when it joins.
+        Assert.True(builder.Apply(new QueuedMessageSent("not queued")));
+        Assert.Equal(("User", "not queued", ""), (blocks[^1].Kind.ToString(), blocks[^1].Body.ToString(), blocks[^1].Status));
     }
 
     [Fact]

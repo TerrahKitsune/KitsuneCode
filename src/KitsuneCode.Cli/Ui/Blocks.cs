@@ -60,7 +60,9 @@ public sealed class TranscriptBuilder(List<Block> blocks)
         switch (e)
         {
             case QueuedMessageSent sent:
-                return MarkSent(sent.Text);
+                // A message queued while a dialog was open (kc send) was never drawn as queued: it shows up where it joined.
+                if (!MarkSent(sent.Text)) User(sent.Text);
+                return true;
             case ReasoningDelta r:
                 var thinking = blocks.LastOrDefault() is { Kind: BlockKind.Reasoning } last ? last : Add(new Block(BlockKind.Reasoning, "Thinking"));
                 thinking.Body.Append(r.Text);

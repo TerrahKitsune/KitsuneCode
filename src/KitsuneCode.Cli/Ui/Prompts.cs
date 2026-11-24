@@ -127,11 +127,21 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
     }
 
     /// <summary>The choices of an enum field: <c>oneOf</c> const/title, <c>enum</c> (+ <c>enumNames</c>), or the same under <c>items</c>.</summary>
-    static List<(string Value, string Title)>? Choices(JsonElement p)
+    internal static List<(string Value, string Title)>? Choices(JsonElement p)
     {
         if (p.TryGetProperty("items", out var items)) p = items;
         if (p.TryGetProperty("oneOf", out var oneOf) || p.TryGetProperty("anyOf", out oneOf))
-            return [.. oneOf.EnumerateArray().Select(o => (o.GetProperty("const").GetString()!, o.TryGetProperty("title", out var t) ? t.GetString()! : o.GetProperty("const").GetString()!))];
+        {
+            // anyOf also holds type alternatives (pydantic's Optional is [{type: string}, {type: null}]): only entries with a const are choices.
+            var constants = oneOf.EnumerateArray()
+                .Where(o => o.ValueKind == JsonValueKind.Object && o.TryGetProperty("const", out var c) && c.ValueKind == JsonValueKind.String)
+                .Select(o =>
+                {
+                    string value = o.GetProperty("const").GetString()!;
+                    return (value, o.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : value);
+                }).ToList();
+            if (constants.Count > 0) return constants;
+        }
         if (p.TryGetProperty("enum", out var e))
         {
             var names = p.TryGetProperty("enumNames", out var n) ? n.EnumerateArray().Select(x => x.GetString()!).ToList() : null;
