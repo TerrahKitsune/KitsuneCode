@@ -467,6 +467,37 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void The_children_line_shows_under_the_status_bar_only_while_the_session_has_children()
+    {
+        using var h = new SessionHarness();
+        h.ChildLauncher = new NoLauncher();
+        Drive(h, async (app, window) =>
+        {
+            await Task.Delay(2500, TestContext.Current.CancellationToken);
+            Assert.Null(await Read(app, () => window.ChildrenLine));
+
+            string parent = h.Store.ListRecordedLive(null).Single().Id;
+            h.Store.CreateSession(new KitsuneCode.Core.Storage.SessionInfo { Id = "ses_0123456789abcdef", Folder = h.Folder, ParentId = parent, LastAgent = "build" });
+            await Until(app, () => window.ChildrenLine is not null, "the children line");
+            Assert.Equal("children: ses_01234567 build ended", await Read(app, () => window.ChildrenLine));
+        });
+    }
+
+    sealed class NoLauncher : KitsuneCode.Core.Sessions.IChildLauncher
+    {
+        public Task<string> StartAsync(KitsuneCode.Core.Sessions.ChildStart start, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public bool IsRunning(string sessionId) => false;
+    }
+
+    [Fact]
+    public void The_children_line_lists_each_child_with_its_agent_and_state_and_nothing_without_children()
+    {
+        Assert.Null(ChatWindow.FormatChildren([]));
+        Assert.Equal("children: ses_a build running · ses_b plan waiting", ChatWindow.FormatChildren([("ses_a", "build", "running"), ("ses_b", "plan", "waiting")]));
+        Assert.Equal("children: ses_01234567 ? ended", ChatWindow.FormatChildren([("ses_0123456789abcdef", null, "ended")]));
+    }
+
+    [Fact]
     public void Backspace_over_a_marker_removes_it_and_drops_the_image()
     {
         using var h = VisionHarness();

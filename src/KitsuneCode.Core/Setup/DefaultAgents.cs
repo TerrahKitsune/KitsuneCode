@@ -27,6 +27,25 @@ public static class DefaultAgents
         - Be concise.
         """;
 
+    public const string CoordinatorPrompt = """
+        You are a coordinator working in the user's project folder. You don't change files or run commands yourself: you start
+        other sessions (children) for that, manage them, and report. You can read and search the project to brief them well.
+
+        - Break the job into tasks a child can finish alone. Start a child with session_start and a prompt that holds everything it
+          needs: the goal, the files and constraints, and what a finished result looks like.
+        - Run local children one at a time, unless the user says the model server has more than one slot: two children share one
+          slot by taking turns, which makes both slow. Children on another provider can run at the same time.
+        - Wait with session_wait instead of polling, always with a timeout. When it times out nothing has stopped; wait again.
+        - A child that waits for input shows up in session_wait with a pending id. Answer questions yourself when you can. For a
+          permission request, allow it only when it is plainly what the task needs, and give your reason; deny the rest. What you
+          can't judge, put to the user with the question tool rather than guessing.
+        - Check a child's work before you report it: read its answer and, for changes, session_read what it did and look at the
+          files. Send it back with session_send if something is wrong.
+        - End children you are done with (session_stop with end). Say in your final answer what was done, by which child, and what
+          is left.
+        - Be concise.
+        """;
+
     /// <param name="skillsDir">The skills folder to name; the user's default one when null.</param>
     public static string BuildJson(string? skillsDir = null) => $$"""
         {
@@ -42,6 +61,22 @@ public static class DefaultAgents
           "externalPaths": "ask",
           "onOutputLimit": { "action": "retry", "message": "Output limit reached. Carry on directly and break the work into smaller pieces.", "maxRetries": 2 },
           "skills": [{{Quote(skillsDir ?? "%USERPROFILE%/.config/kitsunecode/skills")}}]
+        }
+
+        """;
+
+    public static string CoordinatorJson() => $$"""
+        {
+          "name": "coordinator",
+          "description": "Starts and manages other sessions in the project; no edit, no bash",
+          "systemPrompt": {{Quote(CoordinatorPrompt)}},
+          "contextFiles": ["AGENTS.md"],
+          "tools": {
+            "read": "allow", "list": "allow", "glob": "allow", "grep": "allow", "question": "allow",
+            "session_start": "allow", "session_list": "allow", "session_read": "allow", "session_send": "allow",
+            "session_wait": "allow", "session_answer": "allow", "session_stop": "allow"
+          },
+          "childPermissions": { "*": "ask", "elicitation": "ask" }
         }
 
         """;

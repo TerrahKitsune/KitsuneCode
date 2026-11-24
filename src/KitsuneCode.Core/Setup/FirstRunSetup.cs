@@ -23,6 +23,7 @@ public static class FirstRunSetup
         {
             WriteIfMissing(Path.Combine(paths.AgentsDir, "build.json"), () => DefaultAgents.BuildJson(paths.IsDefault ? null : paths.SkillsDir), created);
             WriteIfMissing(Path.Combine(paths.AgentsDir, "plan.json"), () => DefaultAgents.PlanJson(), created);
+            WriteIfMissing(Path.Combine(paths.AgentsDir, "coordinator.json"), () => DefaultAgents.CoordinatorJson(), created);
         }
         return created;
     }

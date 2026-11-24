@@ -15,7 +15,7 @@ public class FirstRunSetupTests
 
         var created = FirstRunSetup.Ensure(paths, FakeBash);
 
-        foreach (var path in new[] { paths.ConfigFile, paths.McpFile, Path.Combine(paths.AgentsDir, "build.json"), Path.Combine(paths.AgentsDir, "plan.json") })
+        foreach (var path in new[] { paths.ConfigFile, paths.McpFile, Path.Combine(paths.AgentsDir, "build.json"), Path.Combine(paths.AgentsDir, "plan.json"), Path.Combine(paths.AgentsDir, "coordinator.json") })
             Assert.True(File.Exists(path), path);
         foreach (var path in new[] { paths.SkillsDir, paths.LogsDir })
             Assert.True(Directory.Exists(path), path);
@@ -31,6 +31,14 @@ public class FirstRunSetupTests
         var plan = config.Agent("plan");
         Assert.Equal(["read", "list", "glob", "grep", "webfetch", "websearch", "question"], plan.Tools.Keys);
         Assert.False(string.IsNullOrWhiteSpace(plan.SystemPrompt));
+
+        var coordinator = config.Agent("coordinator");
+        Assert.Equal(new[] { "read", "list", "glob", "grep", "question" }.Concat(KitsuneCode.Core.Tools.Sessions.SessionTools.Names).Order(), coordinator.Tools.Keys.Order());
+        Assert.DoesNotContain(coordinator.Tools.Keys, k => k is "edit" or "write" or "bash");
+        Assert.All(coordinator.Tools.Values, p => Assert.Equal(Permission.Allow, p.Default));
+        Assert.Equal(Permission.Ask, coordinator.ChildPermissions["*"].Default);
+        Assert.Equal(Permission.Ask, KitsuneCode.Core.Tools.PermissionRules.For(coordinator.ChildPermissions, "bash")!.Default);
+        Assert.Contains("session_wait", coordinator.SystemPrompt);
     }
 
     [Fact]

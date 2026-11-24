@@ -93,7 +93,9 @@ sealed partial class ChatWindow : Window
         _spinner.Style = new SpinnerStyle.Dots();
         _state.X = 2; _state.Y = Pos.AnchorEnd(1);
         _info.X = Pos.AnchorEnd(); _info.Y = Pos.AnchorEnd(1);
-        Add(_transcript, _inputFrame, _completions, _spinner, _state, _info);
+        _children.X = 2; _children.Y = Pos.AnchorEnd(1);
+        Add(_transcript, _inputFrame, _completions, _spinner, _state, _info, _children);
+        StartChildrenLine();
 
         _input.KeyDown += OnInputKey;
         _input.ContentChanged += (_, _) => { HistoryEdited(); ResizeInput(); UpdateCompletions(); };
@@ -297,10 +299,15 @@ sealed partial class ChatWindow : Window
     void ResizeInput()
     {
         int lines = Math.Clamp(InputLines(), 1, MaxInputLines);
-        _inputFrame.Y = Pos.AnchorEnd(lines + 2);
+        // The children line, when there is one, takes the bottom row and everything else moves up by it.
+        int below = _childrenRow;
+        _spinner.Y = Pos.AnchorEnd(1 + below);
+        _state.Y = Pos.AnchorEnd(1 + below);
+        _info.Y = Pos.AnchorEnd(1 + below);
+        _inputFrame.Y = Pos.AnchorEnd(lines + 2 + below);
         _inputFrame.Height = lines + 1;
-        _transcript.Height = Dim.Fill(lines + 2);
-        _completions.Y = Pos.AnchorEnd(lines + 2 + Math.Min(_completionItems.Count, 8));
+        _transcript.Height = Dim.Fill(lines + 2 + below);
+        _completions.Y = Pos.AnchorEnd(lines + 2 + below + Math.Min(_completionItems.Count, 8));
         _transcript.Changed();
     }
 
