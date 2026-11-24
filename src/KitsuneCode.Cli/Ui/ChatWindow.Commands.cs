@@ -262,8 +262,7 @@ sealed partial class ChatWindow
             case "delete":
                 if (session.Id == _host.Session?.Id) { Notice("This session is open; open another one (or /new) before deleting it."); return; }
                 if (!Dialogs.Confirm(_app, "Delete session", $"Delete \"{session.DisplayTitle}\" ({session.Id}, {session.MessageCount} messages)?\nThis can't be undone.", "Delete")) return;
-                if (OpenElsewhere(session.Id) is { } refusal) { Notice(refusal, error: true); return; }
-                _host.Store.DeleteSession(session.Id);
+                _host.Admin.Delete(session.Id);
                 Notice($"Deleted session {session.Id}.");
                 break;
             case "move":
@@ -274,23 +273,32 @@ sealed partial class ChatWindow
 
     void MoveSession(string id, string folder)
     {
-        string target = Folders.Normalize(folder);
-        if (!Directory.Exists(target)) { Notice($"Folder {target} does not exist.", error: true); return; }
-        bool isOpen = _host.Session?.Id == id;
-        if (isOpen && RefuseWhileRunning()) return;
-        if (_host.Store.GetSession(id) is null) throw new SessionException($"No session {id}.");
-        if (!isOpen && OpenElsewhere(id) is { } refusal) { Notice(refusal, error: true); return; }
-        var open = isOpen ? _host.Session : null;
-        string? agent = open?.Agent.Name, model = open?.Model.Name;
-        if (isOpen) _host.Close();
-        if (_host.Store.GetSession(id) is { } info)
+        try
         {
-            info.Folder = target;
-            info.LivePid = null;
-            _host.Store.UpdateSession(info);
-            Notice($"Moved session {id} to {target}.");
+            string target = SessionAdmin.ExistingFolder(folder);
+            bool isOpen = _host.Session?.Id == id;
+            if (isOpen && RefuseWhileRunning()) return;
+            if (!isOpen)
+            {
+                Notice($"Moved session {id} to {_host.Admin.Move(id, target)}.");
+                return;
+            }
+
+            // The open session holds its own lock, so it is closed for the move and opened again after it.
+            var open = _host.Session!;
+            string agent = open.Agent.Name, model = open.Model.Name;
+            _host.Close();
+            try
+            {
+                // One in which nothing was sent is deleted on close: there is nothing left to move.
+                if (_host.Store.GetSession(id) is not null) Notice($"Moved session {id} to {_host.Admin.Move(id, target)}.");
+            }
+            finally { Reopen(id, target, agent, model); }
         }
-        if (isOpen) Reopen(id, target, agent!, model!);
+        catch (SessionException e)
+        {
+            Notice(e.Message, error: true);
+        }
     }
 
     /// <summary>Reopens a session closed for a move. One in which nothing was sent is deleted on close, so a new session starts in its place.</summary>
@@ -330,16 +338,25 @@ sealed partial class ChatWindow
                 break;
             case "repoint":
                 if (Dialogs.Ask(_app, "Re-point folder", $"New path for {project.Folder} (all {project.Sessions} sessions move):", project.Folder) is not { } target) return;
-                string to = Folders.Normalize(target);
-                if (!Directory.Exists(to)) { Notice($"Folder {to} does not exist.", error: true); return; }
+                string to = SessionAdmin.ExistingFolder(target);
                 bool openHere = _host.Session is { } s && Folders.Key(s.WorkingFolder) == Folders.Key(project.Folder);
                 if (openHere && RefuseWhileRunning()) return;
-                var here = openHere ? _host.Session : null;
-                string? reopen = here?.Id, agent = here?.Agent.Name, model = here?.Model.Name;
-                if (openHere) _host.Close();
-                int moved = _host.Store.MoveFolder(project.Folder, to);
-                Notice($"Moved {moved} sessions from {project.Folder} to {to}.");
-                if (reopen is not null) Reopen(reopen, to, agent!, model!);
+                if (!openHere)
+                {
+                    var (movedElsewhere, _) = _host.Admin.MoveProject(project.Folder, to);
+                    Notice($"Moved {movedElsewhere} sessions from {project.Folder} to {to}.");
+                    break;
+                }
+                // The open session holds its own lock, so it is closed for the move and opened again after it.
+                var here = _host.Session!;
+                string reopen = here.Id, agent = here.Agent.Name, model = here.Model.Name;
+                _host.Close();
+                try
+                {
+                    var (moved, _) = _host.Admin.MoveProject(project.Folder, to);
+                    Notice($"Moved {moved} sessions from {project.Folder} to {to}.");
+                }
+                finally { Reopen(reopen, to, agent, model); }
                 break;
             case "delete":
                 if (_host.Session is { } open && Folders.Key(open.WorkingFolder) == Folders.Key(project.Folder))
@@ -348,13 +365,8 @@ sealed partial class ChatWindow
                     return;
                 }
                 if (!Dialogs.Confirm(_app, "Delete sessions", $"Delete all {project.Sessions} sessions of {project.Folder}?\nThis can't be undone.", "Delete all")) return;
-                int deleted = 0;
-                foreach (var session in _host.Store.ListSessions(project.Folder))
-                {
-                    if (OpenElsewhere(session.Id) is not null) { Notice($"Skipped {session.Id}: open in another kc.", error: true); continue; }
-                    _host.Store.DeleteSession(session.Id);
-                    deleted++;
-                }
+                var (deleted, skipped) = _host.Admin.DeleteProject(project.Folder);
+                foreach (var id in skipped) Notice($"Skipped {id}: open in another kc.", error: true);
                 Notice($"Deleted {deleted} sessions of {project.Folder}.");
                 break;
         }
@@ -380,10 +392,7 @@ sealed partial class ChatWindow
     {
         var session = _host.Session!;
         string path = Path.GetFullPath(file.Length > 0 ? file : $"kc-export-{session.Id}.json", session.FolderMissing ? Directory.GetCurrentDirectory() : session.WorkingFolder);
-        var json = SessionExporter.Export(_host.Store, session.Id).ToJsonString(new JsonSerializerOptions
-        {
-            WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        });
+        string json = SessionExporter.ExportText(_host.Store, session.Id);
         File.WriteAllText(path, json + "\n", new UTF8Encoding(false));
         Notice($"Exported the session to {path}.");
     }

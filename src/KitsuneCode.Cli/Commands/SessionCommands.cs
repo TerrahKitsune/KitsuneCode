@@ -92,30 +92,17 @@ static class SessionCommands
 
     static string Size(long chars) => chars < 1024 ? $"{chars} B" : chars < 1024 * 1024 ? $"{chars / 1024} KB" : $"{chars / (1024 * 1024)} MB";
 
-    static SessionInfo Get(ISessionStore store, string id) => store.GetSession(id) ?? throw new SessionException($"No session {id}.");
-
-    static void RefuseIfOpen(KitsunePaths paths, ISessionStore store, string id)
-    {
-        if (SessionLock.Refusal(paths, store, id) is { } refusal) throw new SessionLockedException(refusal);
-    }
-
     static int Delete(KitsunePaths paths, ISessionStore store, string id)
     {
-        var session = Get(store, id);
-        RefuseIfOpen(paths, store, id);
-        store.DeleteSession(id);
+        var session = new SessionAdmin(paths, store).Delete(id);
         Console.WriteLine($"Deleted session {id} ({session.DisplayTitle}).");
         return ExitCode.Ok;
     }
 
     static int Move(KitsunePaths paths, ISessionStore store, string id, string folder)
     {
-        var session = Get(store, id);
-        RefuseIfOpen(paths, store, id);
-        session.Folder = Folders.Normalize(folder);
-        if (!Directory.Exists(session.Folder)) throw new SessionException($"Folder {session.Folder} does not exist.");
-        store.UpdateSession(session);
-        Console.WriteLine($"Moved session {id} to {session.Folder}.");
+        string target = new SessionAdmin(paths, store).Move(id, folder);
+        Console.WriteLine($"Moved session {id} to {target}.");
         return ExitCode.Ok;
     }
 
@@ -130,20 +117,14 @@ static class SessionCommands
 
     static int MoveProject(KitsunePaths paths, ISessionStore store, string from, string to)
     {
-        string target = Folders.Normalize(to);
-        if (!Directory.Exists(target)) throw new SessionException($"Folder {target} does not exist.");
-        foreach (var session in store.ListSessions(from)) RefuseIfOpen(paths, store, session.Id);
-        int moved = store.MoveFolder(from, target);
+        var (moved, target) = new SessionAdmin(paths, store).MoveProject(from, to);
         Console.WriteLine($"Moved {moved} sessions from {Folders.Normalize(from)} to {target}.");
         return ExitCode.Ok;
     }
 
     static int Export(ISessionStore store, string id, string? file)
     {
-        var json = SessionExporter.Export(store, id).ToJsonString(new JsonSerializerOptions
-        {
-            WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        });
+        string json = SessionExporter.ExportText(store, id);
         if (file is null)
         {
             using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));

@@ -13,6 +13,13 @@ public static class SessionExporter
 {
     public const int FormatVersion = 1;
 
+    /// <summary>The export as indented JSON text, ready to write to a file.</summary>
+    public static string ExportText(ISessionStore store, string sessionId, int? lastMessages = null) =>
+        Export(store, sessionId, lastMessages).ToJsonString(new JsonSerializerOptions
+        {
+            WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        });
+
     /// <summary>The session as JSON; with <paramref name="lastMessages"/>, only that many of its newest messages.</summary>
     public static JsonObject Export(ISessionStore store, string sessionId, int? lastMessages = null)
     {

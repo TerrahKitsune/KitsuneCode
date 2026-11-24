@@ -13,6 +13,8 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
 
     public LoadedConfig Config => _services.Config;
     public ISessionStore Store => _services.Store;
+    /// <summary>Move, delete and re-point stored sessions, with the checks <c>kc sessions</c> makes too.</summary>
+    public SessionAdmin Admin { get; } = new(services.Config.Paths, services.Store);
     public AgentSession? Session { get; private set; }
     public SessionController? Controller { get; private set; }
     public bool Running => Controller?.Running == true;
