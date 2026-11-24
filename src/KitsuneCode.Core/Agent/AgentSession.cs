@@ -645,17 +645,23 @@ public sealed partial class AgentSession : IDisposable
     /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
     public string? Environment { get; private set; }
 
+    readonly object _environmentLock = new();
+
     /// <summary>Reads the environment block again (git state included).</summary>
     public void RefreshEnvironment()
     {
-        // Git can be slow, so the lock that the UI's getters take is held only to read the model name.
-        string? loadedName;
-        lock (_loadedModelLock) loadedName = _loadedModelName;
-        var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
-        Environment = Agent.Config.Environment
-            ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
-                _services.Config.App.Providers[ModelConfig.Provider].Type, loadedName, DateTimeOffset.Now)
-            : null;
+        // Git can be slow, so the lock the UI's getters take is held only to read the model name. Refreshes run one at a time
+        // and read the name inside their turn, so the last one to run always has the newest.
+        lock (_environmentLock)
+        {
+            string? loadedName;
+            lock (_loadedModelLock) loadedName = _loadedModelName;
+            var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
+            Environment = Agent.Config.Environment
+                ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
+                    _services.Config.App.Providers[ModelConfig.Provider].Type, loadedName, DateTimeOffset.Now)
+                : null;
+        }
     }
 
     /// <summary>The system prompt as sent: the agent's, what SessionStart hooks added, then the environment block.</summary>

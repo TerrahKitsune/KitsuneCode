@@ -250,8 +250,9 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
                     ["is_error"] = c.Status != ToolStatus.Ok,
                 });
         }
-        // Cache the conversation so far: a breakpoint on the last block of the last message.
-        if (messages.LastOrDefault()?["content"] is JsonArray { Count: > 0 } last) last[^1]!["cache_control"] = Ephemeral();
+        // Cache the conversation so far: a breakpoint on the last block of the last message, which can't be a thinking block.
+        if (messages.LastOrDefault()?["content"] is JsonArray last && last.LastOrDefault(b => b?["type"]?.GetValue<string>() is not ("thinking" or "redacted_thinking")) is JsonObject cacheable)
+            cacheable["cache_control"] = Ephemeral();
         return messages;
     }
 

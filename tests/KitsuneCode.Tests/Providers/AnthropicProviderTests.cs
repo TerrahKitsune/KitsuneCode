@@ -39,6 +39,18 @@ public class AnthropicProviderTests
     }
 
     [Fact]
+    public async Task The_cache_breakpoint_never_lands_on_a_thinking_block()
+    {
+        var reply = new Message { SessionId = "s", Role = Role.Assistant, AgentHash = "a", Model = Opus, Finish = "stop", Parts = { new TextPart { Text = "answer" }, new ReasoningPart { Text = "hm", Signature = "sig" } } };
+        var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
+        await Collect(http, Request([User("hi"), reply]));
+        var content = JsonNode.Parse(http.Bodies[0])!["messages"]![1]!["content"]!.AsArray();
+        Assert.Equal(["text", "thinking"], content.Select(b => (string)b!["type"]!));
+        Assert.NotNull(content[0]!["cache_control"]);
+        Assert.Null(content[1]!["cache_control"]);
+    }
+
+    [Fact]
     public async Task Replays_thinking_with_a_signature_and_cache_usage()
     {
         var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
