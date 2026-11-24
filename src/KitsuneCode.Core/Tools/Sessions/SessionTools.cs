@@ -22,13 +22,24 @@ public static class SessionTools
     /// <param name="agent">The coordinator's agent, for its <c>childPermissions</c>.</param>
     /// <param name="prompt">Asks the coordinator's user when <c>childPermissions</c> says ask.</param>
     /// <param name="config">What <c>session_start</c> offers and checks: the agents, the models, their effort levels and the defaults.</param>
+    /// <param name="ownModel">The caller's own model: what a child runs on unless another is asked for.</param>
+    /// <param name="ownEffort">The caller's current effort, given to a child on the caller's own model.</param>
     /// <param name="detected">What kc has already found out about a model beyond its config (context window, vision), or nulls; it makes no server call.</param>
     public static IReadOnlyList<ITool> Create(ChildSessions children, AgentConfig agent, IPermissionPrompt prompt, SessionPermissions permissions,
-        LoadedConfig config, Func<string, (int? Context, bool? Vision)>? detected = null) =>
+        LoadedConfig config, string ownModel, Func<string?> ownEffort, Func<string, (int? Context, bool? Vision)>? detected = null) =>
     [
-        new StartTool(children, config, detected ?? (_ => (null, null))), new ListTool(children), new ReadTool(children), new SendTool(children),
+        new StartTool(children, config, DelegateModels(agent, ownModel, config).Allowed, ownModel, ownEffort, detected ?? (_ => (null, null))),
+        new ListTool(children), new ReadTool(children), new SendTool(children),
         new WaitTool(children), new AnswerTool(children, agent, prompt, permissions), new StopTool(children),
     ];
+
+    /// <summary>The models delegated work may use: the caller's own, then the agent's <c>delegateModels</c> that exist and are enabled. <c>Gone</c> are those that don't.</summary>
+    internal static (string[] Allowed, List<string> Gone) DelegateModels(AgentConfig agent, string ownModel, LoadedConfig config)
+    {
+        var wanted = agent.DelegateModels.Where(m => m != ownModel).Distinct().ToList();
+        var gone = wanted.Where(m => !config.App.IsAvailable(m)).ToList();
+        return ([ownModel, .. wanted.Except(gone)], gone);
+    }
 
     /// <summary>One line naming what a child is waiting for, as <c>session_wait</c> and <c>session_list</c> show it.</summary>
     internal static string PendingLine(PendingInfo p) => $"  {p.Id} ({p.Kind}): {PendingText(p)}";
@@ -83,19 +94,21 @@ public static class SessionTools
         protected abstract Task<ToolResult> RunAsync(JsonElement input, CancellationToken cancellationToken);
     }
 
-    sealed class StartTool(ChildSessions children, LoadedConfig config, Func<string, (int? Context, bool? Vision)> detected) : Tool(children, "session_start",
+    sealed class StartTool(ChildSessions children, LoadedConfig config, string[] allowed, string ownModel, Func<string?> ownEffort,
+        Func<string, (int? Context, bool? Vision)> detected) : Tool(children, "session_start",
         "Start a new session as your child and give it its first message. Returns at once with the session's id; use session_wait to wait for it. " +
         "The child is a separate session in the same folder with its own context, agent and tools; its messages from you arrive as user messages. " +
         "Its questions and permission requests come back to you (session_wait shows them; session_answer answers them).\n\n" +
-        Choices(config, detected),
+        "Leave model and effort out unless the user asked for a specific model; the default is your own model (" + ownModel + ") at your current effort.\n\n" +
+        Choices(config, allowed, detected),
         """
         {
           "type": "object",
           "properties": {
             "prompt": { "type": "string", "description": "The child's first message: the task, with everything it needs to know" },
             "agent": { "type": "string", "description": "The child's agent (default: the configured default)" },
-            "model": { "type": "string", "description": "The child's model (default: the agent's)" },
-            "effort": { "type": "string", "description": "The child's reasoning effort, one of its model's reasoningLevels" },
+            "model": { "type": "string", "description": "The child's model, one of those listed. Leave it out unless the user asked for a specific model: the default is your own" },
+            "effort": { "type": "string", "description": "The child's reasoning effort, one of its model's reasoningLevels. Leave it out unless the user asked for one: the default is your current effort, on your own model" },
             "title": { "type": "string", "description": "A short title for the child, shown in listings" }
           },
           "required": ["prompt"]
@@ -103,28 +116,24 @@ public static class SessionTools
         """)
     {
         /// <summary>The agents and models a child can be given, with their facts, and the defaults: the tail of the tool's description.</summary>
-        internal static string Choices(LoadedConfig config, Func<string, (int? Context, bool? Vision)> detected)
+        internal static string Choices(LoadedConfig config, string[] allowed, Func<string, (int? Context, bool? Vision)> detected)
         {
             var text = new StringBuilder("Agents (default: " + config.App.Defaults.Agent + "):\n");
             foreach (var (name, agent) in config.Agents.OrderBy(a => a.Key, StringComparer.Ordinal))
-                text.Append("- ").Append(name).Append(agent.Description is { Length: > 0 } d ? ": " + d : "").Append(agent.Model is { } m ? $" (model {m})" : "").Append('\n');
-            string defaultModel = config.App.DefaultModelName ?? "";
-            text.Append("\nModels (default: ").Append(defaultModel).Append("):\n");
-            text.Append(ModelLines(config, config.App.AvailableModels, detected));
+                text.Append("- ").Append(name).Append(agent.Description is { Length: > 0 } d ? ": " + d : "").Append('\n');
+            text.Append("\nModels:\n").Append(ModelLines(config, allowed, detected));
             return text.ToString().TrimEnd();
         }
 
-        /// <summary>An agent, model or effort that doesn't exist (or an effort the model doesn't have) is an error that lists what does.</summary>
+        /// <summary>An agent, model or effort that doesn't exist or isn't offered (or an effort the model doesn't have) is an error that lists what does.</summary>
         void Validate(string? agent, string? model, string? effort)
         {
             if (agent is { Length: > 0 } && !config.Agents.ContainsKey(agent))
                 throw new ToolArgumentException($"No agent named '{agent}'. Agents: {string.Join(", ", config.Agents.Keys.Order(StringComparer.Ordinal))}.");
-            if (model is { Length: > 0 } && !config.App.IsAvailable(model))
-                throw new ToolArgumentException($"No model named '{model}'. Models: {string.Join(", ", config.App.AvailableModels)}.");
+            if (model is { Length: > 0 } && !allowed.Contains(model))
+                throw new ToolArgumentException($"Model '{model}' is not one this agent may use for a child. Models: {string.Join(", ", allowed)}.");
             if (string.IsNullOrWhiteSpace(effort)) return;
-            string modelName = model is { Length: > 0 } ? model
-                : agent is { Length: > 0 } && config.Agents[agent].Model is { } agentModel ? agentModel
-                : config.App.DefaultModelName!;
+            string modelName = model is { Length: > 0 } ? model : ownModel;
             var levels = config.App.Models[modelName].ReasoningLevels;
             if (levels is null)
                 throw new ToolArgumentException($"Model '{modelName}' has no effort levels, so effort '{effort}' can't be set. Leave effort out.");
@@ -139,6 +148,9 @@ public static class SessionTools
             string? agent = ToolArgs.OptionalString(input, "agent"), model = ToolArgs.OptionalString(input, "model");
             string? effort = ToolArgs.OptionalString(input, "effort"), title = ToolArgs.OptionalString(input, "title");
             Validate(agent, model, effort);
+            if (string.IsNullOrWhiteSpace(model)) model = ownModel;
+            // Another model starts at its own default effort: the caller's choice may not exist there.
+            if (string.IsNullOrWhiteSpace(effort) && model == ownModel) effort = ownEffort();
 
             string id = await Children.StartAsync(agent, model, string.IsNullOrWhiteSpace(title) ? null : title.Trim(), cancellationToken);
             var control = Children.Control;

@@ -222,7 +222,7 @@ public static class ConfigLoader
             throw new ConfigException(file, "name", "is required");
         if (agent.Color is not null && !AgentColor.TryParse(agent.Color, out _))
             throw new ConfigException(file, "color", $"agent '{agent.Name}' has the colour '{agent.Color}'; it must be hex, like \"#5fafff\"");
-        // An agent's model, and the models in subagent.models, may be gone or disabled: the session then uses the default model, with a notice.
+        // An agent's model, and the models in delegateModels, may be gone or disabled: the session then uses the default model, with a notice.
         if (agent.SystemPrompt is not null && agent.SystemPromptFile is not null)
             throw new ConfigException(file, "systemPromptFile", "give either systemPrompt or systemPromptFile, not both");
         foreach (var (hookEvent, hooks) in agent.Hooks)

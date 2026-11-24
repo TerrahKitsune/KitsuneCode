@@ -55,7 +55,7 @@ static class SessionWiring
                 : (null, null);
             // A session that runs as a child is not given the session tools: one level only.
             if (session.Children is { } children && session.ParentSessionId is null)
-                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, services.Config, Detected));
+                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, services.Config, session.Model.Name, () => session.ReasoningEffort, Detected));
             // Neither a sub-agent nor a child session is given the subagent tool.
             if (!session.IsSubAgent && session.ParentSessionId is null)
                 builtIn.Add(new SubAgentTool(session, services.Config, Detected));

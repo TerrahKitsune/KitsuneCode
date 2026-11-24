@@ -480,6 +480,8 @@ public class ChatWindowTests
             h.Store.CreateSession(new KitsuneCode.Core.Storage.SessionInfo { Id = "ses_0123456789abcdef", Folder = h.Folder, ParentId = parent, LastAgent = "build" });
             await Until(app, () => window.ChildrenLine is not null, "the children line");
             Assert.Equal("children: 1 ended", await Read(app, () => window.ChildrenLine));
+            // The state, the agent name and the model text sit on the row above the children line, so nothing of them is overdrawn by it.
+            await Until(app, () => window.StatusRows is var r && r.State == r.Agent && r.Agent == r.Info && r.Info == r.Children - 1, "the status items above the children line");
         });
     }
 

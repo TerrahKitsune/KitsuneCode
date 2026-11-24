@@ -13,6 +13,9 @@ sealed partial class ChatWindow
 
     public string? ChildrenLine => _children.Visible ? _children.Text : null;
 
+    /// <summary>The rows of the status bar's state, agent name and model text, and of the children line. For tests.</summary>
+    public (int State, int Agent, int Info, int Children) StatusRows => (_state.Frame.Y, _agentName.Frame.Y, _info.Frame.Y, _children.Frame.Y);
+
     /// <summary>
     /// The line for these children, or null when there are none: each live one (running, idle, waiting for input) by id, agent
     /// and state, then how many have ended.

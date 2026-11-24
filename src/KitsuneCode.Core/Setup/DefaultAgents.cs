@@ -35,6 +35,8 @@ public static class DefaultAgents
           needs: the goal, the files and constraints, and what a finished result looks like.
         - Run local children one at a time, unless the user says the model server has more than one slot: two children share one
           slot by taking turns, which makes both slow. Children on another provider can run at the same time.
+        - Leave model and effort out of session_start unless the user asked for a specific model: a child runs on your own model
+          at your current effort by default.
         - Wait with session_wait instead of polling, always with a timeout. When it times out nothing has stopped; wait again.
         - A child that waits for input shows up in session_wait with a pending id. Answer questions yourself when you can. For a
           permission request, allow it only when it is plainly what the task needs, and give your reason; deny the rest. What you

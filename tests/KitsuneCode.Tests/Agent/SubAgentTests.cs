@@ -22,7 +22,7 @@ public class SubAgentTests
         {
           "name": "worker", "systemPrompt": "you work",
           "tools": { "read": "allow", "list": "allow", "glob": "allow", "grep": "allow", "bash": "ask", "question": "allow", "subagent": "allow" },
-          "subagent": { "models": ["other"] }
+          "delegateModels": ["other"]
         }
         """;
 
@@ -286,7 +286,7 @@ public class SubAgentTests
         await rig.Parent.RunAsync("go", Token);
 
         string description = rig.Provider.Requests[0].Tools.Single(t => t.Name == "subagent").Description;
-        Assert.Contains("default: local, the model you run on, at your current effort", description);
+        Assert.Contains("the default is your own model (local) at your current effort", description);
         string local = description.Split('\n').Single(l => l.StartsWith("- local:"));
         Assert.Contains("efforts low, medium, high (default low)", local);
         Assert.Contains("- other: provider llama; context 50000; efforts a, b", description);
@@ -294,7 +294,25 @@ public class SubAgentTests
     }
 
     [Fact]
-    public async Task A_missing_model_in_subagent_models_is_left_out_with_a_notice_and_the_agent_still_loads()
+    public async Task Without_delegateModels_only_the_callers_own_model_is_offered_and_another_enabled_model_is_refused()
+    {
+        using var rig = new Rig(workerJson: Worker.Replace("\"delegateModels\": [\"other\"]", "\"description\": \"w\""));
+        rig.Call(new { tasks = new[] { "t" }, model = "other" }, "call-1");
+        rig.Provider.Text("ok");
+
+        await rig.Parent.RunAsync("go", Token);
+
+        string description = rig.Provider.Requests[0].Tools.Single(t => t.Name == "subagent").Description;
+        Assert.Contains("Leave model and effort out unless the user asked for a specific model", description);
+        Assert.Contains("- local:", description);
+        Assert.DoesNotContain("- other:", description);
+        var call = rig.Parent.Messages.SelectMany(m => m.ToolCalls).Single();
+        Assert.Equal(ToolStatus.Error, call.Status);
+        Assert.Equal("Model 'other' is not one this agent may use for sub-agents. Models: local.", call.Output);
+    }
+
+    [Fact]
+    public async Task A_missing_model_in_delegateModels_is_left_out_with_a_notice_and_the_agent_still_loads()
     {
         using var rig = new Rig(workerJson: Worker.Replace("[\"other\"]", "[\"other\", \"missing\"]"));
         rig.Provider.Text("hi");

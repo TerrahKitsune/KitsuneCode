@@ -24,16 +24,16 @@ public sealed class SubAgentTool : ITool
     {
         _session = session;
         _config = config;
-        var wanted = (session.Agent.Config.Subagent?.Models ?? []).Where(m => m != session.Model.Name).Distinct().ToList();
-        var gone = wanted.Where(m => !config.App.IsAvailable(m)).ToList();
-        if (gone.Count > 0) session.Notify($"subagent.models names {string.Join(", ", gone.Select(m => $"'{m}'"))}, which {(gone.Count == 1 ? "is" : "are")} missing or disabled; the sub-agents use your own model instead.");
-        _allowed = [session.Model.Name, .. wanted.Except(gone)];
+        var (allowed, gone) = SessionTools.DelegateModels(session.Agent.Config, session.Model.Name, config);
+        if (gone.Count > 0) session.Notify($"delegateModels names {string.Join(", ", gone.Select(m => $"'{m}'"))}, which {(gone.Count == 1 ? "is" : "are")} missing or disabled; delegated work can't use {(gone.Count == 1 ? "it" : "them")}.");
+        _allowed = allowed;
         Description = $"""
             Runs tasks as sub-agents and returns their answers. Each task is a fresh agent loop with your agent's system prompt, tools (without subagent and question) and permission rules, its own empty context and the same working folder. It can't see this conversation and can't ask anyone, so put everything it needs in the task; a permission your rules don't allow is declined for it. Use it for work whose steps would only fill your context: searching the project, reading many files, checking something, summarising.
 
             All tasks start at once and the call returns when every task has finished, with each task's final answer under its own heading. Their steps, tool calls and time count toward this run's limits.
 
-            Models for the optional model parameter (default: {session.Model.Name}, the model you run on, at your current effort):
+            Leave model and effort out unless the user asked for a specific model; the default is your own model ({session.Model.Name}) at your current effort.
+            Models for the optional model parameter:
             {SessionTools.ModelLines(config, _allowed, detected).TrimEnd()}
             """;
     }
@@ -47,8 +47,8 @@ public sealed class SubAgentTool : ITool
           "type": "object",
           "properties": {
             "tasks": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "One prompt per sub-agent: the task, with everything it needs to know and what its answer should contain" },
-            "model": { "type": "string", "description": "The sub-agents' model, one of those listed (default: your own)" },
-            "effort": { "type": "string", "description": "The sub-agents' reasoning effort, one of the model's efforts (default: your current effort, on your own model)" }
+            "model": { "type": "string", "description": "The sub-agents' model, one of those listed. Leave it out unless the user asked for a specific model: the default is your own" },
+            "effort": { "type": "string", "description": "The sub-agents' reasoning effort, one of the model's efforts. Leave it out unless the user asked for one: the default is your current effort, on your own model" }
           },
           "required": ["tasks"]
         }

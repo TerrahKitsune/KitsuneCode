@@ -364,6 +364,7 @@ sealed partial class ChatWindow : Window
         _spinner.Y = Pos.AnchorEnd(1 + below);
         _state.Y = Pos.AnchorEnd(1 + below);
         _info.Y = Pos.AnchorEnd(1 + below);
+        _agentName.Y = Pos.AnchorEnd(1 + below);
         _inputFrame.Y = Pos.AnchorEnd(lines + 2 + below);
         _inputFrame.Height = lines + 1;
         _transcript.Height = Dim.Fill(lines + 2 + below);

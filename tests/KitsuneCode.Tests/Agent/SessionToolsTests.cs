@@ -131,9 +131,9 @@ public class SessionToolsTests
             Parent = H.NewSession();
         }
 
-        public IReadOnlyList<ITool> Tools(string childPermissions = "{}", IPermissionPrompt? prompt = null, Func<string, (int? Context, bool? Vision)>? detected = null) =>
-            SessionTools.Create(Parent.Children!, JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}} }""", ConfigLoader.JsonOptions)!,
-                prompt ?? new DenyingPermissionPrompt(), Parent.Permissions, ConfigLoader.Load(H.Paths), detected);
+        public IReadOnlyList<ITool> Tools(string childPermissions = "{}", IPermissionPrompt? prompt = null, Func<string, (int? Context, bool? Vision)>? detected = null, string delegateModels = "[]") =>
+            SessionTools.Create(Parent.Children!, JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}}, "delegateModels": {{delegateModels}} }""", ConfigLoader.JsonOptions)!,
+                prompt ?? new DenyingPermissionPrompt(), Parent.Permissions, ConfigLoader.Load(H.Paths), Parent.Model.Name, () => Parent.ReasoningEffort, detected);
 
         public async Task<ToolResult> CallAsync(IReadOnlyList<ITool> tools, string tool, object args) =>
             await tools.Single(t => t.Name == tool).ExecuteAsync(JsonSerializer.SerializeToElement(args),
@@ -182,12 +182,69 @@ public class SessionToolsTests
         Assert.Contains("- build: Default agent with all built-in tools", description);
         Assert.Contains("- plan: Read-only planning agent", description);
         Assert.Contains("- coordinator: Starts and manages other sessions", description);
-        Assert.Contains("Models (default: local):", description);
+        Assert.Contains("the default is your own model (local) at your current effort", description);
+        Assert.Contains("Models:\n- local:", description);
         string local = description.Split('\n').Single(l => l.StartsWith("- local:"));
         Assert.Contains("provider llama", local);
         Assert.Contains("context 131072", local);
         Assert.Contains("sees images", local); // not in the config; what kc had detected
         Assert.Contains("efforts low, medium, high (default low)", local);
+    }
+
+    /// <summary>An enabled second model next to "local", as a user's paid model would be.</summary>
+    static void AddOtherModel(Rig rig)
+    {
+        string llama = Path.Combine(rig.H.Paths.ProvidersDir, "llama.json");
+        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", "\"models\": { \"other\": { \"id\": \"other-id\", \"reasoningLevels\": [\"a\", \"b\"] },"));
+    }
+
+    [Fact]
+    public void The_description_offers_only_the_callers_model_unless_delegateModels_lists_others_which_are_then_offered_too()
+    {
+        using var rig = new Rig();
+        AddOtherModel(rig);
+
+        string plain = rig.Tools().Single(t => t.Name == "session_start").Description;
+        Assert.Contains("- local:", plain);
+        Assert.DoesNotContain("- other:", plain);
+
+        string listed = rig.Tools(delegateModels: """["other", "gone"]""").Single(t => t.Name == "session_start").Description;
+        Assert.Contains("- local:", listed);
+        Assert.Contains("- other: provider llama; efforts a, b", listed);
+        Assert.DoesNotContain("gone:", listed);
+    }
+
+    [Fact]
+    public async Task A_model_that_is_enabled_but_not_in_delegateModels_is_refused_and_a_listed_one_starts_a_child_on_it()
+    {
+        using var rig = new Rig();
+        AddOtherModel(rig);
+        rig.H.Provider.Text("ok");
+
+        var refused = await rig.CallAsync(rig.Tools(), "session_start", new { prompt = "go", model = "other" });
+        Assert.True(refused.IsError);
+        Assert.Equal("Model 'other' is not one this agent may use for a child. Models: local.", refused.Output);
+        Assert.Equal(0, rig.Launcher.Starts);
+
+        var started = await rig.CallAsync(rig.Tools(delegateModels: """["other"]"""), "session_start", new { prompt = "go", model = "other" });
+        Assert.False(started.IsError, started.Output);
+        Assert.Contains("model other", started.Output);
+    }
+
+    [Fact]
+    public async Task Without_a_model_the_child_runs_on_the_callers_own_model_at_its_effort()
+    {
+        using var rig = new Rig();
+        AddOtherModel(rig);
+        rig.Parent.SetReasoningEffort("medium");
+        rig.H.Provider.Text("ok");
+
+        var started = await rig.CallAsync(rig.Tools(), "session_start", new { prompt = "go" });
+
+        Assert.False(started.IsError, started.Output);
+        string id = started.Output.Split(' ')[2];
+        var status = await rig.Control.StatusAsync(id, Token);
+        Assert.Equal(("local", "medium"), (status.Model, status.Effort));
     }
 
     [Fact]
