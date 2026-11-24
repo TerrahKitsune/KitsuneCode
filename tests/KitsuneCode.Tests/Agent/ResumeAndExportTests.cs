@@ -18,6 +18,13 @@ public class ResumeAndExportTests
     static readonly string[] ToolFields = ["type", "callId", "tool", "input", "rawInput", "output", "status", "startedAt", "durationMs", "hookChanged", "truncated", "fullOutputPath"];
 
     [Fact]
+    public void Exporting_an_unknown_session_is_a_session_error_the_commands_report()
+    {
+        using var h = new SessionHarness();
+        Assert.Equal("No session ses_nope.", Assert.Throws<SessionException>(() => SessionExporter.Export(h.Store, "ses_nope")).Message);
+    }
+
+    [Fact]
     public async Task Export_of_a_multi_turn_session_with_a_tool_call_and_an_agent_switch_has_the_documented_shape()
     {
         using var h = new SessionHarness();

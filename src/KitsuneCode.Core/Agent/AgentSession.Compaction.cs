@@ -211,7 +211,7 @@ public sealed partial class AgentSession
 
         var marker = new Message
         {
-            SessionId = Id, Role = Role.Assistant, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true,
+            SessionId = Id, Role = Role.Assistant, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true, SubagentId = SubagentId,
             Finish = finished.Finish, CompletedAt = DateTimeOffset.UtcNow,
         };
         if (reasoning.Length > 0) marker.Parts.Add(new ReasoningPart { Text = reasoning });

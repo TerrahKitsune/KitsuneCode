@@ -421,7 +421,7 @@ public sealed partial class AgentSession : IDisposable
             _sink.Emit(new RunError(e.Message, false));
             return Done("error", ExitCode.Failure);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e)
         {
             Log.Write("run failed", e);
             _sink.Emit(new RunError($"The run failed: {e.Message}", false));

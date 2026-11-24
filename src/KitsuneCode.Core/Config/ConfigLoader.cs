@@ -74,7 +74,20 @@ public static class ConfigLoader
                     throw new ConfigException(file, "name", $"another agent file already uses the name '{agent.Name}'");
             }
         }
+        // A secret kept in the environment stays out of the processes the agent starts: the shell, hooks and MCP servers.
+        var referenced = ReferencedEnvironment(app, mcp);
+        foreach (var agent in agents.Values)
+            foreach (var name in referenced.Where(n => !agent.EnvRemove.Contains(n, StringComparer.OrdinalIgnoreCase))) agent.EnvRemove.Add(name);
         return new LoadedConfig(paths, app, mcp, agents);
+    }
+
+    /// <summary>The environment variables the config reads secrets or settings from: <c>{env:NAME}</c> in providers, search and MCP servers.</summary>
+    static IEnumerable<string> ReferencedEnvironment(AppConfig app, McpConfig mcp)
+    {
+        var secrets = app.Providers.Values.Select(p => p.ApiKey).Append(app.Search?.ApiKey).OfType<SecretRef>().Where(s => s.Kind == SecretKind.Env).Select(s => s.Target);
+        var texts = mcp.Servers.Values.SelectMany(s => s.Args.Concat(s.Headers.Values).Concat(s.Env.Values).Append(s.Command ?? "").Append(s.Url ?? ""));
+        var embedded = texts.SelectMany(EnvReference.Names);
+        return secrets.Concat(embedded).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>Providers and models moved to <c>providers\</c>; a config that still has them is an error, not read.</summary>
@@ -129,6 +142,8 @@ public static class ConfigLoader
     {
         if (shape.Connection.Type == ProviderType.OpenAI && string.IsNullOrWhiteSpace(shape.Connection.BaseUrl))
             throw new ConfigException(file, "connection.baseUrl", "is required for an openai provider");
+        if (!string.IsNullOrWhiteSpace(shape.Connection.BaseUrl) && !Providers.ProviderHttp.IsValidBaseUrl(shape.Connection.BaseUrl))
+            throw new ConfigException(file, "connection.baseUrl", "must start with http:// or https://");
         foreach (var (name, model) in shape.Models)
         {
             if (string.IsNullOrWhiteSpace(model.Id))

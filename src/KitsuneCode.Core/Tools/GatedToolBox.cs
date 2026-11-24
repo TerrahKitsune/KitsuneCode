@@ -63,8 +63,8 @@ public sealed class GatedToolBox(
         if (tool is Skills.IImplicitTool) return null;
         var rule = PermissionRules.For(_agent.Tools, tool.Name)!;
         string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
-        bool ignoreCase = tool is BashTool { Shell: ShellKind.PowerShell };
-        var permission = PermissionRules.Decide(rule, command, ignoreCase);
+        bool powershell = tool is BashTool { Shell: ShellKind.PowerShell };
+        var permission = PermissionRules.Decide(rule, command, powershell);
         string reason = command is null ? tool.Name : $"bash: {command}";
 
         string? workdir = tool is BashTool && ToolArgs.OptionalString(input, "workdir") is { } dir ? ResolveWorkdir(dir, context.WorkingFolder) : null;
@@ -86,19 +86,35 @@ public sealed class GatedToolBox(
         {
             // Not knowing where it writes means it might be outside the folder, which is what externalPaths governs.
             permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);
-            reason += $" (redirects to a target that can't be checked: {string.Join(", ", scan.Unresolvable)})";
+            reason += $" (names a place that can't be checked: {string.Join(", ", scan.Unresolvable)})";
         }
+        if (scan.Writes.Count > 0 && rule.Default != Permission.Allow)
+        {
+            // A redirect writes a file the write tools would have asked about, and a remembered command must not cover it.
+            permission = PermissionRules.Stricter(permission, Permission.Ask);
+            reason += $" (writes {string.Join(", ", scan.Writes)} through a redirect)";
+        }
+        var gitPlaces = tool is IPathTool gitPaths && !ReadsOnly(tool) ? gitPaths.Paths(input, context.WorkingFolder).Where(ToolPaths.IsInGitFolder).ToList() : [];
+        if (gitPlaces.Count > 0)
+        {
+            // Git runs what its config and hooks name, so a file there is code that runs later.
+            permission = PermissionRules.Stricter(permission, Permission.Ask);
+            reason += " (inside a .git folder)";
+        }
+
+        bool controlsSessions = command is not null && PermissionRules.ControlsSessions(command, powershell);
+        if (controlsSessions) permission = PermissionRules.Stricter(permission, Permission.Ask); // approving a prompt is the user's to do, whatever a pattern or an earlier answer says
 
         if (permission == Permission.Allow) return null;
         if (permission == Permission.Deny) return ToolResult.Deny($"Permission denied: the agent's configuration does not allow {reason}.");
 
         // Always allow remembers a bash command by the prefix of each chained command, plus whatever made it ask.
-        var places = outside.Concat(scan.Unresolvable).ToList();
-        var prefixes = command is null ? [] : PermissionRules.Prefixes(command, ignoreCase);
-        var keys = command is null ? [$"{tool.Name}|{string.Join("|", outside)}"]
+        var places = outside.Concat(scan.Unresolvable).Concat(scan.Writes.Select(w => $">{w}")).Concat(gitPlaces).ToList();
+        var prefixes = command is null ? [] : PermissionRules.Prefixes(command, powershell);
+        var keys = command is null ? [$"{tool.Name}|{string.Join("|", places)}"]
             : prefixes.Count == 0 ? [$"bash|{command}"]
             : prefixes.Select(p => $"bash|{p}|{string.Join("|", places)}").ToList();
-        if (keys.All(_session.IsAlwaysAllowed)) return null;
+        if (!controlsSessions && keys.All(_session.IsAlwaysAllowed)) return null;
         string? remembers = command is null ? null
             : string.Join(", ", prefixes.Select(p => $"`{p}`")) + (places.Count > 0 ? $" for {string.Join(", ", places)}" : "");
         switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason, remembers, places), cancellationToken))

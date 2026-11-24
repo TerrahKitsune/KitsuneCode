@@ -154,7 +154,7 @@ public class ProviderUseTests
             var request = Assert.Single(server.Requests);
             Assert.StartsWith("https://api.anthropic.com/v1/models", request.RequestUri!.ToString());
             Assert.Equal(Key, request.Headers.GetValues("x-api-key").Single());
-            Assert.Equal("2023-06-01", request.Headers.GetValues("anthropic-version").Single());
+            Assert.Equal(KitsuneCode.Core.Providers.AnthropicProvider.ApiVersion, request.Headers.GetValues("anthropic-version").Single());
             Assert.Null(request.Headers.Authorization);
         }
         finally { Environment.SetEnvironmentVariable(name, null); }

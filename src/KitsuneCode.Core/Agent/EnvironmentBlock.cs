@@ -61,11 +61,14 @@ public static class EnvironmentBlock
         return $"repo, branch {branch}, {(changed == 0 ? "clean" : $"{changed} changed files")}";
     }
 
+    static string NullDevice => OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+
     /// <summary>Runs git; null when git can't be started.</summary>
     static (int Exit, string Output)? Git(string folder, params string[] args)
     {
         var start = new ProcessStartInfo("git") { WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        start.ArgumentList.Add("--no-optional-locks");
+        // The repository's config and hooks are files the model can write, and git runs what they name.
+        foreach (var option in (string[])["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", $"core.hooksPath={NullDevice}"]) start.ArgumentList.Add(option);
         foreach (var arg in args) start.ArgumentList.Add(arg);
         try
         {
@@ -77,7 +80,7 @@ public static class EnvironmentBlock
                 process.Kill(true);
                 return null;
             }
-            return (process.ExitCode, output.Result);
+            return output.Wait(TimeSpan.FromSeconds(2)) ? (process.ExitCode, output.Result) : null;
         }
         catch (System.ComponentModel.Win32Exception) { return null; }
     }

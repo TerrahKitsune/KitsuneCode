@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Logging;
+using KitsuneCode.Core.Processes;
 using KitsuneCode.Core.Tools;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -206,6 +207,7 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
 
         var env = new Dictionary<string, string?>();
         foreach (var name in envRemove) env[name] = null;
+        env[ToolProcess.Variable] = "1";
         foreach (var (name, value) in c.Env) env[name] = SecretRef.TryParse(value, out var secret) ? secret!.Resolve() : value;
         return new StdioClientTransport(new StdioClientTransportOptions
         {

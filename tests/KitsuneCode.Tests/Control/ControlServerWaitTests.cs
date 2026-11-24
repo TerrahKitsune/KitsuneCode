@@ -40,6 +40,48 @@ public class ControlServerWaitTests
     }
 
     [Fact]
+    public async Task Send_and_wait_ends_when_the_turn_that_would_have_taken_the_message_was_cancelled()
+    {
+        using var h = new SessionHarness();
+        var events = new EventBroadcaster(h.Sink);
+        using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        var target = new ControlTarget(session, () => false, null,
+            (text, _) => { session.QueueMessage(text); return Task.FromResult(ControlTarget.Queued); },
+            _ => Task.FromResult(ControlTarget.NothingRunning));
+        using var server = new ControlServer(session.Id, target, events);
+        var control = new SessionControl(h.Paths, h.Store);
+
+        var wait = control.SendAndWaitAsync(session.Id, "late", null, Timeout);
+        for (int i = 0; i < 200 && !session.HasQueued; i++) await Task.Delay(25, TestContext.Current.CancellationToken);
+
+        // Esc-Esc hands the queued message back and no further turn-end event comes.
+        session.UnqueueAll();
+        var outcome = await wait.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal("finished", outcome.Outcome);
+    }
+
+    [Fact]
+    public async Task Waiting_on_an_idle_session_does_not_report_the_turn_end_of_another_session_on_the_same_broadcaster()
+    {
+        using var h = new SessionHarness();
+        var events = new EventBroadcaster(h.Sink);
+        using var first = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        using var firstServer = new ControlServer(first.Id, new ControlTarget(first, () => false, null, (_, _) => Task.FromResult(ControlTarget.Started), _ => Task.FromResult(ControlTarget.NothingRunning)), events);
+        events.Emit(new RunDone("cancelled", 130, NoTotals));
+
+        using var second = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        using var secondServer = new ControlServer(second.Id, new ControlTarget(second, () => false, null, (_, _) => Task.FromResult(ControlTarget.Started), _ => Task.FromResult(ControlTarget.NothingRunning)), events);
+        var control = new SessionControl(h.Paths, h.Store);
+
+        var outcome = await control.WaitAsync(second.Id, null, Timeout);
+
+        Assert.Equal("finished", outcome.Outcome);
+        Assert.Null(outcome.Done);
+        Assert.Equal(0, outcome.ExitCode);
+    }
+
+    [Fact]
     public async Task Disposing_the_server_right_after_the_run_ends_still_delivers_the_wait_reply()
     {
         using var h = new SessionHarness();

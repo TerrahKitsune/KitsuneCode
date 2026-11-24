@@ -8,6 +8,7 @@ using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Processes;
 using KitsuneCode.Storage.Sqlite;
 
 namespace KitsuneCode.Cli.Commands;
@@ -82,6 +83,8 @@ static class ControlCommands
         try
         {
             var parsed = Parse(args);
+            if (parsed.Command is "answer" or "agent" or "model" or "effort" && ToolProcess.IsToolProcess)
+                throw new SessionException($"kc {parsed.Command} is the user's: a process a tool started can't answer prompts or switch the session.");
             using var store = new SqliteSessionStore(paths.Database);
             var control = new SessionControl(paths, store);
             var token = cancel.Token;

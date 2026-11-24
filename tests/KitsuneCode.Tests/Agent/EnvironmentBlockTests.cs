@@ -28,6 +28,19 @@ public class EnvironmentBlockTests
     }
 
     [Fact]
+    public void Git_does_not_run_a_command_the_repository_config_names()
+    {
+        using var dir = new TempDir();
+        Git(dir.Path, "init", "-q", "-b", "work");
+        Git(dir.Path, "config", "core.fsmonitor", "echo ran > fsmonitor-ran");
+        string marker = Path.Combine(dir.Path, "fsmonitor-ran");
+
+        EnvironmentBlock.GitLine(dir.Path);
+
+        Assert.False(File.Exists(marker));
+    }
+
+    [Fact]
     public void Block_names_date_folder_system_and_shell()
     {
         OnlyOn.Windows();

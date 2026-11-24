@@ -42,7 +42,7 @@ public static partial class ShellRunner
         {
             foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-Command", command }) start.ArgumentList.Add(arg);
         }
-        foreach (var name in envRemove) start.Environment.Remove(name);
+        ToolProcess.Prepare(start, envRemove);
 
         using var job = JobObject.Create(killOnClose: false);
         using var process = new Process { StartInfo = start };

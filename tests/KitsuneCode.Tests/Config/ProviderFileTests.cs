@@ -172,6 +172,34 @@ public class ProviderFileTests
     }
 
     [Fact]
+    public void The_title_model_cant_be_removed_or_disabled_and_neither_can_its_provider_go()
+    {
+        using var dir = new TempDir();
+        var paths = Managed(dir);
+        File.WriteAllText(paths.ConfigFile, """{ "defaults": { "model": "local" }, "titleModel": "qwen" }""");
+        var store = new ProviderStore(paths);
+
+        Assert.Contains("title model", Assert.Throws<ProviderStoreException>(() => store.RemoveModel("qwen")).Message);
+        Assert.Contains("title model", Assert.Throws<ProviderStoreException>(() => store.SetDisabled("qwen", true)).Message);
+        Assert.Contains("title model", Assert.Throws<ProviderStoreException>(() => store.RemoveProvider("cloud")).Message);
+        ConfigLoader.Load(paths); // still loads
+    }
+
+    [Theory]
+    [InlineData("localhost:8080/v1")]
+    [InlineData("ftp://host/v1")]
+    [InlineData("/v1")]
+    public void A_base_url_that_is_not_an_http_address_is_a_config_error(string baseUrl)
+    {
+        using var dir = new TempDir();
+        dir.File("providers/bad.json", $"{{ \"connection\": {{ \"type\": \"openai\", \"baseUrl\": \"{baseUrl}\" }}, \"models\": {{}} }}");
+
+        var e = Assert.Throws<ConfigException>(() => ConfigLoader.Load(Home(dir)));
+
+        Assert.Contains("connection.baseUrl", e.Message);
+    }
+
+    [Fact]
     public void The_default_model_cant_be_removed_or_disabled_and_neither_can_its_provider_go()
     {
         using var dir = new TempDir();

@@ -1,17 +1,40 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json;
 
 namespace KitsuneCode.Core.Providers;
 
-/// <summary>What the providers read out of an HTTP error response.</summary>
-static class ProviderHttp
+/// <summary>What the providers share about HTTP: error responses, connection failures and base URLs.</summary>
+internal static class ProviderHttp
 {
-    /// <summary>The <c>error.message</c> of an error body, else the body itself, else null.</summary>
+    const int MaxErrorText = 500;
+
+    /// <summary>The <c>error.message</c> of an error body (or <c>error</c> when it is a string), else the body itself cut short, else null.</summary>
     public static string? ErrorMessage(string body)
     {
-        try { return (string?)JsonNode.Parse(body)?["error"]?["message"] ?? (body.Length > 0 ? body : null); }
-        catch (JsonException) { return body.Length > 0 ? body : null; }
+        try
+        {
+            if (JsonNode.Parse(body) is JsonObject root)
+            {
+                string? message = root["error"] switch { JsonObject error => Text(error["message"]), { } text => Text(text), _ => null };
+                if (message is not null) return message;
+            }
+        }
+        catch (JsonException) { }
+        return body.Length == 0 ? null : body.Length <= MaxErrorText ? body : body[..MaxErrorText] + "…";
     }
+
+    static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    /// <summary>
+    /// A failure to reach the server: the connection was refused or dropped, or the connect timeout ran out (which the
+    /// handler reports as a cancelled task, not as an HTTP error). A cancelled run is neither.
+    /// </summary>
+    public static bool IsConnectionFailure(Exception e, CancellationToken cancellationToken) =>
+        !cancellationToken.IsCancellationRequested && e is HttpRequestException or TaskCanceledException { InnerException: TimeoutException };
+
+    /// <summary>Whether a base URL is an absolute http or https address.</summary>
+    public static bool IsValidBaseUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
 
     /// <summary>How long the server asked to wait before trying again, never negative.</summary>
     public static TimeSpan? RetryAfter(HttpResponseMessage response)

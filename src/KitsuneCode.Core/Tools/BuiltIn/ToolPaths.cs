@@ -46,6 +46,10 @@ public static partial class ToolPaths
     /// <summary>The system temp folder: free for every tool and for bash, like the working folder (Git Bash's <c>/tmp</c> is this folder on Windows).</summary>
     public static string TempFolder => Path.GetTempPath();
 
+    /// <summary>Whether the path is in a <c>.git</c> folder (or is the <c>.git</c> file of a worktree).</summary>
+    public static bool IsInGitFolder(string path) =>
+        path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(segment => segment.Equals(".git", PathComparison));
+
     /// <summary>Paths are case-insensitive on Windows and case-sensitive elsewhere.</summary>
     public static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 

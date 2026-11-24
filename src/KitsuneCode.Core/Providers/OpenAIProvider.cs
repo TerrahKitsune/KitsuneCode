@@ -32,7 +32,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         {
             response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         }
-        catch (HttpRequestException e) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken))
         {
             throw ConnectionFailure(e);
         }
@@ -42,7 +42,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             if (!response.IsSuccessStatusCode) throw await HttpFailure(response, cancellationToken);
             Stream body;
             try { body = await response.Content.ReadAsStreamAsync(cancellationToken); }
-            catch (HttpRequestException e) when (!cancellationToken.IsCancellationRequested) { throw ConnectionFailure(e); }
+            catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken)) { throw ConnectionFailure(e); }
 
             var events = Sse.ReadAsync(body, cancellationToken).GetAsyncEnumerator(cancellationToken);
             var splitter = request.Config.ThinkTags ? new ThinkTagSplitter() : null;
@@ -274,11 +274,13 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         return content;
     }
 
+    // Arguments that were not valid JSON are not sent back: the server parses them, and one that can't makes every later request fail. The error result already carries the text.
     static string ArgumentsText(ToolCallPart call) =>
-        call.RawInput ?? (call.Input.ValueKind == JsonValueKind.Undefined ? "{}" : call.Input.GetRawText());
+        call.RawInput is null && call.Input.ValueKind != JsonValueKind.Undefined ? call.Input.GetRawText() : "{}";
 
-    ProviderException ConnectionFailure(HttpRequestException e) =>
-        e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused } || e.HttpRequestError == HttpRequestError.ConnectionError
+    ProviderException ConnectionFailure(Exception e) =>
+        e is TaskCanceledException ? new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} timed out.", inner: e)
+        : e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused } || (e as HttpRequestException)?.HttpRequestError == HttpRequestError.ConnectionError
             ? new ProviderException(ProviderErrorKind.Connection, $"No server at {_baseUrl}. Is a profile launched?", inner: e)
             : new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} failed: {e.Message}", inner: e);
 

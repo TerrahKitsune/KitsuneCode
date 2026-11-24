@@ -72,7 +72,7 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var name in agent.EnvRemove) start.Environment.Remove(name);
+        ToolProcess.Prepare(start, agent.EnvRemove);
         if (workingFolder?.Invoke() is { } folder && Directory.Exists(folder)) start.WorkingDirectory = folder;
 
         using var job = JobObject.Create(killOnClose: false);

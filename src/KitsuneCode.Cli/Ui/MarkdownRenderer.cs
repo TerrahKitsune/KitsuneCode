@@ -47,15 +47,27 @@ static class MarkdownRenderer
     const int BlockCacheChars = 4_000_000;
     static int _blockCacheChars;
 
+    /// <summary>The answer as rows. Markup the parser or the layout can't take (a nesting limit, an odd span) is shown as plain wrapped text: a transcript is never lost to it.</summary>
     public static List<StyledLine> Render(string markdown, int width)
     {
         width = Math.Max(8, width);
         string text = markdown.Replace("\r", "");
+        try { return LayOut(text, width); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or IndexOutOfRangeException)
+        {
+            return [.. WrapCells(Text(text, Plain), width).Select(ToLine)];
+        }
+    }
+
+    static List<StyledLine> LayOut(string text, int width)
+    {
         var document = Markdig.Markdown.Parse(text, Pipeline);
         var rows = new List<Row>();
         for (int i = 0; i < document.Count; i++)
         {
-            if (i > 0) rows.Add(new Row([]));
+            // The definitions of links are not shown, only what they link.
+            if (document[i] is LinkReferenceDefinitionGroup) continue;
+            if (rows.Count > 0) rows.Add(new Row([]));
             rows.AddRange(BlockRowsCached(document, i, text, width));
         }
         return [.. rows.Select(ToLine)];
@@ -65,8 +77,8 @@ static class MarkdownRenderer
     static List<Row> BlockRowsCached(MarkdownDocument document, int index, string text, int width)
     {
         var block = document[index];
-        if (index == document.Count - 1) return BlockRows(block, text, width, Plain);
-        string source = text[block.Span.Start..document[index + 1].Span.Start];
+        if (index == document.Count - 1 || document[index + 1] is LinkReferenceDefinitionGroup) return BlockRows(block, text, width, Plain);
+        string source = text[block.Span.Start..Math.Min(text.Length, block.Span.End + 1)];
         lock (BlockCache)
             if (BlockCache.TryGetValue((width, source), out var hit)) return hit;
         var rows = BlockRows(block, text, width, Plain);
@@ -121,7 +133,7 @@ static class MarkdownRenderer
             case ThematicBreakBlock:
                 return [new Row(Text(new string('─', width), Dim))];
             case FencedCodeBlock { ClosingFencedCharCount: 0 } open:
-                return WrapCells(Text(source[open.Span.Start..], attr), width);
+                return WrapCells(Text(source[open.Span.Start..OpenFenceEnd(open, source)], attr), width);
             case CodeBlock code:
                 return CodeRows(code, width);
             case Table table:
@@ -133,6 +145,14 @@ static class MarkdownRenderer
             default:
                 return [];
         }
+    }
+
+    /// <summary>Where an unclosed fence's own text ends: its last line of code, or the end of its opening line. (The block's span doesn't say.)</summary>
+    static int OpenFenceEnd(FencedCodeBlock open, string source)
+    {
+        if (open.Lines.Count > 0) return Math.Min(source.Length, open.Lines.Lines[open.Lines.Count - 1].Slice.End + 1);
+        int newline = source.IndexOf('\n', open.Span.Start);
+        return newline < 0 ? source.Length : newline;
     }
 
     static List<Row> ListRows(ListBlock list, string source, int width, Attribute attr)
@@ -175,7 +195,6 @@ static class MarkdownRenderer
                 {
                     cells = Text(line, CodeBase);
                 }
-                if (cells.Count == 0) rows.Add(new Row([], CodeBase));
                 for (int i = 0; i < Math.Max(1, cells.Count); i += width)
                     rows.Add(new Row(cells.Skip(i).Take(width).ToList(), CodeBase));
             }

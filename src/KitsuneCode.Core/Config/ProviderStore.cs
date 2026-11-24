@@ -31,6 +31,7 @@ public sealed partial class ProviderStore(KitsunePaths paths)
     static void NotTheDefault(AppConfig app, string key, string what)
     {
         if (app.DefaultModelName == key) throw new ProviderStoreException($"'{key}' is the default model; it can't be {what}. Pick another default first.");
+        if (app.TitleModel == key) throw new ProviderStoreException($"'{key}' is the title model; it can't be {what}. Change titleModel in config.json first.");
     }
 
     public void AddProvider(string name, ProviderType type, string baseUrl, string? keyReference, string? pastedKey)
@@ -62,6 +63,8 @@ public sealed partial class ProviderStore(KitsunePaths paths)
         ManagedFile(file);
         if (app.DefaultModelName is { } def && app.Models.TryGetValue(def, out var model) && model.Provider == name)
             throw new ProviderStoreException($"'{def}', the default model, is in {name}; the provider can't be removed. Pick another default first.");
+        if (app.TitleModel is { } title && app.Models.TryGetValue(title, out var titleModel) && titleModel.Provider == name)
+            throw new ProviderStoreException($"'{title}', the title model, is in {name}; the provider can't be removed. Change titleModel in config.json first.");
         var key = app.Providers[name].ApiKey;
         File.Delete(file);
         // A key file kc wrote for this provider goes with it, unless another provider points at the same file.

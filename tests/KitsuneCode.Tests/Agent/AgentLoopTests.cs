@@ -158,6 +158,20 @@ public class AgentLoopTests
     }
 
     [Fact]
+    public async Task A_cancelled_task_that_is_not_the_user_cancelling_ends_the_run_with_an_error()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Fail(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout.", new TimeoutException()));
+        using var session = h.NewSession();
+
+        var result = await session.RunAsync("hi", CancellationToken.None);
+
+        Assert.Equal(("error", 1), (result.Finish, result.ExitCode));
+        Assert.Equal("error", h.Sink.Of<RunDone>().Single().Finish);
+        Assert.StartsWith("The run failed: ", h.Sink.Of<RunError>().Single().Message);
+    }
+
+    [Fact]
     public async Task Cancelling_marks_the_reply_and_exits_130()
     {
         using var h = new SessionHarness();

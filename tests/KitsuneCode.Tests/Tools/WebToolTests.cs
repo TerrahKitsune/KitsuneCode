@@ -175,6 +175,70 @@ public class WebToolTests : IDisposable
     public void Only_public_addresses_are_reachable(string address, bool expected) =>
         Assert.Equal(expected, WebFetchTool.IsPublic(IPAddress.Parse(address)));
 
+    [Theory]
+    [InlineData("64:ff9b::7f00:1", false)]
+    [InlineData("64:ff9b::808:808", true)]
+    [InlineData("2002:7f00:1::", false)]
+    [InlineData("2002:a00:1::1", false)]
+    [InlineData("2002:808:808::", true)]
+    [InlineData("::127.0.0.1", false)]
+    [InlineData("::10.0.0.1", false)]
+    [InlineData("192.0.0.1", false)]
+    [InlineData("198.18.0.1", false)]
+    [InlineData("198.19.255.255", false)]
+    [InlineData("198.20.0.1", true)]
+    public void Addresses_that_carry_an_IPv4_address_or_sit_in_special_IPv4_ranges_are_not_public(string address, bool expected) =>
+        Assert.Equal(expected, WebFetchTool.IsPublic(IPAddress.Parse(address)));
+
+    [Fact]
+    public void The_real_client_connects_directly_so_the_address_check_applies_to_the_page_and_keeps_no_cookies()
+    {
+        using var handler = WebFetchTool.CreateHandler();
+        Assert.False(handler.UseProxy);
+        Assert.False(handler.UseCookies);
+    }
+
+    [Theory]
+    [InlineData(20000)]
+    [InlineData(501)]
+    public async Task A_page_nested_too_deeply_is_refused_instead_of_overflowing_the_stack(int depth)
+    {
+        string html = "<html><body>" + string.Concat(Enumerable.Repeat("<div>", depth)) + "x" + string.Concat(Enumerable.Repeat("</div>", depth)) + "</body></html>";
+        foreach (var format in new[] { "markdown", "text" })
+        {
+            var result = await Fetch(new FakeHttp().Respond(HttpStatusCode.OK, html, "text/html"), new { url = "https://example.com/deep", format }, Context);
+            Assert.True(result.IsError);
+            Assert.Contains("too deep", result.Output);
+        }
+    }
+
+    [Fact]
+    public async Task A_page_as_deep_as_the_limit_still_converts()
+    {
+        string html = "<html><body>" + string.Concat(Enumerable.Repeat("<div>", 200)) + "deep text" + string.Concat(Enumerable.Repeat("</div>", 200)) + "</body></html>";
+        var result = await Fetch(new FakeHttp().Respond(HttpStatusCode.OK, html, "text/html"), new { url = "https://example.com/deep", format = "text" }, Context);
+        Assert.False(result.IsError);
+        Assert.Contains("deep text", result.Output);
+    }
+
+    [Fact]
+    public async Task A_media_type_is_read_whatever_its_case()
+    {
+        var result = await Fetch(new FakeHttp().Respond(HttpStatusCode.OK, Page, "TEXT/HTML"), new { url = "https://example.com/foxes" }, Context);
+        Assert.False(result.IsError);
+        Assert.Contains("# Red foxes", result.Output);
+    }
+
+    [Fact]
+    public void A_search_result_with_a_field_that_is_not_text_is_read_as_empty_text()
+    {
+        var results = TavilySearchProvider.Parse("""{ "results": [ { "title": 5, "url": "https://a.example", "content": { "x": 1 } } ] }""");
+        var result = Assert.Single(results);
+        Assert.Equal("", result.Title);
+        Assert.Equal("https://a.example", result.Url);
+        Assert.Equal("", result.Snippet);
+    }
+
     [Fact]
     public async Task The_real_client_refuses_a_local_address_before_connecting()
     {
@@ -287,7 +351,7 @@ public class WebToolTests : IDisposable
     }
 
     [Fact]
-    public void The_search_setting_is_read_and_checked_and_first_run_agents_allow_both_tools()
+    public void The_search_setting_is_read_and_checked_and_first_run_agents_ask_before_a_fetch_and_allow_a_search()
     {
         using var h = new Agent.SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
             "\"defaults\":", "\"search\": { \"provider\": \"tavily\", \"apiKey\": \"{env:TAVILY_API_KEY}\" }, \"defaults\":")));
@@ -296,7 +360,7 @@ public class WebToolTests : IDisposable
         Assert.Equal("{env:TAVILY_API_KEY}", config.App.Search.ApiKey!.Reference);
         foreach (var agent in new[] { "build", "plan" })
         {
-            Assert.Equal(Permission.Allow, config.Agent(agent).Tools["webfetch"].Default);
+            Assert.Equal(Permission.Ask, config.Agent(agent).Tools["webfetch"].Default); // a fetched address can carry what the model read
             Assert.Equal(Permission.Allow, config.Agent(agent).Tools["websearch"].Default);
         }
 

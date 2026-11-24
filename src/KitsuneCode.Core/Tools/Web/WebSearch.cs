@@ -54,6 +54,8 @@ public sealed class TavilySearchProvider(SecretRef apiKey, HttpClient http, stri
         }
     }
 
+    static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+
     /// <summary>The results of a Tavily response: title, URL and the content snippet of each.</summary>
     public static IReadOnlyList<SearchResult> Parse(string json)
     {
@@ -61,7 +63,7 @@ public sealed class TavilySearchProvider(SecretRef apiKey, HttpClient http, stri
         try { root = JsonNode.Parse(json); }
         catch (JsonException) { throw new SearchException("Tavily sent a reply that is not JSON."); }
         if (root?["results"] is not JsonArray results) return [];
-        return [.. results.OfType<JsonObject>().Select(r => new SearchResult((string?)r["title"] ?? "", (string?)r["url"] ?? "", (string?)r["content"] ?? ""))];
+        return [.. results.OfType<JsonObject>().Select(r => new SearchResult(Text(r["title"]), Text(r["url"]), Text(r["content"])))];
     }
 }
 

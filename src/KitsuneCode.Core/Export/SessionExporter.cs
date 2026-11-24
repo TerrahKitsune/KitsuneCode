@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Storage;
 
@@ -27,7 +28,7 @@ public static class SessionExporter
     /// </summary>
     public static JsonObject Export(ISessionStore store, string sessionId, int? lastMessages = null, bool subagents = false)
     {
-        var session = store.GetSession(sessionId) ?? throw new ArgumentException($"No session {sessionId}.");
+        var session = store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
         var all = store.Messages(sessionId);
         var messages = lastMessages is { } keep ? [.. all.Skip(Math.Max(0, all.Count - keep))] : all;
         var subagentMessages = !subagents || messages.Count == 0 ? [] : store.Messages(sessionId, subagents: true).Where(m => m.SubagentId is not null && m.Seq >= messages[0].Seq).ToList();

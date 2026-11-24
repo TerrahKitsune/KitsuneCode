@@ -238,7 +238,7 @@ public class PermissionTests
 
     [Theory]
     [InlineData("dotnet test --filter X", "dotnet test*")]
-    [InlineData("git -C x log", "git*")]
+    [InlineData("git -C x log", "git log*")]
     [InlineData("sleep 5", "sleep*")]
     [InlineData("ls src/x", "ls*")]
     [InlineData("./build.sh --fast", "./build.sh*")]
@@ -249,7 +249,7 @@ public class PermissionTests
     public void Every_chained_command_has_its_own_prefix()
     {
         Assert.Equal(["dotnet build*", "git status*"], PermissionRules.Prefixes("dotnet build && git status -s; dotnet build x"));
-        Assert.Equal(["get-content*"], PermissionRules.Prefixes("Get-Content -Path x", ignoreCase: true));
+        Assert.Equal(["get-content*"], PermissionRules.Prefixes("Get-Content -Path x", powershell: true));
     }
 
     static JsonElement Bash(string command) => Args(new { command });
@@ -416,7 +416,7 @@ public class PermissionTests
     public void PowerShell_patterns_ignore_case()
     {
         var rule = new ToolPermission { Default = Permission.Allow, Deny = ["Remove-Item*"] };
-        Assert.Equal(Permission.Deny, PermissionRules.Decide(rule, "remove-item C:\\x -Recurse", ignoreCase: true));
+        Assert.Equal(Permission.Deny, PermissionRules.Decide(rule, "remove-item C:\\x -Recurse", powershell: true));
         Assert.Equal(Permission.Allow, PermissionRules.Decide(rule, "remove-item C:\\x -Recurse"));
     }
 

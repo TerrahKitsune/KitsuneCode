@@ -555,6 +555,22 @@ public class SubAgentTests
     // ---- kc read, export
 
     [Fact]
+    public async Task A_run_of_one_task_is_shown_under_its_tool_call_too()
+    {
+        using var rig = new Rig();
+        rig.Call(new { tasks = new[] { "only task" } });
+        rig.Provider.Text("answer");
+        rig.Provider.Text("all done");
+        await rig.Parent.RunAsync("the prompt", Token);
+        var control = new SessionControl(rig.H.Paths, rig.H.Store);
+
+        string text = TranscriptText.Render(control.Read(rig.Parent.Id, null, subagents: true));
+
+        Assert.Contains("sub-agent call-A:", text);
+        Assert.Contains("    task:\n    only task", text);
+    }
+
+    [Fact]
     public async Task Read_shows_the_sub_agent_runs_under_their_tool_call_only_when_asked_for_them()
     {
         using var rig = new Rig();
@@ -660,5 +676,30 @@ public class SubAgentTests
         Assert.DoesNotContain(rig.H.Sink.Of<ToolStarted>(), t => t.CallId == "sub-1");
         Assert.Single(rig.H.Sink.Of<RunDone>());
         Assert.Equal("subagent", RunEventJson.ToJson(progress[0])["type"]!.ToString());
+    }
+
+    [Fact]
+    public async Task A_sub_agent_that_compacts_keeps_its_summary_out_of_the_sessions_own_messages()
+    {
+        const string Compacting = """
+            {
+              "name": "worker", "systemPrompt": "you work",
+              "tools": { "list": "allow", "subagent": "allow" },
+              "compaction": { "at": 0.0005, "keepSteps": 1 }
+            }
+            """;
+        using var rig = new Rig(workerJson: Compacting);
+        string list = JsonSerializer.Serialize(new { path = rig.H.Folder });
+        rig.Call(new { tasks = new[] { "t" } });
+        rig.Provider.ToolCall("list", list, "sub-1").ToolCall("list", list, "sub-2");
+        rig.Provider.Text("THE SUMMARY");
+        rig.Provider.Text("sub answer");
+        rig.Provider.Text("done");
+
+        await rig.Parent.RunAsync("go", Token);
+
+        Assert.DoesNotContain(rig.Own, m => m.Parts.OfType<CompactionPart>().Any());
+        var marker = Assert.Single(rig.All, m => m.Parts.OfType<CompactionPart>().Any());
+        Assert.Equal("call-A", marker.SubagentId);
     }
 }

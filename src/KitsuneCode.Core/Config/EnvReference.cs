@@ -10,6 +10,9 @@ public static partial class EnvReference
 {
     public static bool Contains(string text) => text.Contains("{env:", StringComparison.Ordinal);
 
+    /// <summary>The variable names <paramref name="text"/> refers to.</summary>
+    public static IEnumerable<string> Names(string text) => Pattern().Matches(text).Select(m => m.Groups[1].Value);
+
     public static string Expand(string text, Func<string, string?>? lookup = null)
     {
         lookup ??= Environment.GetEnvironmentVariable;

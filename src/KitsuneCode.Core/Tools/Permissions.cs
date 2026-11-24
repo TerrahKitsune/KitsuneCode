@@ -69,24 +69,28 @@ public static partial class PermissionRules
 
     /// <summary>
     /// A permission for one call. A shell command is split into the commands it chains (<c>;</c>, <c>&amp;</c>,
-    /// <c>&amp;&amp;</c>, <c>||</c>, <c>|</c>, newlines, backticks, <c>$(…)</c>, <c>&lt;(…)</c>, <c>&gt;(…)</c>, PowerShell <c>@(…)</c>) and each
-    /// part is decided on its own (deny patterns win, then allow, then ask, else the default); the call gets the
-    /// strictest answer, so it is allowed only when every part is and denied when any part is. Where a command
-    /// writes or reads is <see cref="BashPathGuard"/>'s business. PowerShell matches ignore case.
+    /// <c>&amp;&amp;</c>, <c>||</c>, <c>|</c>, newlines, backticks, <c>$(…)</c>, <c>&lt;(…)</c>, <c>&gt;(…)</c>, PowerShell <c>@(…)</c>, and for
+    /// PowerShell every <c>(</c> and <c>{</c>) and each part is decided on its own (deny patterns win, then allow, then ask, else the
+    /// default); the call gets the strictest answer, so it is allowed only when every part is and denied when any part is. A pattern
+    /// is matched against the command as written and against its <see cref="Normalize">plain form</see>, so another spelling of the
+    /// same command meets the same rule. Where a command writes or reads is <see cref="BashPathGuard"/>'s business. PowerShell
+    /// matches ignore case.
     /// </summary>
-    public static Permission Decide(ToolPermission permission, string? command, bool ignoreCase = false)
+    public static Permission Decide(ToolPermission permission, string? command, bool powershell = false)
     {
         if (command is null) return permission.Default;
-        var segments = CommandSegments(command);
+        var segments = CommandSegments(command, powershell);
         if (segments.Count == 0) return permission.Default;
-        return segments.Select(s => DecideSegment(permission, s, ignoreCase)).Aggregate(Stricter);
+        return segments.Select(s => DecideSegment(permission, s, powershell)).Aggregate(Stricter);
     }
 
-    static Permission DecideSegment(ToolPermission permission, string segment, bool ignoreCase)
+    static Permission DecideSegment(ToolPermission permission, string segment, bool powershell)
     {
-        if (permission.Deny.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Deny;
-        if (permission.Allow.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Allow;
-        if (permission.Ask.Any(p => Wildcard(p, ignoreCase).IsMatch(segment))) return Permission.Ask;
+        string[] forms = [string.Join(' ', Words(segment)), Normalize(segment)];
+        bool Matches(IEnumerable<string> patterns) => patterns.Any(p => forms.Any(form => Wildcard(p, powershell).IsMatch(form)));
+        if (Matches(permission.Deny)) return Permission.Deny;
+        if (Matches(permission.Allow)) return Permission.Allow;
+        if (Matches(permission.Ask)) return Permission.Ask;
         return permission.Default;
     }
 
@@ -94,29 +98,91 @@ public static partial class PermissionRules
     /// The commands a command line chains. Quotes are not honoured, so a quoted separator splits too: that can only
     /// make the answer stricter.
     /// </summary>
-    public static IReadOnlyList<string> CommandSegments(string command) =>
-        [.. SeparatorPattern().Split(FdDuplicationPattern().Replace(command, " "))
-            .Select(s => s.Trim().TrimStart('(', '{').TrimEnd(')', '}').Trim())
+    public static IReadOnlyList<string> CommandSegments(string command, bool powershell = false) =>
+        [.. (powershell ? PowerShellSeparatorPattern() : SeparatorPattern()).Split(FdDuplicationPattern().Replace(command, " "))
+            .Select(Unwrap)
             .Where(s => s.Length > 0)];
+
+    /// <summary>A segment without the brackets of a group around it: leading <c>(</c> and <c>{</c>, and closing ones nothing opened.</summary>
+    static string Unwrap(string segment)
+    {
+        string text = segment.Trim().TrimStart('(', '{').Trim();
+        while (text.Length > 0 && text[^1] is ')' or '}' && text.Count(c => c == text[^1]) > text.Count(c => c == (text[^1] == ')' ? '(' : '{')))
+            text = text[..^1].TrimEnd();
+        return text;
+    }
+
+    static readonly HashSet<string> ShellKeywords = new(StringComparer.OrdinalIgnoreCase) { "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time" };
+    static readonly HashSet<string> Wrappers = new(StringComparer.OrdinalIgnoreCase) { "command", "builtin", "exec", "env", "nohup", "sudo", "doas", "nice" };
+    static readonly HashSet<string> GitOptionsWithValue = new(StringComparer.Ordinal) { "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix" };
+
+    /// <summary>The words of a segment, split at any whitespace, with quotes dropped.</summary>
+    static List<string> Words(string segment) =>
+        [.. segment.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(w => w.Replace("\"", "").Replace("'", "")).Where(w => w.Length > 0)];
+
+    /// <summary>
+    /// The command of a segment in its plainest spelling: whitespace collapsed, quotes dropped, leading keywords, assignments and wrappers
+    /// (<c>then</c>, <c>X=1</c>, <c>env</c>, <c>command</c>) removed, the program name without its folder or <c>.exe</c> (<c>/usr/bin/rm</c>,
+    /// <c>\rm</c>), and git's global options (<c>-C x</c>, <c>-c k=v</c>) skipped.
+    /// </summary>
+    public static string Normalize(string segment)
+    {
+        var words = Words(segment);
+        int i = 0;
+        while (i < words.Count)
+        {
+            if (ShellKeywords.Contains(words[i]) || Assignment().IsMatch(words[i])) { i++; continue; }
+            if (!Wrappers.Contains(ProgramName(words[i]))) break;
+            i++;
+            while (i < words.Count && (words[i].StartsWith('-') || Assignment().IsMatch(words[i]))) i++;
+        }
+        if (i >= words.Count) return string.Join(' ', words);
+        var rest = words.Skip(i).ToList();
+        rest[0] = ProgramName(rest[0]);
+        if (rest[0] == "git")
+        {
+            int j = 1;
+            while (j < rest.Count && rest[j].StartsWith('-')) j += GitOptionsWithValue.Contains(rest[j]) ? 2 : 1;
+            rest.RemoveRange(1, Math.Min(j, rest.Count) - 1);
+        }
+        return string.Join(' ', rest);
+    }
+
+    static bool IsAbsolute(string word) => word.StartsWith('/') || word.StartsWith('\\') || (word.Length > 2 && char.IsLetter(word[0]) && word[1] == ':');
+
+    static string ProgramName(string word)
+    {
+        if (!IsAbsolute(word)) return word.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? word[..^4] : word;
+        string name = word[(word.LastIndexOfAny(['/', '\\']) + 1)..];
+        return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+    }
 
     /// <summary>
     /// What "Always allow" remembers for a bash command: per chained command its first word, plus the second when it
-    /// is a subcommand (<c>dotnet test*</c>, <c>git log*</c>, <c>sleep*</c>).
+    /// is a subcommand (<c>dotnet test*</c>, <c>git log*</c>, <c>sleep*</c>), read from the command's <see cref="Normalize">plain form</see>.
     /// </summary>
-    public static IReadOnlyList<string> Prefixes(string command, bool ignoreCase = false) =>
-        [.. CommandSegments(command)
-            .Select(s => s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+    public static IReadOnlyList<string> Prefixes(string command, bool powershell = false) =>
+        [.. CommandSegments(command, powershell)
+            .Select(s => Normalize(s).Split(' ', StringSplitOptions.RemoveEmptyEntries))
             .Where(words => words.Length > 0)
             .Select(words => (words.Length > 1 && SubcommandPattern().IsMatch(words[1]) ? $"{words[0]} {words[1]}" : words[0]) + "*")
-            .Select(prefix => ignoreCase ? prefix.ToLowerInvariant() : prefix)
+            .Select(prefix => powershell ? prefix.ToLowerInvariant() : prefix)
             .Distinct()];
+
+    /// <summary>Whether a command line answers a prompt or switches or ends a session through <c>kc</c>: what only the user should do.</summary>
+    public static bool ControlsSessions(string command, bool powershell = false) =>
+        CommandSegments(command, powershell).Select(s => Normalize(s).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Any(words => words.Length > 1 && words[0].Equals("kc", StringComparison.OrdinalIgnoreCase) && words[1] is "answer" or "agent" or "model" or "effort" or "end");
 
     public static Permission Stricter(Permission a, Permission b) => (Permission)Math.Max((int)a, (int)b);
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, bool), Regex> WildcardCache = new();
+
     /// <summary><c>*</c> matches any run of characters; everything else literally.</summary>
     public static Regex Wildcard(string pattern, bool ignoreCase = false) =>
-        new("^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$",
-            RegexOptions.Singleline | RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None));
+        WildcardCache.GetOrAdd((pattern, ignoreCase), key =>
+            new Regex("^" + string.Join(".*", key.Item1.Split('*').Select(Regex.Escape)) + "$",
+                RegexOptions.Singleline | RegexOptions.CultureInvariant | (key.Item2 ? RegexOptions.IgnoreCase : RegexOptions.None)));
 
     [GeneratedRegex(@"\d*>&(?:\d+|-)")]
     private static partial Regex FdDuplicationPattern();
@@ -124,6 +190,13 @@ public static partial class PermissionRules
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_-]*$")]
     private static partial Regex SubcommandPattern();
 
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*=")]
+    private static partial Regex Assignment();
+
     [GeneratedRegex(@"\$\(|<\(|>\(|@\(|&&|\|\||[;&|`\r\n]")]
     private static partial Regex SeparatorPattern();
+
+    // A PowerShell command can sit in any parenthesis or script block.
+    [GeneratedRegex(@"\$\(|<\(|>\(|@\(|&&|\|\||[;&|`\r\n(){}]")]
+    private static partial Regex PowerShellSeparatorPattern();
 }

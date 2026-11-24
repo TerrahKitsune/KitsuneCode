@@ -31,10 +31,10 @@ public static class TranscriptText
         return text.ToString();
     }
 
-    /// <summary>The runs of one tool call, by task index.</summary>
+    /// <summary>The runs of one tool call, by task index: a call of one task is the bare call id, a call of several is <c>callId#task</c>.</summary>
     static IEnumerable<(string Id, List<Message> Run)> RunsOf(Dictionary<string, List<Message>> runs, string callId) =>
-        runs.Where(r => r.Key.StartsWith(callId + "#", StringComparison.Ordinal))
-            .OrderBy(r => int.TryParse(r.Key[(callId.Length + 1)..], out int index) ? index : int.MaxValue)
+        runs.Where(r => r.Key == callId || r.Key.StartsWith(callId + "#", StringComparison.Ordinal))
+            .OrderBy(r => r.Key == callId ? 0 : int.TryParse(r.Key[(callId.Length + 1)..], out int index) ? index : int.MaxValue)
             .Select(r => (r.Key, r.Value));
 
     static void Append(StringBuilder text, Message message, string indent)

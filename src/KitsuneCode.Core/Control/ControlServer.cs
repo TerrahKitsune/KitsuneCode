@@ -27,7 +27,9 @@ public sealed class ControlServer : IDisposable
     readonly HashSet<PipeStream> _open = [];
     readonly List<ChannelWriter<string>> _followers = [];
     readonly List<Task> _followerDone = [];
+    readonly IDisposable _doneWatch;
     NamedPipeServerStream? _listening;
+    RunDone? _lastDone;
     bool _disposed;
 
     /// <summary>Opens the pipe (it exists when this returns) and starts answering. Throws <see cref="IOException"/> when it can't be created.</summary>
@@ -36,6 +38,8 @@ public sealed class ControlServer : IDisposable
         _sessionId = sessionId;
         _target = target;
         _events = events;
+        // The broadcaster may outlive this session (a window's sessions share one), so what ended a turn is kept here, per session.
+        _doneWatch = events.Subscribe(e => { if (e is RunDone done) Volatile.Write(ref _lastDone, done); });
         _listening = ControlProtocol.CreateServer(sessionId);
         _ = Task.Run(AcceptAsync);
     }
@@ -192,11 +196,13 @@ public sealed class ControlServer : IDisposable
             var deadline = timeout is { } t ? DateTime.UtcNow + t : (DateTime?)null;
             while (true)
             {
-                if (!active) return (Outcome("finished", sent, _events.LastDone), null, release);
+                if (!active) return (Outcome("finished", sent, Volatile.Read(ref _lastDone)), null, release);
                 if (Volatile.Read(ref done) is { } finished) return (Outcome("finished", sent, finished), null, release);
+                // The turn that would have taken the queued message was cancelled and the message handed back: no turn is coming.
+                if (Volatile.Read(ref queued) && _target.Status() is { State: SessionStatus.Idle, Queued: 0 }) return (Outcome("finished", sent, Volatile.Read(ref _lastDone)), null, release);
                 if (_target.Pending() is { Count: > 0 }) return (Outcome("pending", sent, null), null, release);
                 if (deadline is { } at && DateTime.UtcNow >= at) return (Outcome("timeout", sent, null), null, release);
-                lock (_gate) if (_disposed) return (Outcome("finished", sent, _events.LastDone), null, release);
+                lock (_gate) if (_disposed) return (Outcome("finished", sent, Volatile.Read(ref _lastDone)), null, release);
                 await Task.Delay(50);
             }
         }
@@ -268,6 +274,7 @@ public sealed class ControlServer : IDisposable
         }
         // Followers write what was already emitted (the run's last event), and waiters see it, before the pipe ends.
         Task.WhenAll(followers).Wait(DrainTimeout);
+        _doneWatch.Dispose();
         _stop.Cancel();
         lock (_gate)
         {

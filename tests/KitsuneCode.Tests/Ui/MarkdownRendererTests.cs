@@ -51,6 +51,44 @@ public class MarkdownRendererTests
     }
 
     [Fact]
+    public void A_link_reference_definition_after_the_text_does_not_throw_and_is_not_shown()
+    {
+        var rows = Text("# Answer\n\nKitsune is a fox [1].\n\n[1]: https://example.com/fox");
+
+        Assert.Contains("Answer", rows);
+        Assert.Contains("Kitsune is a fox 1.", rows);
+        Assert.DoesNotContain(rows, r => r.Contains("example.com"));
+    }
+
+    [Fact]
+    public void Markup_the_parser_refuses_is_shown_as_plain_text_instead_of_throwing()
+    {
+        string deep = new string('>', 200) + " deep";
+
+        var rows = Text(deep, 60);
+
+        Assert.Contains(rows, r => r.Contains(">>>>"));
+        Assert.Contains(rows, r => r.Contains("deep"));
+    }
+
+    [Fact]
+    public void A_blank_line_in_a_code_block_is_one_row()
+    {
+        var rows = Text("```\na\n\nb\n```");
+
+        Assert.Equal(["a", "", "b"], rows.Select(r => r.TrimEnd()).ToList());
+    }
+
+    [Fact]
+    public void An_unclosed_fence_in_a_list_item_shows_only_its_own_text_once()
+    {
+        var rows = Text("- item\n  ```\n  code\n\nafter the list");
+
+        Assert.Equal(1, rows.Count(r => r.Contains("after the list")));
+        Assert.Equal(1, rows.Count(r => r.Contains("code")));
+    }
+
+    [Fact]
     public void Html_entities_render_as_the_characters_they_stand_for()
     {
         Assert.Equal(["AT&T <b> \"q\" é"], Text("AT&amp;T &lt;b&gt; &quot;q&quot; &eacute;"));

@@ -48,7 +48,7 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
         Reply(new ToolCallBegun(0, callId, tool), new ToolCallArguments(0, arguments), new CallFinished("tool_calls", new ProviderUsage(100, 10, 5, null, null, null)));
 
     /// <summary>Streams <paramref name="events"/>, then fails with <paramref name="error"/>.</summary>
-    public ScriptedProvider Fail(ProviderException error, params ProviderEvent[] events)
+    public ScriptedProvider Fail(Exception error, params ProviderEvent[] events)
     {
         _calls.Enqueue(ct => Play(events, error, ct));
         return this;
@@ -67,7 +67,7 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
         return _calls.Count > 0 ? _calls.Dequeue()(cancellationToken) : throw new InvalidOperationException("no scripted call left");
     }
 
-    static async IAsyncEnumerable<ProviderEvent> Play(ProviderEvent[] events, ProviderException? error, [EnumeratorCancellation] CancellationToken ct)
+    static async IAsyncEnumerable<ProviderEvent> Play(ProviderEvent[] events, Exception? error, [EnumeratorCancellation] CancellationToken ct)
     {
         foreach (var e in events)
         {

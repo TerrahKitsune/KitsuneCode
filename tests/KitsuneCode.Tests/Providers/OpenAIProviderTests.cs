@@ -115,6 +115,16 @@ public class OpenAIProviderTests
     }
 
     [Fact]
+    public async Task A_tool_call_whose_arguments_were_not_valid_JSON_is_sent_back_with_empty_arguments()
+    {
+        var call = new ToolCallPart { CallId = "c1", Tool = "read", RawInput = """{"path": "a""", Output = "The arguments for read were not valid JSON", Status = ToolStatus.Error };
+        var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
+        await Collect(http, Request([User("go"), Assistant("", "", null, call)]));
+        var messages = JsonNode.Parse(http.Bodies[0])!["messages"]!.AsArray();
+        Assert.Equal("{}", (string?)messages[2]!["tool_calls"]![0]!["function"]!["arguments"]);
+    }
+
+    [Fact]
     public async Task A_message_sent_during_a_run_goes_after_the_tool_messages()
     {
         var call = new ToolCallPart { CallId = "c1", Tool = "read", Input = JsonDocument.Parse("""{"filePath":"x"}""").RootElement, Output = "contents", Status = ToolStatus.Ok };

@@ -18,6 +18,7 @@ public static class ModelLister
     {
         string baseUrl = (provider.BaseUrl ?? (provider.Type == ProviderType.Anthropic ? "https://api.anthropic.com/v1" : "")).TrimEnd('/');
         if (baseUrl.Length == 0) return new ModelList(null, "the provider has no base URL");
+        if (!ProviderHttp.IsValidBaseUrl(baseUrl)) return new ModelList(null, "the base URL must start with http:// or https://");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
@@ -29,7 +30,7 @@ public static class ModelLister
                 if (provider.Type == ProviderType.Anthropic) request.Headers.Add("x-api-key", value);
                 else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
             }
-            if (provider.Type == ProviderType.Anthropic) request.Headers.Add("anthropic-version", "2023-06-01");
+            if (provider.Type == ProviderType.Anthropic) request.Headers.Add("anthropic-version", AnthropicProvider.ApiVersion);
             using var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) return new ModelList(null, $"HTTP {(int)response.StatusCode}");
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false));
@@ -38,7 +39,7 @@ public static class ModelLister
             return new ModelList(ids, null);
         }
         catch (SecretException e) { return new ModelList(null, e.Message); }
-        catch (Exception e) when (e is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             return new ModelList(null, e is OperationCanceledException ? "timed out" : e.GetType().Name);
         }

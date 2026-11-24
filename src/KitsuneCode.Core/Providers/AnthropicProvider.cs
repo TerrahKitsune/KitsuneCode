@@ -40,14 +40,14 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
 
         HttpResponseMessage response;
         try { response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken); }
-        catch (HttpRequestException e) when (!cancellationToken.IsCancellationRequested) { throw ConnectionFailure(e); }
+        catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken)) { throw ConnectionFailure(e); }
 
         using (response)
         {
             if (!response.IsSuccessStatusCode) throw await HttpFailure(response, cancellationToken);
             Stream body;
             try { body = await response.Content.ReadAsStreamAsync(cancellationToken); }
-            catch (HttpRequestException e) when (!cancellationToken.IsCancellationRequested) { throw ConnectionFailure(e); }
+            catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken)) { throw ConnectionFailure(e); }
 
             var events = Sse.ReadAsync(body, cancellationToken).GetAsyncEnumerator(cancellationToken);
             var state = new StreamState(this);
@@ -273,8 +273,9 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         return content;
     }
 
-    ProviderException ConnectionFailure(HttpRequestException e) =>
-        e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused } || e.HttpRequestError == HttpRequestError.ConnectionError
+    ProviderException ConnectionFailure(Exception e) =>
+        e is TaskCanceledException ? new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} timed out.", inner: e)
+        : e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused } || (e as HttpRequestException)?.HttpRequestError == HttpRequestError.ConnectionError
             ? new ProviderException(ProviderErrorKind.Connection, $"No server at {_baseUrl}.", inner: e)
             : new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} failed: {e.Message}", inner: e);
 
