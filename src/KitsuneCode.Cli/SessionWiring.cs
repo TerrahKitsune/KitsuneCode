@@ -1,3 +1,4 @@
+using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
@@ -8,6 +9,7 @@ using KitsuneCode.Core.Skills;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
+using KitsuneCode.Core.Tools.Sessions;
 using KitsuneCode.Core.Tools.Web;
 
 namespace KitsuneCode.Cli;
@@ -36,11 +38,15 @@ static class SessionWiring
         Elicitation = elicitation,
         Store = store,
         Providers = new ProviderFactory(config.App, http),
+        ChildLauncher = new KcChildLauncher(),
         Tools = (profile, session) =>
         {
             var shell = BuiltInTools.ResolveShell(profile.Config, config.App, ShellDetector.Detect);
             List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead, webClient, searchProvider, questions)];
             if (profile.Config.Skills.Count > 0) builtIn.Add(new SkillTool(profile.Skills));
+            // A session that runs as a child is not given the session tools: one level only.
+            if (session.Children is { } children && session.ParentSessionId is null)
+                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions));
             return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, prompt,
                 ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders);
         },

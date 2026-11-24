@@ -31,6 +31,9 @@ public static class PermissionText
                 return text.ToString();
             case "bash" when String(input, "command") is { } command:
                 return command;
+            case "session_answer" when String(input, "child") is { } child:
+                return $"Child {child} ({String(input, "agent") ?? "unknown agent"}) asked:\n{String(input, "asked")}\n\nThe coordinator chose: {String(input, "coordinatorChose")}"
+                    + (String(input, "reason") is { Length: > 0 } why ? $"\nIts reason: {why}" : "");
             default:
                 string json = JsonSerializer.Serialize(input, Indented);
                 return input.TryGetProperty("filePath", out var p) && p.ValueKind == JsonValueKind.String

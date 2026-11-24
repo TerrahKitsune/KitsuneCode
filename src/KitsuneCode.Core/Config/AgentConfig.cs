@@ -16,6 +16,8 @@ public sealed class AgentConfig
     /// <summary>Whether the system prompt ends with the environment block (date, folder, system, git).</summary>
     public bool Environment { get; set; } = true;
     public Dictionary<string, ToolPermission> Tools { get; set; } = [];
+    /// <summary>For a coordinator: what it may allow its children (the shape of <c>tools</c>, matched against the child's call; <c>elicitation</c> for forms). Without a table, or without a matching entry, it asks.</summary>
+    public Dictionary<string, ToolPermission> ChildPermissions { get; set; } = [];
     public Permission ExternalPaths { get; set; } = Permission.Ask;
     public int RepeatLimit { get; set; } = 3;
     public RunLimits Limits { get; set; } = new();

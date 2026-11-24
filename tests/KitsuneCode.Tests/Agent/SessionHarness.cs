@@ -106,6 +106,8 @@ sealed class SessionHarness : IDisposable
     public Func<AgentProfile, AgentSession, ToolBox>? ToolBoxFactory { get; set; }
     /// <summary>Like the full-screen view; headless leaves it off.</summary>
     public bool GenerateTitles { get; set; }
+    /// <summary>Starts the children of the session tools; without one a session has no <see cref="AgentSession.Children"/>.</summary>
+    public KitsuneCode.Core.Sessions.IChildLauncher? ChildLauncher { get; set; }
 
     public SessionHarness(Action<KitsunePaths>? configure = null)
     {
@@ -127,6 +129,7 @@ sealed class SessionHarness : IDisposable
         Store = Store,
         Providers = Provider,
         GenerateTitles = GenerateTitles,
+        ChildLauncher = ChildLauncher,
         Tools = ToolBoxFactory ?? ((_, _) => new ToolBox(Tools)),
         Delay = (delay, _) => { Delays.Add(delay); return Task.CompletedTask; },
     };

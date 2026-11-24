@@ -28,6 +28,8 @@ public sealed class SessionServices
     public IElicitationHandler Elicitation { get; init; } = new FixedElicitationAnswer("decline");
     /// <summary>Whether this front end may make the title call (config <c>titles: generated</c>); headless never does.</summary>
     public bool GenerateTitles { get; init; }
+    /// <summary>Starts child sessions for the session tools; without one the tools are not offered.</summary>
+    public Sessions.IChildLauncher? ChildLauncher { get; init; }
 }
 
 /// <summary>How a run ended.</summary>
@@ -90,6 +92,9 @@ public sealed partial class AgentSession : IDisposable
 
     /// <summary>Set while the session runs as a child of another (<c>kc run --parent</c>): the environment block names the parent, and the session tools are not offered.</summary>
     public string? ParentSessionId { get; init; }
+
+    /// <summary>The children this session has started with the session tools; null when no launcher is wired (tests, library use).</summary>
+    public Sessions.ChildSessions? Children { get; }
     public McpServers Mcp { get; }
     public HookRunner Hooks { get; private set; } = null!;
     /// <summary>What SessionStart hooks added; sent after the system prompt.</summary>
@@ -103,6 +108,8 @@ public sealed partial class AgentSession : IDisposable
         _messages = messages;
         Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
         FilesRead = new FileReadTracker((path, stamp) => services.Store.SaveFileRead(info.Id, path, stamp));
+        if (services.ChildLauncher is { } launcher)
+            Children = new Sessions.ChildSessions(info.Id, () => WorkingFolder, new Control.SessionControl(services.Config.Paths, services.Store), services.Store, launcher);
         LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
         Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, services.Elicitation, Log);
     }
