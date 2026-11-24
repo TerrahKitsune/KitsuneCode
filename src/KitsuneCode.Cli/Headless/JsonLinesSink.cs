@@ -17,7 +17,7 @@ sealed class JsonLinesSink(TextWriter stdout, TextWriter stderr) : IRunEventSink
         {
             if (e is Notice notice)
             {
-                stderr.WriteLine(notice.Message);
+                stderr.WriteLine(TerminalText.Clean(notice.Message));
                 return;
             }
             stdout.WriteLine(RunEventJson.ToJson(e).ToJsonString(Options));

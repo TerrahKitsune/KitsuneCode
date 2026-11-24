@@ -57,9 +57,9 @@ public class AgentLoopFixTests
         await cancel.CancelAsync();
         Assert.Equal("cancelled", (await first).Finish);
 
+        await session.RunAsync("second", CancellationToken.None);
         Assert.False(session.HasQueued);
         Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.Contains("1 queued message"));
-        await session.RunAsync("second", CancellationToken.None);
         Assert.DoesNotContain(h.Provider.Requests[1].Messages, m => m.Text.Contains("steer that was never read"));
     }
 }

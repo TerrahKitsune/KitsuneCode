@@ -138,7 +138,10 @@ sealed partial class ChatWindow
         var session = _host.Session!;
         if (session.ParentSessionId is not null) { Notice("This session was started by another; its agent can't be switched."); return; }
         string next = AgentCycle.Next(AgentNames(), session.Agent.Name, direction);
-        if (next != session.Agent.Name) SwitchAgent(next);
+        if (next == session.Agent.Name) return;
+        // A key has no command line to report a failure on: an agent that can't be loaded is a notice and the session stays as it was.
+        try { SwitchAgent(next); }
+        catch (Exception e) when (e is SessionException or ConfigException or IOException) { Notice($"Can't switch to agent {next}: {e.Message}", error: true); }
     }
 
     void SwitchAgent(string name)
@@ -436,7 +439,7 @@ sealed partial class ChatWindow
     void Mcp(string arg)
     {
         var session = _host.Session!;
-        if (arg.StartsWith("reconnect", StringComparison.OrdinalIgnoreCase))
+        if (arg.Equals("reconnect", StringComparison.OrdinalIgnoreCase) || arg.StartsWith("reconnect ", StringComparison.OrdinalIgnoreCase))
         {
             string server = arg["reconnect".Length..].Trim();
             if (server.Length == 0) { Notice("Usage: /mcp reconnect <server>"); return; }

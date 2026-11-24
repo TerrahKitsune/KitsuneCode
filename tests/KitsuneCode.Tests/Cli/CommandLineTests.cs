@@ -90,4 +90,19 @@ public class CommandLineTests
         Assert.Contains("hello", line);
         Assert.DoesNotContain("heads up", stdout.ToString());
     }
+
+    [Fact]
+    public async Task Kc_send_takes_text_that_starts_with_dashes_after_a_double_dash()
+    {
+        using var dir = new TempDir();
+        string profile = Directory.CreateDirectory(dir.Combine("profile")).FullName;
+
+        var plain = await KcProcess.RunWithErrorsAsync(profile, null, "send", "ses_none", "--hello");
+        var after = await KcProcess.RunWithErrorsAsync(profile, null, "send", "ses_none", "--", "--hello", "--json");
+
+        Assert.Equal(2, plain.Exit);
+        Assert.Contains("unknown argument --hello", plain.Error);
+        Assert.Equal(1, after.Exit);
+        Assert.Contains("No session ses_none", after.Error);
+    }
 }

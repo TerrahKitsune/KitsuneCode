@@ -96,4 +96,30 @@ public class PermissionTextTests
         Assert.Equal(Permission.Ask, build.Tools["bash"].Default);
         Assert.Equal(Permission.Ask, build.ExternalPaths);
     }
+
+    [Fact]
+    public void A_bash_command_names_the_folder_it_runs_in_and_whether_that_is_inside()
+    {
+        OnlyOn.Windows();
+        string inside = PermissionText.Describe("bash", Json(new { command = "ls", workdir = @"C:\proj\src" }), Work);
+        string outside = PermissionText.Describe("bash", Json(new { command = "rm -rf *", workdir = @"C:\Users" }), Work);
+
+        Assert.Equal("In C:\\proj\\src (inside the working folder):\nls", inside);
+        Assert.Equal("In C:\\Users (OUTSIDE the working folder):\nrm -rf *", outside);
+        Assert.Equal("ls", PermissionText.Describe("bash", Json(new { command = "ls" }), Work));
+    }
+
+    [Fact]
+    public void A_text_too_long_for_the_dialog_keeps_its_start_and_its_end_and_says_what_it_left_out()
+    {
+        string text = new string('a', 2000) + "MIDDLE" + new string('z', 2000);
+
+        string fitted = PermissionText.Fit(text, 100);
+
+        Assert.StartsWith(new string('a', 50), fitted);
+        Assert.EndsWith(new string('z', 50), fitted);
+        Assert.Contains("characters not shown", fitted);
+        Assert.DoesNotContain("MIDDLE", fitted);
+        Assert.Equal("short", PermissionText.Fit("short"));
+    }
 }

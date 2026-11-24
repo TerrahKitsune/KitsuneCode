@@ -22,7 +22,7 @@ static class ControlCommands
           kc status <id> [--json]
           kc read <id> [--last N] [--subagents] [--json]
           kc stats <id> [--json]
-          kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]     (the text comes from stdin when it is not given)
+          kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]     (the text comes from stdin when it is not given; after -- it is all text)
           kc wait <id> [--timeout 10m] [--quiet | --json]
           kc pending <id> [--json]
           kc answer <id> <pending id> allow | always | deny
@@ -33,6 +33,12 @@ static class ControlCommands
           kc end <id> [--json]                                                   (a kc run --cli-interactive session)
           kc events <id>
         """;
+
+    /// <summary>Writes lines through <see cref="TerminalText.Clean"/>.</summary>
+    sealed class CleanWriter(TextWriter inner)
+    {
+        public void WriteLine(string text) => inner.WriteLine(TerminalText.Clean(text));
+    }
 
     static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -47,6 +53,8 @@ static class ControlCommands
         string? jsonValue = null;
         for (int i = 1; i < args.Length; i++)
         {
+            // After a bare -- everything is text, so a message can start with -- or hold --json.
+            if (args[i] == "--") { positionals.AddRange(args[(i + 1)..]); break; }
             switch (args[i])
             {
                 case "--json":
@@ -182,14 +190,14 @@ static class ControlCommands
     {
         var stats = control.Stats(id);
         if (parsed.Json) WriteJson(stdout, stats.ToJson());
-        else stdout.Write(stats.ToText());
+        else stdout.Write(TerminalText.Clean(stats.ToText()));
         return ExitCode.Ok;
     }
 
     static int Read(SessionControl control, string id, Parsed parsed, TextWriter stdout)
     {
         if (parsed.Json) stdout.WriteLine(control.ReadJson(id, parsed.Last, parsed.Subagents).ToJsonString(JsonOptions));
-        else stdout.Write(TranscriptText.Render(control.Read(id, parsed.Last, parsed.Subagents)));
+        else stdout.Write(TerminalText.Clean(TranscriptText.Render(control.Read(id, parsed.Last, parsed.Subagents))));
         return ExitCode.Ok;
     }
 
@@ -248,14 +256,16 @@ static class ControlCommands
             default:
                 if (outcome.Done?["finish"]?.GetValue<string>() is { } finish && finish != "stop")
                     Console.Error.WriteLine($"kc: the turn ended: {finish}.");
-                stdout.WriteLine(outcome.Answer ?? "");
+                stdout.WriteLine(TerminalText.Clean(outcome.Answer ?? ""));
                 break;
         }
         return outcome.ExitCode;
     }
 
-    static void PrintPending(TextWriter stdout, IReadOnlyList<PendingInfo> pending)
+    static void PrintPending(TextWriter output, IReadOnlyList<PendingInfo> pending)
     {
+        // What a session asks is its model's or an MCP server's text.
+        var stdout = new CleanWriter(output);
         foreach (var p in pending)
         {
             var d = p.Details;

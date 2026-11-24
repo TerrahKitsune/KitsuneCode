@@ -93,7 +93,8 @@ sealed partial class ChatWindow
             _pendingImages.Clear();
         }
 
-        foreach (Match m in AtPath.Matches(text))
+        // A message from outside (the control pipe) can name a file on this machine, but it does not attach it.
+        foreach (Match m in AtPath.Matches(fromInputBox ? text : ""))
         {
             string name = (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).TrimEnd(',', '.', ';', ':', ')', '!', '?');
             if (ReadTool.ImageMimeType(name) is not { } mime) continue;
@@ -102,7 +103,8 @@ sealed partial class ChatWindow
             catch (ArgumentException) { continue; }
             if (!File.Exists(path)) continue;
             if (!session.Vision) { Notice(NoVision); break; }
-            images.Add(ToolImage.Save(File.ReadAllBytes(path), mime, session.LogDir, "file-" + Ids.New(), 1));
+            try { images.Add(ToolImage.Save(File.ReadAllBytes(path), mime, session.LogDir, "file-" + Ids.New(), 1)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Notice($"Can't read {name}: {e.Message}", error: true); }
         }
         return images;
     }

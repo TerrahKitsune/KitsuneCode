@@ -30,7 +30,8 @@ public static class PermissionText
                     .Append(Preview(String(input, "newString") ?? ""));
                 return text.ToString();
             case "bash" when String(input, "command") is { } command:
-                return command;
+                // A command runs where its workdir says, which may be outside the folder the prompt would otherwise be taken to mean.
+                return String(input, "workdir") is { Length: > 0 } workdir && WhereOrNull(workdir, workingFolder) is { } place ? $"In {place}:\n{command}" : command;
             case "session_answer" when String(input, "child") is { } child:
                 return $"Child {child} ({String(input, "agent") ?? "unknown agent"}) asked:\n{String(input, "asked")}\n\nThe coordinator chose: {String(input, "coordinatorChose")}"
                     + (String(input, "reason") is { Length: > 0 } why ? $"\nIts reason: {why}" : "");
@@ -40,6 +41,27 @@ public static class PermissionText
                     ? Where(p.GetString()!, workingFolder) + "\n\n" + json
                     : json;
         }
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> cut to about <paramref name="max"/> characters for a box that doesn't scroll: the start and the end are kept, with what was left out
+    /// said in between, because the part of a long command or file that matters is as often at the end.
+    /// </summary>
+    public static string Fit(string text, int max = 3000)
+    {
+        if (text.Length <= max) return text;
+        int half = max / 2;
+        return $"{text[..half]}\n… {text.Length - 2 * half} characters not shown …\n{text[^half..]}";
+    }
+
+    static string? WhereOrNull(string path, string workingFolder)
+    {
+        try
+        {
+            string full = ToolPaths.Resolve(path, workingFolder);
+            return $"{full} ({(ToolPaths.IsInside(full, workingFolder) ? "inside" : "OUTSIDE")} the working folder)";
+        }
+        catch (ArgumentException) { return path; }
     }
 
     /// <summary>The path on its own line, and whether it is inside the working folder.</summary>

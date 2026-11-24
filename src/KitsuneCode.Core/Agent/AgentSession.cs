@@ -360,6 +360,14 @@ public sealed partial class AgentSession : IDisposable
         _autoCompactionFailures = 0;
         _skippedAtMessages = -1;
         _skipNoticed = false;
+        // Messages a cancelled turn never reached, and nobody took back (a front end that returns them to its input does so first), are not
+        // this turn's: they would arrive after its prompt as the newest instruction.
+        if (_dropQueuedAtNextRun)
+        {
+            _dropQueuedAtNextRun = false;
+            if (UnqueueAll() is { Count: > 0 } stale)
+                Notify($"{stale.Count} queued message{(stale.Count == 1 ? "" : "s")} from the cancelled run {(stale.Count == 1 ? "was" : "were")} not sent.");
+        }
         lock (_queued) _queueClosed = false;
         try
         {
@@ -462,9 +470,7 @@ public sealed partial class AgentSession : IDisposable
         {
             ReportProgress(totals, done: true);
             CloseQueue();
-            // Messages a cancelled turn never reached are not the next turn's: they would arrive after its prompt as the newest instruction.
-            if (reason == "cancelled" && UnqueueAll() is { Count: > 0 } dropped)
-                Notify($"The run was cancelled; {dropped.Count} queued message{(dropped.Count == 1 ? "" : "s")} not yet sent to the model {(dropped.Count == 1 ? "was" : "were")} dropped.");
+            if (reason == "cancelled") _dropQueuedAtNextRun = true;
             var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
             _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
             return result;
@@ -509,6 +515,7 @@ public sealed partial class AgentSession : IDisposable
     }
 
     bool _queueClosed;
+    bool _dropQueuedAtNextRun;
 
     /// <summary>Closes the queue to <see cref="TryQueueMessage"/> when nothing is waiting, in one step, so no message can arrive between the check and the run ending.</summary>
     bool CloseQueueIfEmpty()

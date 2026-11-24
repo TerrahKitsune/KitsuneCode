@@ -146,15 +146,22 @@ static class SessionCommands
         var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
         var sink = new JsonLinesSink(stdout, Console.Error);
         var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer("decline"));
+        using var cancel = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
         using var session = AgentSession.Resume(services, sink, id, null, null);
         sink.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, true));
         try
         {
-            bool compacted = await session.CompactAsync("manual", CancellationToken.None);
+            bool compacted = await session.CompactAsync("manual", cancel.Token);
             sink.Emit(new RunDone(compacted ? "compacted" : "nothing", ExitCode.Ok, new RunTotals(compacted ? 1 : 0, 0, 0, 0, 0, null, 0)));
             return ExitCode.Ok;
         }
-        catch (ProviderException e)
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            sink.Emit(new RunDone("cancelled", ExitCode.Cancelled, new RunTotals(0, 0, 0, 0, 0, null, 0)));
+            return ExitCode.Cancelled;
+        }
+        catch (Exception e) when (e is ProviderException or ConfigException or IOException)
         {
             sink.Emit(new RunError(e.Message, false));
             sink.Emit(new RunDone("error", ExitCode.Failure, new RunTotals(1, 0, 0, 0, 0, null, 0)));

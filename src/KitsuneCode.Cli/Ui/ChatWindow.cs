@@ -141,7 +141,7 @@ sealed partial class ChatWindow : Window
     {
         _builder.Notice($"This session's folder {session.WorkingFolder} no longer exists. It is read-only until it is moved.", error: true);
         _transcript.Changed();
-        if (Dialogs.Ask(_app, "Folder missing", $"Move session {session.Id} to which folder?", Directory.GetCurrentDirectory()) is not { } folder) return;
+        if (Dialogs.Ask(_app, "Folder missing", $"Move session {session.Id} to which folder?", Directory.GetCurrentDirectory()) is not { } folder || string.IsNullOrWhiteSpace(folder)) return;
         MoveSession(session.Id, folder);
     }
 
@@ -213,7 +213,7 @@ sealed partial class ChatWindow : Window
     {
         if (_host.Session is not { } s) return;
         long context = s.LastUsage?.PromptTokens ?? 0;
-        string percent = s.ContextWindow is { } window ? $"{100.0 * context / window:0.0}%" : "?";
+        string percent = s.ContextWindow is { } window and > 0 ? $"{100.0 * context / window:0.0}%" : "?";
         string effort = s.EffectiveEffort is { } level ? $" · {level}" : "";
         _agentName.Text = s.Agent.Name;
         _info.Text = $" · {s.Model.Name}{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out ";

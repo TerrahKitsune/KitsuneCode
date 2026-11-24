@@ -924,4 +924,78 @@ public class ChatWindowTests
             return Task.FromResult(new ToolResult("ok"));
         }
     }
+
+    [Fact]
+    public void Tab_onto_an_agent_that_cannot_be_loaded_is_a_notice_and_the_session_stays_where_it_was()
+    {
+        using var h = new SessionHarness(paths => File.WriteAllText(Path.Combine(paths.AgentsDir, "coordinator.json"),
+            """{ "name": "coordinator", "systemPromptFile": "C:/no/such/prompt.md" }"""));
+        Drive(h, async (app, window) =>
+        {
+            Assert.Equal("build", window.AgentName);
+
+            await Key_(app, Key.Tab);
+
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("Can't switch to agent coordinator")), "the notice");
+            Assert.Equal("build", window.AgentName);
+        });
+    }
+
+    [Fact]
+    public void An_at_path_to_an_image_file_that_cannot_be_read_is_a_notice_not_a_crash()
+    {
+        OnlyOn.Windows();
+        using var h = VisionHarness();
+        File.WriteAllBytes(Path.Combine(h.Folder, "shot.png"), Png);
+        Drive(h, async (app, window) =>
+        {
+            using var other = h.NewSession();
+            using var held = new FileStream(Path.Combine(h.Folder, "shot.png"), FileMode.Open, FileAccess.Read, FileShare.None);
+            await OnUi(app, () => Assert.Empty(window.CollectImages("look at @shot.png", other)));
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("Can't read shot.png")), "the notice");
+        });
+    }
+
+    [Fact]
+    public void Cancelling_returns_a_queued_message_with_its_images()
+    {
+        using var h = VisionHarness();
+        h.Provider.Hang().Text("ok");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "slow one");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the run to start streaming");
+            window.ClipboardImages = new FakeClipboard(Png);
+            await window.PasteImageAsync();
+            await Until(app, () => window.Input.Text == "[image 1] ", "the marker");
+            await Type(app, "and look");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Status == "queued"), "the queued mark");
+
+            await Key_(app, Key.Esc);
+            await Key_(app, Key.Esc);
+            await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
+            Assert.Equal("[image 1] and look", (await Read(app, () => window.Input.Text)).Replace("\r", ""));
+
+            await Key_(app, Key.Enter);
+            await Until(app, () => h.Provider.Requests.Count == 2 && window.State == "Ready", "the second run");
+        });
+        var sent = h.Provider.Requests[1].Messages.Last(m => m.Role == Role.User);
+        Assert.Single(sent.Parts.OfType<ImagePart>());
+    }
+
+    [Fact]
+    public void An_at_path_in_a_message_from_outside_does_not_attach_a_file_on_this_machine()
+    {
+        using var h = VisionHarness();
+        File.WriteAllBytes(Path.Combine(h.Folder, "shot.png"), Png);
+        Drive(h, async (app, window) =>
+        {
+            using var other = h.NewSession();
+            await OnUi(app, () =>
+            {
+                Assert.Empty(window.CollectImages("look at @shot.png", other, fromInputBox: false));
+                Assert.Single(window.CollectImages("look at @shot.png", other));
+            });
+        });
+    }
 }

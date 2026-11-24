@@ -113,7 +113,8 @@ sealed class InteractiveRun
         {
             try { server = new ControlServer(_session.Id, target, _events); }
             catch (IOException e) { _session.Notify($"The control pipe could not be opened: {e.Message}"); }
-            _ = _session.StartAsync(startSource, _end.Token);
+            _ = _session.StartAsync(startSource, _end.Token).ContinueWith(hooks => _session.Notify($"SessionStart hooks failed: {hooks.Exception!.GetBaseException().Message}"),
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             if (!string.IsNullOrWhiteSpace(firstPrompt)) Send(firstPrompt);
             await WaitForEndAsync();
             return ExitCode.Ok;

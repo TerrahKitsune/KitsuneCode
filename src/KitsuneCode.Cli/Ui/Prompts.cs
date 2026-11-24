@@ -24,7 +24,7 @@ sealed class DialogPermissionPrompt(IApplication app) : IPermissionPrompt
         {
             if (answer.Task.IsCompleted) return;
             string input = PermissionText.Describe(request.Tool, request.Input, Directory.GetCurrentDirectory());
-            if (input.Length > 3000) input = input[..3000] + "…";
+            input = PermissionText.Fit(input);
             string remembers = request.Remembers is { } r ? $"\n\n\"Always allow\" remembers {r} for this session." : "";
             // Cancelled by the run, or answered through kc answer: the dialog closes too.
             using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => app.TopRunnableView as Dialog);

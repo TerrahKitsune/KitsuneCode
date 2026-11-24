@@ -100,7 +100,7 @@ sealed partial class ChatWindow
         if (queued.Count == 0) return;
         foreach (var message in queued) _builder.RemoveQueued(message.Text);
         _transcript.Changed();
-        string back = string.Join("\n\n", queued.Select(q => q.Text));
+        string back = string.Join("\n\n", queued.Select(RestoreImages)); // the images come back with their messages
         ShowFromHistory(_input.Text.Length > 0 ? _input.Text + "\n\n" + back : back);
         _historyAt = -1;
     }

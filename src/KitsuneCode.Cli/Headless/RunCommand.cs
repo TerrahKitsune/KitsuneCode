@@ -36,6 +36,7 @@ static class RunCommand
         string prompt = "";
         if (!options.Interactive || Console.IsInputRedirected)
         {
+            if (!Console.IsInputRedirected) stderr.WriteLine("kc run: reading the prompt from the terminal; end it with Ctrl+Z (Windows) or Ctrl+D, then Enter.");
             using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
             prompt = await stdin.ReadToEndAsync();
         }
@@ -95,7 +96,9 @@ static class RunCommand
             }
             using var control = StartControl(session, events, cancel);
             // The run waits for SessionStart itself, so a Ctrl+C during the hooks ends as a cancelled run (130).
-            _ = session.StartAsync(options.Resume is not null ? "resume" : "startup", cancel.Token);
+            var started = session.StartAsync(options.Resume is not null ? "resume" : "startup", cancel.Token);
+            _ = started.ContinueWith(hooks => stderr.WriteLine($"kc run: SessionStart hooks failed: {hooks.Exception!.GetBaseException().Message}"),
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             var result = await session.RunAsync(prompt, cancel.Token, limits: options.Limits);
             await stdout.FlushAsync();
             return result.ExitCode;
