@@ -9,7 +9,7 @@ public class ProviderFileTests
     const string Llama = """
         {
           // hand-written
-          "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" },
+          "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:1/v1", "apiKey": "{env:KITSUNECODE_TEST_KEY}" },
           "models": { "local": { "id": "local", "contextWindow": 131072 }, "big": { "id": "big", "disabled": true } }
         }
         """;

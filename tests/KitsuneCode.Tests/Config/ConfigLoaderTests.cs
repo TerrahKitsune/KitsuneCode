@@ -14,7 +14,7 @@ public class ConfigLoaderTests
 
     const string LlamaProvider = """
         {
-          "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" },
+          "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:1/v1", "apiKey": "{env:KITSUNECODE_TEST_KEY}" },
           "models": {
             "local": { "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
                        "preserveReasoning": "currentTurn", "thinkTags": false,
@@ -61,7 +61,7 @@ public class ConfigLoaderTests
         var config = ConfigLoader.Load(new KitsunePaths(dir.Path));
 
         Assert.Equal(ProviderType.OpenAI, config.App.Providers["llama"].Type);
-        Assert.Equal("{file:C:/AI/llama/api-key.txt}", config.App.Providers["llama"].ApiKey!.Reference);
+        Assert.Equal("{env:KITSUNECODE_TEST_KEY}", config.App.Providers["llama"].ApiKey!.Reference);
         Assert.Equal(PreserveReasoning.CurrentTurn, config.Model("local").PreserveReasoning);
         Assert.Equal(["low", "medium", "high"], config.Model("local").ReasoningLevels!.Names);
         Assert.Equal(16000, config.Model("sonnet").ReasoningLevels!.Budgets!["high"]);

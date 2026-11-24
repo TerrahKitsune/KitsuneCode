@@ -155,7 +155,7 @@ public class ResumeAndExportTests
         string Kc(params string[] args)
         {
             var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), .. args]) { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = work };
-            start.Environment["USERPROFILE"] = profile.Path;
+            KitsuneCode.Tests.KcProcess.Isolate(start, profile.Path);
             using var process = Process.Start(start)!;
             string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
             process.WaitForExit();

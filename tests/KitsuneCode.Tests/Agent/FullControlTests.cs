@@ -458,8 +458,7 @@ public class FullControlTests
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             WorkingDirectory = home,
         };
-        start.Environment["USERPROFILE"] = home;
-        start.Environment["HOME"] = home;
+        KitsuneCode.Tests.KcProcess.Isolate(start, home);
         return Process.Start(start)!;
     }
 
