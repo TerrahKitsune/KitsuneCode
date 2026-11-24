@@ -55,7 +55,10 @@ public static class ConfigLoader
         var agents = new Dictionary<string, AgentConfig>(StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(paths.AgentsDir))
         {
-            foreach (var file in Directory.EnumerateFiles(paths.AgentsDir, "*.json").Order())
+            var files = Directory.EnumerateFiles(paths.AgentsDir).Where(KitsunePaths.IsConfigFile).Order().ToList();
+            foreach (var twin in files.GroupBy(f => Path.GetFileNameWithoutExtension(f), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+                throw new ConfigException(twin.First(), null, $"{Path.GetFileName(twin.Last())} exists too; keep only one of the two");
+            foreach (var file in files)
             {
                 var agent = ReadAgent(file, app);
                 if (!agents.TryAdd(agent.Name, agent))
@@ -76,15 +79,37 @@ public static class ConfigLoader
     static T? Read<T>(string file) where T : class
     {
         if (!File.Exists(file)) return null;
+        string text = File.ReadAllText(file);
+        bool jsonc = file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase);
         try
         {
-            return JsonSerializer.Deserialize<T>(File.ReadAllText(file), JsonOptions)
+            return JsonSerializer.Deserialize<T>(text, jsonc ? JsonOptions : StrictOptions)
                 ?? throw new ConfigException(file, null, "the file is empty or null");
         }
         catch (JsonException e)
         {
+            if (!jsonc && FirstCommentLine(text) is { } line)
+                throw new ConfigException(file, null, $"line {line}: a .json file can't have comments; rename it to .jsonc to keep comments");
             throw new ConfigException(file, FieldOf(e.Path), Describe(e));
         }
+    }
+
+    /// <summary>A <c>.json</c> file is plain JSON: no comments, no trailing commas.</summary>
+    static JsonSerializerOptions StrictOptions { get; } = new(JsonOptions) { ReadCommentHandling = JsonCommentHandling.Disallow, AllowTrailingCommas = false };
+
+    /// <summary>The line (from 1) of the first comment in the text, or null when it has none or isn't JSON at all.</summary>
+    static int? FirstCommentLine(string text)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Allow, AllowTrailingCommas = true });
+        try
+        {
+            while (reader.Read())
+                if (reader.TokenType == JsonTokenType.Comment)
+                    return 1 + bytes.Take((int)reader.TokenStartIndex).Count(b => b == (byte)'\n');
+        }
+        catch (JsonException) { }
+        return null;
     }
 
     static string? FieldOf(string? jsonPath) =>

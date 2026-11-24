@@ -4,12 +4,25 @@ namespace KitsuneCode.Core.Config;
 public sealed class KitsunePaths(string root)
 {
     public string Root { get; } = Path.GetFullPath(root);
-    public string ConfigFile => Path.Combine(Root, "config.json");
-    public string McpFile => Path.Combine(Root, "mcp.json");
+    /// <summary>The config file as it exists (<c>config.jsonc</c> or <c>config.json</c>), else where first-run setup writes it. Both existing is a config error.</summary>
+    public string ConfigFile => Existing(Root, "config") ?? Path.Combine(Root, "config.jsonc");
+    public string McpFile => Existing(Root, "mcp") ?? Path.Combine(Root, "mcp.json");
     public string AgentsDir => Path.Combine(Root, "agents");
     public string SkillsDir => Path.Combine(Root, "skills");
     public string LogsDir => Path.Combine(Root, "logs");
     public string Database => Path.Combine(Root, "sessions.db");
+
+    /// <summary>The file <c>stem.json</c> or <c>stem.jsonc</c> in <paramref name="folder"/>, or null when neither exists. Both is a config error naming both.</summary>
+    public static string? Existing(string folder, string stem)
+    {
+        var found = new[] { ".json", ".jsonc" }.Select(e => Path.Combine(folder, stem + e)).Where(File.Exists).ToList();
+        if (found.Count > 1) throw new ConfigException(found[0], null, $"{Path.GetFileName(found[1])} exists too; keep only one of the two");
+        return found.FirstOrDefault();
+    }
+
+    /// <summary>Whether a path is a config file: <c>.json</c> (strict) or <c>.jsonc</c> (comments allowed).</summary>
+    public static bool IsConfigFile(string path) =>
+        Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(path).Equals(".jsonc", StringComparison.OrdinalIgnoreCase);
 
     public string SessionLogDir(string sessionId) => Path.Combine(LogsDir, sessionId);
 

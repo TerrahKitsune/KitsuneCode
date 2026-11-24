@@ -8,9 +8,9 @@ namespace KitsuneCode.Core.Config;
 /// </summary>
 public static partial class AgentFile
 {
-    /// <summary>Whether <c>--agent</c>'s value is a file (it has a path separator or ends in <c>.json</c>) rather than an agent name.</summary>
+    /// <summary>Whether <c>--agent</c>'s value is a file (it has a path separator or ends in <c>.json</c> or <c>.jsonc</c>) rather than an agent name.</summary>
     public static bool IsPath(string value) =>
-        value.Contains('/') || value.Contains('\\') || value.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+        value.Contains('/') || value.Contains('\\') || KitsunePaths.IsConfigFile(value);
 
     /// <summary>
     /// Reads the file and returns the config with that agent added, replacing a same-named one from the agents folder

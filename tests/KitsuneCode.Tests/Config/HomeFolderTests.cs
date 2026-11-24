@@ -14,7 +14,7 @@ public class HomeFolderTests
 
         Assert.Equal(0, (await KcProcess.RunAsync(profile, home, "sessions", "--live")).Exit);
         Assert.True(File.Exists(Path.Combine(home, "sessions.db")));
-        Assert.True(File.Exists(Path.Combine(home, "config.json")));
+        Assert.True(File.Exists(Path.Combine(home, "config.jsonc")));
         Assert.True(Directory.Exists(Path.Combine(home, "agents")));
         Assert.False(Directory.Exists(Path.Combine(profile, ".config")));
 

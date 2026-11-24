@@ -19,7 +19,7 @@ public class KcVersionTests
         Assert.Equal(0, process.ExitCode);
         Assert.StartsWith("kc ", stdout);
         string root = Path.Combine(profile.Path, ".config", "kitsunecode");
-        Assert.True(File.Exists(Path.Combine(root, "config.json")));
+        Assert.True(File.Exists(Path.Combine(root, "config.jsonc")));
         Assert.True(File.Exists(Path.Combine(root, "agents", "build.json")));
     }
 

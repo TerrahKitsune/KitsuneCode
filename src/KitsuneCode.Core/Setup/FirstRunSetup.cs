@@ -16,10 +16,11 @@ public static class FirstRunSetup
             Directory.CreateDirectory(dir);
             created.Add(dir);
         }
-        WriteIfMissing(paths.ConfigFile, () => ConfigJson(detectShell()), created);
+        // config.jsonc keeps its explanatory header; the files without comments stay .json. An existing file of either name is left alone.
+        if (KitsunePaths.Existing(paths.Root, "config") is null) WriteIfMissing(Path.Combine(paths.Root, "config.jsonc"), () => ConfigJson(detectShell()), created);
         WriteIfMissing(paths.McpFile, () => "{\n  \"servers\": {}\n}\n", created);
         // Only seed the example agents into an empty agents folder, so deleting one by hand sticks.
-        if (!Directory.EnumerateFiles(paths.AgentsDir, "*.json").Any())
+        if (!Directory.EnumerateFiles(paths.AgentsDir).Any(KitsunePaths.IsConfigFile))
         {
             WriteIfMissing(Path.Combine(paths.AgentsDir, "build.json"), () => DefaultAgents.BuildJson(paths.IsDefault ? null : paths.SkillsDir), created);
             WriteIfMissing(Path.Combine(paths.AgentsDir, "plan.json"), () => DefaultAgents.PlanJson(), created);
