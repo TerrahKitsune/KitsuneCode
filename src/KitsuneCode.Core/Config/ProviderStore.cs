@@ -9,7 +9,7 @@ public sealed class ProviderStoreException(string message) : Exception(message);
 
 /// <summary>What a model entry in a provider file holds. Only what is given is written: the rest stays unset, so kc goes on detecting it.</summary>
 public sealed record ModelEntry(string Id, string? Name = null, int? ContextWindow = null, int? MaxOutputTokens = null, bool? Vision = null,
-    IReadOnlyList<string>? ReasoningLevels = null, string? ReasoningEffort = null);
+    IReadOnlyList<string>? ReasoningLevels = null, string? ReasoningEffort = null, bool Disabled = false);
 
 /// <summary>
 /// Changes to <c>providers\</c> and the default model: add and remove providers and models, enable and disable models. kc writes only
@@ -96,6 +96,7 @@ public sealed partial class ProviderStore(KitsunePaths paths)
         if (entry.Vision is { } vision) node["vision"] = vision;
         if (entry.ReasoningLevels is { Count: > 0 } levels) node["reasoningLevels"] = new JsonArray([.. levels.Select(l => (JsonNode)JsonValue.Create(l)!)]);
         if (entry.ReasoningEffort is { Length: > 0 } effort) node["reasoningEffort"] = effort;
+        if (entry.Disabled) node["disabled"] = true;
         var root = Read(file);
         if (root["models"] is not JsonObject models) root["models"] = models = new JsonObject();
         models[key] = node;

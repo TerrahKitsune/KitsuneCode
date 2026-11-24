@@ -22,7 +22,7 @@ public sealed record OpencodeImportResult(IReadOnlyList<string> Added, IReadOnly
 /// hold entries with <c>options.baseURL</c> and <c>models</c>; anything else is refused. Per provider: the key is the name; <c>npm</c>
 /// <c>@ai-sdk/anthropic</c> is <c>anthropic</c>, <c>@ai-sdk/openai-compatible</c> and <c>@ai-sdk/openai</c> are <c>openai</c>, any other package
 /// is skipped; <c>baseURL</c> is the address; a model's key (or its <c>id</c>) is its key and id, <c>limit.context</c> and <c>limit.output</c>
-/// are its context window and output limit, and <c>modalities.input</c> with <c>"image"</c> is vision. Dropped: <c>name</c>,
+/// are its context window and output limit, and <c>modalities.input</c> with <c>"image"</c> is vision. Every imported model is written <c>disabled</c>: the user enables the ones they want. Dropped: <c>name</c>,
 /// <c>modalities.output</c>, <c>$schema</c>, reasoning options (set the levels by hand) and the <c>apiKey</c>, which is never read.
 /// </summary>
 public static class OpencodeImport
@@ -66,7 +66,7 @@ public static class OpencodeImport
         string id = model["id"] is JsonValue v && v.GetValueKind() == JsonValueKind.String ? (string)v! : key;
         var limit = model["limit"] as JsonObject;
         bool image = model["modalities"]?["input"] is JsonArray input && input.Any(i => i is JsonValue s && s.GetValueKind() == JsonValueKind.String && (string?)s == "image");
-        return new ModelEntryWithKey(id, new ModelEntry(id, ContextWindow: Positive(limit?["context"]), MaxOutputTokens: Positive(limit?["output"]), Vision: image));
+        return new ModelEntryWithKey(id, new ModelEntry(id, ContextWindow: Positive(limit?["context"]), MaxOutputTokens: Positive(limit?["output"]), Vision: image, Disabled: true));
     }
 
     static int? Positive(JsonNode? node) => node is JsonValue v && v.TryGetValue<int>(out int n) && n > 0 ? n : null;

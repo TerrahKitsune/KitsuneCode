@@ -43,6 +43,7 @@ public class OpencodeImportTests
         Assert.Equal((262144, true), (models["qwen4-max"].MaxOutputTokens, models["qwen4-max"].Vision));
         Assert.Equal((202752, null, false), (models["glm-5.3-real"].ContextWindow, models["glm-5.3-real"].MaxOutputTokens, models["glm-5.3-real"].Vision));
         Assert.All(models.Values, m => Assert.Null(m.ReasoningLevels)); // reasoning options are dropped
+        Assert.All(models.Values, m => Assert.True(m.Disabled)); // every imported model starts disabled
     }
 
     [Fact]
@@ -61,6 +62,10 @@ public class OpencodeImportTests
         Assert.Equal("{env:QWEN_KEY}", app.Providers[provider.Name].ApiKey!.Reference);
         Assert.True(app.Models["qwen4-max"].Vision);
         Assert.Equal(393216, app.Models["auto"].MaxOutputTokens);
+        Assert.All(app.Models.Values, m => Assert.True(m.Disabled));
+        Assert.Empty(app.AvailableModels); // none can be used until the user enables it
+        store.SetDisabled("qwen4-max", false);
+        Assert.Equal(["qwen4-max"], ConfigLoader.Load(paths).App.AvailableModels);
         foreach (var file in Directory.GetFiles(dir.Path, "*", SearchOption.AllDirectories))
             Assert.DoesNotContain(Placeholder, File.ReadAllText(file));
     }
@@ -153,6 +158,18 @@ public class OpencodeImportTests
         Assert.Equal("mine-max", app.Models["qwen4-max"].Id);
     }
 
+
+    [Fact]
+    public void A_model_added_by_hand_stays_enabled_unlike_an_imported_one()
+    {
+        using var dir = new TempDir();
+        var paths = new KitsunePaths(dir.Path);
+        var store = new ProviderStore(paths);
+        store.AddProvider("p", ProviderType.OpenAI, "http://p/v1", null, null);
+        store.AddModel("p", "picked", new ModelEntry("picked"));
+        Assert.Equal(["picked"], ConfigLoader.Load(paths).App.AvailableModels);
+        Assert.DoesNotContain("disabled", File.ReadAllText(dir.Combine("providers", "p.json")));
+    }
     [Fact]
     public void A_renamed_key_that_is_taken_too_is_asked_again()
     {

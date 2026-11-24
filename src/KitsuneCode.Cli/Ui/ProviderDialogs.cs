@@ -128,7 +128,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
                 OpencodeImportResult? result = null;
                 if (Try(() => result = OpencodeImport.Apply(_store, paths, provider, name, reference, pasted,
                         taken => Dialogs.Ask(app, "Import models", $"The model key '{taken}' is used by another model. Another key, or blank to skip it:", taken))))
-                    summary.Add($"Added {name}: {result!.Added.Count} models{(result.Skipped.Count > 0 ? $", skipped {result.Skipped.Count} ({string.Join(", ", result.Skipped)})" : "")}.");
+                    summary.Add($"Added {name}: {result!.Added.Count} models, all disabled: enable the ones you want with e{(result.Skipped.Count > 0 ? $"; skipped {result.Skipped.Count} ({string.Join(", ", result.Skipped)})" : "")}.");
                 else summary.Add($"Could not import {name}.");
                 break;
             }
