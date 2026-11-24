@@ -10,7 +10,8 @@ using ModelContextProtocol.Protocol;
 
 namespace KitsuneCode.Core.Mcp;
 
-public enum McpServerState { NotStarted, Connecting, Connected, Failed }
+/// <summary><c>Stopped</c>: it was running and has ended (a stdio server exited); the next call to one of its tools starts it again.</summary>
+public enum McpServerState { NotStarted, Connecting, Connected, Failed, Stopped }
 
 public sealed record McpServerStatus(string Name, McpTransport Transport, McpServerState State, int ToolCount, string? Error);
 
@@ -40,10 +41,12 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     readonly Dictionary<string, Server> _servers = config.Servers.ToDictionary(s => s.Key, s => new Server(s.Key, s.Value));
 
     public IReadOnlyList<McpServerStatus> Status() =>
-        [.. _servers.Values.Select(s => new McpServerStatus(s.Name, s.Config.Type, s.State, s.Tools.Count, s.Error))];
+        [.. _servers.Values.Select(s => s.HasExited
+            ? new McpServerStatus(s.Name, s.Config.Type, McpServerState.Stopped, s.Tools.Count, s.Error ?? "the server process has exited; it starts again on the next call to one of its tools")
+            : new McpServerStatus(s.Name, s.Config.Type, s.State, s.Tools.Count, s.Error))];
 
-    /// <summary>The tools of every connected server, as they stand now.</summary>
-    public IEnumerable<ITool> Tools => _servers.Values.Where(s => s.State == McpServerState.Connected).SelectMany(s => s.Tools.Values);
+    /// <summary>The tools of every connected server (and of one that stopped or is starting, which a call starts again), as they stand now.</summary>
+    public IEnumerable<ITool> Tools => _servers.Values.Where(s => s.State is McpServerState.Connected or McpServerState.Stopped or McpServerState.Connecting).SelectMany(s => s.Tools.Values);
 
     /// <summary>Connects the servers whose tools the agent's <c>tools</c> map could match. Failures are recorded, not thrown.</summary>
     public async Task EnsureConnectedAsync(AgentConfig agent, Action<string> notice, CancellationToken cancellationToken)
@@ -53,6 +56,7 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         {
             foreach (var server in _servers.Values.Where(s => s.State == McpServerState.NotStarted && Wanted(agent, s.Name)))
             {
+                _envRemove = agent.EnvRemove;
                 await ConnectAsync(server, agent.EnvRemove, cancellationToken);
                 if (server.State == McpServerState.Failed) notice($"MCP server {server.Name} failed to start: {server.Error}");
             }
@@ -63,12 +67,56 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     /// <summary>One connect at a time, so two callers can't start the same server twice.</summary>
     readonly SemaphoreSlim _connecting = new(1, 1);
 
+    /// <summary>The environment variables the agent removes, as of the last connect, for starting a server again.</summary>
+    IReadOnlyCollection<string> _envRemove = [];
+
+    /// <summary>
+    /// Starts or reconnects a server that is down, for a call that found it so, once: callers that wait on the same lock find it
+    /// up and don't start it again. Null on success, else why not. A failure leaves the server <see cref="McpServerState.Stopped"/>
+    /// with its tools offered, so the next call tries again. <paramref name="stale"/> is the client a failed call used: if another
+    /// caller has replaced it since, there is nothing left to do.
+    /// </summary>
+    async Task<string?> RestartAsync(Server server, CancellationToken cancellationToken, McpClient? stale = null)
+    {
+        await _connecting.WaitAsync(cancellationToken);
+        try
+        {
+            if (server.State == McpServerState.Connected && !server.HasExited && server.Client is not null && !ReferenceEquals(server.Client, stale)) return null;
+            var tools = server.Tools;
+            await server.DisposeClientAsync();
+            server.Tools = tools; // still offered while it starts, so calls waiting on it find their tool
+            try { await ConnectAsync(server, _envRemove, cancellationToken); }
+            catch (OperationCanceledException)
+            {
+                server.Tools = tools;
+                server.State = McpServerState.Stopped;
+                throw;
+            }
+            if (server.State == McpServerState.Connected) { log.Write($"mcp {server.Name}: started again for a call"); return null; }
+            string why = $"MCP server {server.Name} could not be started again: {server.Error}";
+            server.Tools = tools;
+            server.State = McpServerState.Stopped;
+            server.Error = why;
+            return why;
+        }
+        finally { _connecting.Release(); }
+    }
+
+    /// <summary>Marks a server whose process ended during a call, so the next call starts it again.</summary>
+    void MarkStopped(Server server, string why)
+    {
+        server.State = McpServerState.Stopped;
+        server.Error = why;
+        log.Write($"mcp {server.Name}: {why}");
+    }
+
     public async Task<McpServerStatus> ReconnectAsync(string name, AgentConfig agent, CancellationToken cancellationToken)
     {
         var server = _servers.TryGetValue(name, out var s) ? s : throw new ArgumentException($"No MCP server named {name}.");
         await _connecting.WaitAsync(cancellationToken);
         try
         {
+            _envRemove = agent.EnvRemove;
             await server.DisposeClientAsync();
             await ConnectAsync(server, agent.EnvRemove, cancellationToken);
         }
@@ -187,7 +235,7 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     {
         if (server.Client is not { } client) return;
         var tools = await client.ListToolsAsync(cancellationToken: cancellationToken);
-        server.Tools = tools.ToDictionary(t => $"mcp__{server.Name}__{t.Name}", t => new McpTool(server, t));
+        server.Tools = tools.ToDictionary(t => $"mcp__{server.Name}__{t.Name}", t => new McpTool(this, server, t));
     }
 
     public async ValueTask DisposeAsync()
@@ -203,6 +251,9 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         public McpServerState State { get; set; }
         public string? Error { get; set; }
         public McpClient? Client { get; set; }
+
+        /// <summary>A stdio server whose process has ended. (An http server is only known to be down by a failed call.)</summary>
+        public bool HasExited => Config.Type == McpTransport.Stdio && State == McpServerState.Connected && Client is { } c && c.Completion.IsCompleted;
         public Dictionary<string, McpTool> Tools { get; set; } = [];
 
         public async Task DisposeClientAsync()
@@ -217,32 +268,68 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     }
 
     /// <summary>One MCP tool. Its result text is the concatenated text content; other content is named in brackets.</summary>
-    sealed class McpTool(Server server, McpClientTool tool) : ITool
+    sealed class McpTool(McpServers owner, Server server, McpClientTool tool) : ITool
     {
         public string Name { get; } = $"mcp__{server.Name}__{tool.Name}";
         public string Description => tool.Description ?? "";
         public JsonElement Parameters => tool.JsonSchema;
 
+        /// <summary>A stdio server whose process ended while a call was on it (the client's completion follows the failed call by a moment).</summary>
+        static async Task<bool> EndedTheServerAsync(Server server) =>
+            server.Config.Type == McpTransport.Stdio && server.Client is { } client && await Task.WhenAny(client.Completion, Task.Delay(1000)) == client.Completion;
+
+        /// <summary>Refused connection or an unknown session: the request was never processed, so sending it again can't repeat it.</summary>
+        static bool NeverReachedTheServer(Exception e) =>
+            e is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError } or HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound }
+            || e.InnerException is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError } or HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound };
+
         public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
         {
-            if (server.Client is not { } client) return ToolResult.Error($"MCP server {server.Name} is not connected.");
             var arguments = input.ValueKind == JsonValueKind.Object
                 ? input.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone())
                 : [];
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromMilliseconds(server.Config.TimeoutMs));
+
+            // A server found down before the call is started again and the call runs on it. A call that is already
+            // on its way is never repeated: it may have run.
+            string? restarted = null;
+            if (server.State != McpServerState.Connected || server.HasExited || server.Client is null)
+            {
+                if (await owner.RestartAsync(server, cancellationToken) is { } why) return ToolResult.Error(why);
+                restarted = $"(MCP server {server.Name} had stopped and was started again for this call.)\n";
+            }
+
             CallToolResult result;
-            try
+            McpClient? used = null;
+            for (int attempt = 1; ; attempt++)
             {
-                result = await client.CallToolAsync(tool.Name, arguments, cancellationToken: timeout.Token);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                return ToolResult.Error($"{Name} gave no answer within {server.Config.TimeoutMs} ms.");
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                return ToolResult.Error($"{Name} failed: {e.Message}");
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromMilliseconds(server.Config.TimeoutMs));
+                try
+                {
+                    used = server.Client;
+                    result = await server.Client!.CallToolAsync(tool.Name, arguments, cancellationToken: timeout.Token);
+                    break;
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    return ToolResult.Error($"{Name} gave no answer within {server.Config.TimeoutMs} ms.");
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    if (await EndedTheServerAsync(server))
+                    {
+                        owner.MarkStopped(server, "the server process exited during a call");
+                        return ToolResult.Error($"{Name} ended the MCP server {server.Name} (it exited during the call: {e.Message}). The call was not repeated; the server starts again on the next call.");
+                    }
+                    // An http server that refuses the connection or has lost the session never saw the call: reconnect and send it once more.
+                    if (attempt == 1 && server.Config.Type == McpTransport.Http && NeverReachedTheServer(e))
+                    {
+                        if (await owner.RestartAsync(server, cancellationToken, used) is { } why) return ToolResult.Error(why);
+                        restarted = $"(MCP server {server.Name} had lost its connection and was reconnected for this call.)\n";
+                        continue;
+                    }
+                    return ToolResult.Error($"{Name} failed: {e.Message}");
+                }
             }
             var text = new StringBuilder();
             var images = new List<ToolImage>();
@@ -265,7 +352,7 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
                     _ => $"[{block.Type}]",
                 });
             }
-            return new ToolResult(text.ToString(), result.IsError == true) { Images = images };
+            return new ToolResult(restarted + text, result.IsError == true) { Images = images };
         }
     }
 }
