@@ -14,6 +14,9 @@ static class Dialogs
         actionKeys is not null && !key.IsCtrl && !key.IsAlt && key.AsRune.Value is var rune and < 128
         && actionKeys.TryGetValue(char.ToLowerInvariant((char)rune), out var action) ? action : null;
 
+    /// <summary>The rows of a <see cref="Dialog"/> that its border, buttons and their shadow take; measured in a real layout (a test checks it).</summary>
+    internal const int ChromeRows = 6;
+
     // ---- running a dialog
 
     /// <summary>The modal dialogs that are open, innermost last, with their text fields. Only the UI thread touches it.</summary>
@@ -110,9 +113,11 @@ static class Dialogs
     public static string? Ask(IApplication app, string title, string prompt, string initial = "", bool secret = false)
     {
         string? result = null;
-        using var dialog = new Dialog { Title = title, Width = Dim.Percent(70), Height = 7 };
-        var label = new Label { Text = prompt, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
-        var field = new TextField { Text = initial, X = 1, Y = 1, Width = Dim.Fill(1), Secret = secret };
+        // A dialog's buttons, shadow and border take ChromeRows of its height; what is left is where the controls go (at Height 7 only one row was).
+        int lines = Math.Max(1, (int)Math.Ceiling(prompt.Length / 50.0));
+        using var dialog = new Dialog { Title = title, Width = Dim.Percent(70), Height = lines + 2 + ChromeRows };
+        var label = new Label { Text = prompt, X = 0, Y = 0, Width = Dim.Fill(), Height = lines, HotKeySpecifier = NoHotKey.Specifier };
+        var field = new TextField { Text = initial, X = 1, Y = lines, Width = Dim.Fill(1), Secret = secret };
         field.KeyDown += (_, key) =>
         {
             if (key != Key.Enter) return;
@@ -165,8 +170,8 @@ static class Dialogs
         using var cancel = new CancellationTokenSource();
         var task = Task.Run(() => work(cancel.Token), CancellationToken.None);
         bool closed = false;
-        using var dialog = new Dialog { Title = title, Width = Dim.Percent(50), Height = 6 };
-        dialog.Add(new Label { Text = message, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier });
+        using var dialog = new Dialog { Title = title, Width = Dim.Percent(50), Height = 2 + ChromeRows };
+        dialog.Add(new Label { Text = message, X = 0, Y = 0, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
         var stop = new Button { Text = "Cancel (Esc)" };
         stop.Accepting += (_, e) => { e.Handled = true; dialog.RequestStop(); };
         dialog.AddButton(stop);

@@ -219,7 +219,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     /// server reports is shown beside the field, which stays blank (blank keeps detecting it). Values are checked as <see cref="ModelForm"/>
     /// says and the errors are shown next to their fields. Add with nothing typed is valid; null when cancelled.
     /// </summary>
-    ModelEntry? AskModelForm(string id, LoadedModelInfo? info)
+    internal ModelEntry? AskModelForm(string id, LoadedModelInfo? info)
     {
         string?[] hints =
         [
@@ -231,16 +231,16 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         string[] names = ["Context window (tokens)", "Output limit (tokens)", "Takes images (yes / no)", "Reasoning levels (a,b,c)", "Default level"];
         string[] keys = [ModelForm.Context, ModelForm.Output, ModelForm.Vision, ModelForm.Levels, ModelForm.Effort];
         ModelEntry? result = null;
-        using var dialog = new Dialog { Title = $"Add model {id}", Width = Dim.Percent(85), Height = 16 };
-        dialog.Add(new Label { Text = "All optional: blank keeps what kc detects, or the default.", X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier });
+        using var dialog = new Dialog { Title = $"Add model {id}", Width = Dim.Percent(85), Height = 13 + Dialogs.ChromeRows };
+        dialog.Add(new Label { Text = "All optional: blank keeps what kc detects, or the default.", X = 0, Y = 0, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
         var fields = new TextField[5];
         var errors = new Label[5];
         for (int i = 0; i < 5; i++)
         {
             int y = 2 + i * 2;
-            dialog.Add(new Label { Text = names[i] + (hints[i] is { } hint ? $"  [{hint}]" : ""), X = 0, Y = y, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier });
+            dialog.Add(new Label { Text = names[i] + (hints[i] is { } hint ? $"  [{hint}]" : ""), X = 0, Y = y, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
             fields[i] = new TextField { X = 3, Y = y + 1, Width = 24 };
-            errors[i] = new Label { Text = "", X = 30, Y = y + 1, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
+            errors[i] = new Label { Text = "", X = 30, Y = y + 1, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier };
             dialog.Add(fields[i], errors[i]);
             Dialogs.Bracket(dialog, fields[i]);
         }
