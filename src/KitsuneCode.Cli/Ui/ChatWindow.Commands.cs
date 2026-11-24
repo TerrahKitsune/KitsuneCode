@@ -1,3 +1,4 @@
+using KitsuneCode.Core;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -243,13 +244,11 @@ sealed partial class ChatWindow
     string OpenInOtherKc(SessionInfo s) =>
         s.LivePid is { } pid && SessionLock.IsHeld(_host.Config.Paths.SessionLogDir(s.Id)) ? $"  open in another kc (pid {pid})" : "";
 
-    static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-
     void ShowSessions(string folder)
     {
         var sessions = _host.Store.ListSessions(folder);
         if (sessions.Count == 0) { Notice($"No sessions in {folder}."); return; }
-        var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent}/{s.LastModel}  {When(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))}").ToList();
+        var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent}/{s.LastModel}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))}").ToList();
         var pick = Dialogs.Pick(_app, $"Sessions in {folder}", "Enter opens · d deletes · m moves · Esc closes", rows,
             new Dictionary<char, string> { ['d'] = "delete", ['m'] = "move" });
         if (pick is not { } chosen) return;
@@ -318,7 +317,7 @@ sealed partial class ChatWindow
     {
         var projects = _host.Store.ListProjects();
         if (projects.Count == 0) { Notice("No sessions yet."); return; }
-        var rows = projects.Select(p => $"{p.Folder,-60} {p.Sessions,4} sessions  {When(p.LastUsedAt)}{(Directory.Exists(p.Folder) ? "" : "  missing")}").ToList();
+        var rows = projects.Select(p => $"{p.Folder,-60} {p.Sessions,4} sessions  {Timestamps.LocalShort(p.LastUsedAt)}{(Directory.Exists(p.Folder) ? "" : "  missing")}").ToList();
         var pick = Dialogs.Pick(_app, "Projects", "Enter shows its sessions · r re-points the folder · d deletes all its sessions · Esc closes", rows,
             new Dictionary<char, string> { ['r'] = "repoint", ['d'] = "delete" });
         if (pick is not { } chosen) return;

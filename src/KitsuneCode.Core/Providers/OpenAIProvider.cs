@@ -89,7 +89,6 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
     }
 
     /// <summary>The GGUF file name of the loaded model, without <c>.gguf</c>; null when the server doesn't say.</summary>
-    public async Task<string?> LoadedModelNameAsync(CancellationToken cancellationToken) => (await LoadedModelAsync(cancellationToken)).Name;
 
     /// <summary>
     /// What <c>GET /props</c> reports: the GGUF file name (<c>model_path</c>, without <c>.gguf</c>), whether the model

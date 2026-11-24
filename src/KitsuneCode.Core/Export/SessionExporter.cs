@@ -35,9 +35,9 @@ public static class SessionExporter
                 ["id"] = session.Id,
                 ["folder"] = session.Folder,
                 ["title"] = session.Title,
-                ["createdAt"] = Time(session.CreatedAt),
-                ["startedAt"] = messages.Count > 0 ? Time(messages[0].CreatedAt) : null,
-                ["endedAt"] = messages.Count > 0 ? Time(messages.Max(m => m.CompletedAt ?? m.CreatedAt)) : null,
+                ["createdAt"] = Timestamps.Utc(session.CreatedAt),
+                ["startedAt"] = messages.Count > 0 ? Timestamps.Utc(messages[0].CreatedAt) : null,
+                ["endedAt"] = messages.Count > 0 ? Timestamps.Utc(messages.Max(m => m.CompletedAt ?? m.CreatedAt)) : null,
                 ["lastAgent"] = session.LastAgent,
                 ["lastModel"] = session.LastModel,
             },
@@ -52,7 +52,7 @@ public static class SessionExporter
     {
         ["purpose"] = u.Purpose, ["model"] = u.Model.Id, ["provider"] = u.Model.Provider,
         ["prompt"] = u.PromptTokens, ["cached"] = u.CachedTokens, ["output"] = u.OutputTokens, ["reasoning"] = u.ReasoningTokens,
-        ["finish"] = u.Finish, ["durationMs"] = u.DurationMs, ["createdAt"] = Time(u.CreatedAt),
+        ["finish"] = u.Finish, ["durationMs"] = u.DurationMs, ["createdAt"] = Timestamps.Utc(u.CreatedAt),
     };
 
     static JsonObject Message(Message m, Dictionary<string, string> agentNames, Dictionary<string, UsageRecord> usage)
@@ -65,8 +65,8 @@ public static class SessionExporter
             ["agent"] = m.AgentHash,
             ["agentName"] = agentNames.GetValueOrDefault(m.AgentHash),
             ["model"] = new JsonObject { ["name"] = m.Model.Name, ["provider"] = m.Model.Provider, ["id"] = m.Model.Id },
-            ["createdAt"] = Time(m.CreatedAt),
-            ["completedAt"] = m.CompletedAt is { } c ? Time(c) : null,
+            ["createdAt"] = Timestamps.Utc(m.CreatedAt),
+            ["completedAt"] = m.CompletedAt is { } c ? Timestamps.Utc(c) : null,
             ["state"] = m.State.ToString().ToLowerInvariant(),
             ["synthetic"] = m.Synthetic,
             ["finish"] = m.Finish,
@@ -93,7 +93,7 @@ public static class SessionExporter
             ["type"] = "tool", ["callId"] = c.CallId, ["tool"] = c.Tool,
             ["input"] = c.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(c.Input.GetRawText()),
             ["rawInput"] = c.RawInput, ["output"] = c.Output, ["status"] = c.Status.ToString().ToLowerInvariant(),
-            ["startedAt"] = c.StartedAt is { } s ? Time(s) : null, ["durationMs"] = c.Ms, ["hookChanged"] = c.HookChanged,
+            ["startedAt"] = c.StartedAt is { } s ? Timestamps.Utc(s) : null, ["durationMs"] = c.Ms, ["hookChanged"] = c.HookChanged,
             ["truncated"] = c.Truncated, ["pruned"] = c.Pruned, ["fullOutputPath"] = c.FullOutputPath,
             ["images"] = new JsonArray([.. c.Images.Select(i => (JsonNode)new JsonObject
             {
@@ -104,6 +104,4 @@ public static class SessionExporter
         CompactionPart k => new JsonObject { ["type"] = "compaction", ["trigger"] = k.Trigger, ["summary"] = k.Summary, ["keepFromSeq"] = k.KeepFromSeq, ["promptSeq"] = k.PromptSeq },
         _ => throw new NotSupportedException(part.GetType().Name),
     };
-
-    static string Time(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
 }

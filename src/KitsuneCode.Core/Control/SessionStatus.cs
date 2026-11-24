@@ -39,7 +39,7 @@ public sealed record SessionStatus(
         ["id"] = Id, ["folder"] = Folder, ["title"] = Title, ["agent"] = Agent, ["model"] = Model, ["effort"] = Effort,
         ["live"] = Live, ["pid"] = Pid, ["state"] = State, ["contextTokens"] = ContextTokens, ["contextWindow"] = ContextWindow,
         ["contextPercent"] = ContextPercent is { } p ? Math.Round(p, 1) : null, ["messages"] = Messages, ["queued"] = Queued,
-        ["lastUsedAt"] = LastUsedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
+        ["lastUsedAt"] = Timestamps.Utc(LastUsedAt),
     };
 
     public static SessionStatus FromJson(JsonObject json) => new(

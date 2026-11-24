@@ -17,7 +17,7 @@ public sealed record PendingInfo(string Id, string Kind, JsonObject Details, Dat
 
     public JsonObject ToJson() => new()
     {
-        ["id"] = Id, ["kind"] = Kind, ["since"] = Since.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture),
+        ["id"] = Id, ["kind"] = Kind, ["since"] = Timestamps.Utc(Since),
         ["details"] = Details.DeepClone(),
     };
 

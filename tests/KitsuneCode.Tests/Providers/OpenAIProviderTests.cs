@@ -218,7 +218,7 @@ public class OpenAIProviderTests
         var http = new FakeHttp().Respond(HttpStatusCode.OK, props);
         var provider = new OpenAIProvider("llama", Llama, http.Client());
 
-        Assert.Equal(expected, await provider.LoadedModelNameAsync(CancellationToken.None));
+        Assert.Equal(expected, (await provider.LoadedModelAsync(CancellationToken.None)).Name);
         Assert.Equal("http://127.0.0.1:9931/props", http.Requests[0].RequestUri!.ToString());
     }
 
@@ -231,7 +231,7 @@ public class OpenAIProviderTests
         var http = new FakeHttp().Respond(HttpStatusCode.OK, """{"model_path":"m.gguf"}""");
         var provider = new OpenAIProvider("llama", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = baseUrl }, http.Client());
 
-        await provider.LoadedModelNameAsync(CancellationToken.None);
+        await provider.LoadedModelAsync(CancellationToken.None);
         Assert.Equal(expected, http.Requests[0].RequestUri!.ToString());
     }
 
@@ -243,8 +243,8 @@ public class OpenAIProviderTests
         var keyed = new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://127.0.0.1:9931/v1", ApiKey = SecretRef.Parse($"{{file:{dir.File("key.txt", "test-key")}}}") };
         var provider = new OpenAIProvider("llama", keyed, http.Client());
 
-        Assert.Null(await provider.LoadedModelNameAsync(CancellationToken.None));
-        Assert.Equal("m", await provider.LoadedModelNameAsync(CancellationToken.None));
+        Assert.Null((await provider.LoadedModelAsync(CancellationToken.None)).Name);
+        Assert.Equal("m", (await provider.LoadedModelAsync(CancellationToken.None)).Name);
         Assert.Equal("Bearer", http.Requests[0].Headers.Authorization!.Scheme);
     }
 

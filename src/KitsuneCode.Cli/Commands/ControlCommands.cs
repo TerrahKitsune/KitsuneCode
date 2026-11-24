@@ -1,3 +1,4 @@
+using KitsuneCode.Core;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -120,7 +121,7 @@ static class ControlCommands
 
     static string Id(Parsed parsed) => parsed.Positionals.Count > 0 ? parsed.Positionals[0] : throw new UsageException("a session id is needed.");
 
-    static void WriteJson(TextWriter stdout, JsonObject json)
+    internal static void WriteJson(TextWriter stdout, JsonObject json)
     {
         var versioned = new JsonObject { ["formatVersion"] = SessionStatus.FormatVersion };
         foreach (var (name, value) in json)
@@ -162,7 +163,7 @@ static class ControlCommands
         stdout.WriteLine($"  live:     {(status.Live ? $"yes (pid {status.Pid})" : "no")}");
         stdout.WriteLine($"  context:  {status.ContextTokens:N0} tokens{(status.ContextWindow is { } window ? $" of {window:N0} ({Percent(status)})" : "")}");
         stdout.WriteLine($"  messages: {status.Messages}{(status.Queued > 0 ? $", {status.Queued} queued" : "")}");
-        stdout.WriteLine($"  last use: {status.LastUsedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm (zzz)", CultureInfo.InvariantCulture)}");
+        stdout.WriteLine($"  last use: {Timestamps.Local(status.LastUsedAt)}");
     }
 
     static async Task<int> StatusAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)

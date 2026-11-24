@@ -1,0 +1,84 @@
+using System.Text.Json.Nodes;
+using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Tests.Agent;
+
+namespace KitsuneCode.Tests.Control;
+
+/// <summary>kc stats, and the session list in JSON that other tools read.</summary>
+public class SessionStatsTests
+{
+    [Fact]
+    public async Task Stats_count_turns_steps_finishes_tools_tokens_compactions_kc_messages_and_time()
+    {
+        using var h = new SessionHarness(paths => File.WriteAllText(Path.Combine(paths.AgentsDir, "cutoff.json"),
+            """{ "name": "cutoff", "systemPrompt": "p", "environment": false, "onOutputLimit": { "action": "retry", "message": "carry on", "maxRetries": 2 } }"""));
+        h.Provider.Reply(new TextChunk("part"), new CallFinished("length", new ProviderUsage(100, 10, 5, null, null, null))).Text("done");
+        using var session = h.NewSession("cutoff");
+        await session.RunAsync("go", CancellationToken.None);
+        h.Store.AppendMessage(new Message
+        {
+            SessionId = session.Id, Role = Role.Assistant, AgentHash = "", Model = new ModelRef("", "", ""), Finish = "tool_calls",
+            Parts =
+            {
+                new ToolCallPart { CallId = "1", Tool = "bash", Status = ToolStatus.Error, Ms = 20 },
+                new ToolCallPart { CallId = "2", Tool = "bash", Status = ToolStatus.Denied },
+                new ToolCallPart { CallId = "3", Tool = "read", Status = ToolStatus.Ok },
+                new CompactionPart { Trigger = "auto", Summary = "s" },
+            },
+        });
+
+        var stats = new SessionControl(h.Paths, h.Store).Stats(session.Id);
+        Assert.Equal((1, 1, 3, 2), (stats.Turns, stats.SyntheticMessages, stats.Steps, stats.Replies));
+        Assert.Equal(new Dictionary<string, int> { ["length"] = 1, ["stop"] = 1, ["tool_calls"] = 1 }, stats.Finishes);
+        Assert.Equal((2, 1, 1), (stats.Tools["bash"].Calls, stats.Tools["bash"].Errors, stats.Tools["bash"].Denials));
+        Assert.Equal((1, 0, 0), (stats.Tools["read"].Calls, stats.Tools["read"].Errors, stats.Tools["read"].Denials));
+        Assert.Equal((200L, 100L), (stats.Tokens.Prompt, stats.Tokens.LargestPrompt));
+        Assert.Equal((1, 1), (stats.Compactions, stats.CompactionsByTrigger["auto"]));
+        Assert.Equal(1, stats.KcMessages["output limit"]);
+        Assert.NotNull(stats.Start);
+        Assert.True(stats.ActiveMs >= 20);
+
+        var json = stats.ToJson();
+        Assert.Equal(1, (int)json["tools"]!["bash"]!["errors"]!);
+        Assert.Equal(1, (int)json["kcMessages"]!["output limit"]!);
+        Assert.EndsWith("Z", (string)json["time"]!["start"]!);
+        Assert.Contains("kc messages: output limit 1", stats.ToText());
+    }
+
+    [Fact]
+    public async Task Kc_stats_prints_text_and_json_and_refuses_an_unknown_session()
+    {
+        using var dir = new TempDir();
+        string profile = Directory.CreateDirectory(dir.Combine("profile")).FullName;
+        var unknown = await KcProcess.RunAsync(profile, null, "stats", "ses_nope");
+        Assert.Equal(1, unknown.Exit);
+        var help = await KcProcess.RunAsync(profile, null, "--help");
+        Assert.Contains("kc stats", help.Output);
+    }
+
+    [Fact]
+    public async Task Sessions_json_lists_the_folders_sessions_in_one_shape_and_refuses_stray_arguments()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("ok");
+        using var session = h.NewSession("build");
+        await session.RunAsync("hello", CancellationToken.None);
+
+        var list = new SessionControl(h.Paths, h.Store).ListJson(h.Folder);
+        var row = (JsonObject)Assert.Single((JsonArray)list["sessions"]!)!;
+        Assert.Equal((session.Id, "hello", "build", 2, true), ((string)row["id"]!, (string)row["title"]!, (string)row["lastAgent"]!, (int)row["messages"]!, (bool)row["live"]!));
+        Assert.EndsWith("Z", (string)row["createdAt"]!);
+        Assert.EndsWith("Z", (string)row["lastUsedAt"]!);
+        Assert.NotNull(row["lastModel"]);
+        Assert.Empty((JsonArray)new SessionControl(h.Paths, h.Store).ListJson(Path.Combine(h.Dir, "elsewhere"))["sessions"]!);
+
+        using var dir = new TempDir();
+        string profile = Directory.CreateDirectory(dir.Combine("profile")).FullName;
+        var all = await KcProcess.RunAsync(profile, null, "sessions", "--all", "--json");
+        Assert.Equal((0, 1), (all.Exit, (int)JsonNode.Parse(all.Output)!["formatVersion"]!));
+        Assert.Empty((JsonArray)JsonNode.Parse(all.Output)!["sessions"]!);
+        Assert.Equal(2, (await KcProcess.RunAsync(profile, null, "sessions", "delete", "x", "--json")).Exit);
+    }
+}

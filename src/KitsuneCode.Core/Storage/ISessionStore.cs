@@ -27,7 +27,6 @@ public interface ISessionStore : IDisposable
     /// Marks the session live in process <paramref name="pid"/>. Returns the other live pid instead when another
     /// process that is still running holds it.
     /// </summary>
-    int? TryClaim(string sessionId, int pid);
     void Release(string sessionId, int pid);
 
     void SaveAgentSnapshot(string sessionId, AgentSnapshot snapshot);

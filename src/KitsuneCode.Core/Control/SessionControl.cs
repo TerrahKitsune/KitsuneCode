@@ -79,14 +79,12 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
             sessions.Add(new JsonObject
             {
                 ["id"] = s.Id, ["folder"] = s.Folder, ["title"] = s.Title,
-                ["createdAt"] = Utc(s.CreatedAt), ["lastUsedAt"] = Utc(s.LastUsedAt),
+                ["createdAt"] = Timestamps.Utc(s.CreatedAt), ["lastUsedAt"] = Timestamps.Utc(s.LastUsedAt),
                 ["lastAgent"] = s.LastAgent, ["lastModel"] = s.LastModel, ["messages"] = s.MessageCount, ["size"] = s.Size,
                 ["live"] = s.LivePid is not null && IsLive(s.Id),
             });
         return new JsonObject { ["sessions"] = sessions };
     }
-
-    static string Utc(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>What the session did: turns, steps, finishes, tools, tokens, compactions, kc's own messages and time.</summary>
     public SessionStats Stats(string sessionId)

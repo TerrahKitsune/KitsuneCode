@@ -25,6 +25,13 @@ public class SqliteSessionStoreTests
         Assert.Equal("1,2,3,4,5,6", command.ExecuteScalar());
     }
 
+    static void SetLivePid(SqliteSessionStore store, string id, int pid)
+    {
+        var session = store.GetSession(id)!;
+        session.LivePid = pid;
+        store.UpdateSession(session);
+    }
+
     [Fact]
     public void Unstarted_sessions_of_dead_processes_are_deleted_at_startup_and_live_or_used_ones_are_kept()
     {
@@ -37,9 +44,9 @@ public class SqliteSessionStoreTests
         store.CreateSession(new SessionInfo { Id = "unclaimed", Folder = dir.Path });
         store.SaveAgentSnapshot("used", new("abc", "build", "{}"));
         store.AppendMessage(new Message { SessionId = "used", Role = Role.User, AgentHash = "abc", Model = Local, Parts = { new TextPart { Text = "hi" } } });
-        store.TryClaim("abandoned", dead);
-        store.TryClaim("used", dead);
-        store.TryClaim("live", Environment.ProcessId);
+        SetLivePid(store, "abandoned", dead);
+        SetLivePid(store, "used", dead);
+        SetLivePid(store, "live", Environment.ProcessId);
 
         Assert.Equal(1, store.DeleteAbandonedSessions());
         Assert.Null(store.GetSession("abandoned"));
@@ -138,22 +145,15 @@ public class SqliteSessionStoreTests
     }
 
     [Fact]
-    public void A_session_live_in_a_running_process_is_refused()
+    public void Release_clears_the_live_process_only_for_the_process_that_holds_it()
     {
         using var dir = new TempDir();
         using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
         store.CreateSession(new SessionInfo { Id = "s", Folder = dir.Path });
-        using var other = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 > nul") { CreateNoWindow = true })!;
-        try
-        {
-            Assert.Null(store.TryClaim("s", other.Id));
-            Assert.Equal(other.Id, store.TryClaim("s", Environment.ProcessId));
-            other.Kill();
-            other.WaitForExit();
-            Assert.Null(store.TryClaim("s", Environment.ProcessId));
-            store.Release("s", Environment.ProcessId);
-            Assert.Null(store.GetSession("s")!.LivePid);
-        }
-        finally { if (!other.HasExited) other.Kill(); }
+        SetLivePid(store, "s", 1234);
+        store.Release("s", 4321);
+        Assert.Equal(1234, store.GetSession("s")!.LivePid);
+        store.Release("s", 1234);
+        Assert.Null(store.GetSession("s")!.LivePid);
     }
 }

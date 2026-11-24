@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using KitsuneCode.Core;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
@@ -50,7 +51,7 @@ public sealed class SqliteSessionStore : ISessionStore
     static (string, object?)[] SessionParameters(SessionInfo s) =>
     [
         ("$id", s.Id), ("$folder", Folders.Normalize(s.Folder)), ("$key", Folders.Key(s.Folder)), ("$title", s.Title),
-        ("$created", Time(s.CreatedAt)), ("$used", Time(s.LastUsedAt)), ("$agent", s.LastAgent), ("$model", s.LastModel),
+        ("$created", Timestamps.Utc(s.CreatedAt)), ("$used", Timestamps.Utc(s.LastUsedAt)), ("$agent", s.LastAgent), ("$model", s.LastModel),
         ("$effort", s.ReasoningEffort), ("$pid", s.LivePid),
     ];
 
@@ -87,8 +88,8 @@ public sealed class SqliteSessionStore : ISessionStore
 
     static SessionInfo ReadSession(SqliteDataReader r) => new()
     {
-        Id = r.GetString(0), Folder = r.GetString(1), Title = r.GetString(2), CreatedAt = ParseTime(r.GetString(3)),
-        LastUsedAt = ParseTime(r.GetString(4)), LastAgent = Str(r, 5), LastModel = Str(r, 6), ReasoningEffort = Str(r, 7),
+        Id = r.GetString(0), Folder = r.GetString(1), Title = r.GetString(2), CreatedAt = Timestamps.ParseUtc(r.GetString(3)),
+        LastUsedAt = Timestamps.ParseUtc(r.GetString(4)), LastAgent = Str(r, 5), LastModel = Str(r, 6), ReasoningEffort = Str(r, 7),
         LivePid = r.IsDBNull(8) ? null : r.GetInt32(8), MessageCount = r.GetInt32(9), Size = r.GetInt64(10), Started = r.GetInt32(11) != 0,
     };
 
@@ -116,7 +117,7 @@ public sealed class SqliteSessionStore : ISessionStore
                 SELECT (SELECT s2.folder FROM sessions s2 WHERE s2.folder_key = s.folder_key ORDER BY s2.last_used_at DESC LIMIT 1),
                        count(*), max(s.last_used_at)
                 FROM sessions s WHERE {Kept} GROUP BY s.folder_key ORDER BY max(s.last_used_at) DESC
-                """, r => new ProjectInfo(r.GetString(0), r.GetInt32(1), ParseTime(r.GetString(2))));
+                """, r => new ProjectInfo(r.GetString(0), r.GetInt32(1), Timestamps.ParseUtc(r.GetString(2))));
     }
 
     public int MoveFolder(string oldFolder, string newFolder)
@@ -134,19 +135,6 @@ public sealed class SqliteSessionStore : ISessionStore
                 r => (Id: r.GetString(0), Pid: r.GetInt32(1))).Where(s => !IsRunning(s.Pid)).ToList();
             foreach (var session in abandoned) Exec("DELETE FROM sessions WHERE id = $id", ("$id", session.Id));
             return abandoned.Count;
-        }
-    }
-
-    public int? TryClaim(string sessionId, int pid)
-    {
-        lock (_gate)
-        {
-            using var tx = _db.BeginTransaction(deferred: false);
-            int? live = Query("SELECT live_pid FROM sessions WHERE id = $id", r => r.IsDBNull(0) ? (int?)null : r.GetInt32(0), ("$id", sessionId)).FirstOrDefault();
-            if (live is { } other && other != pid && IsRunning(other)) return other;
-            Exec("UPDATE sessions SET live_pid = $pid WHERE id = $id", ("$pid", pid), ("$id", sessionId));
-            tx.Commit();
-            return null;
         }
     }
 
@@ -200,7 +188,7 @@ public sealed class SqliteSessionStore : ISessionStore
                 VALUES ($id, $s, $seq, $role, $agent, $mname, $provider, $mid, $created, $completed, $state, $synthetic, $source, $finish, $error)
                 """, MessageParameters(message));
             WriteParts(message);
-            Exec("UPDATE sessions SET last_used_at = $now, started = max(started, $real) WHERE id = $s", ("$now", Time(DateTimeOffset.UtcNow)), ("$real", message.Synthetic ? 0 : 1), ("$s", message.SessionId));
+            Exec("UPDATE sessions SET last_used_at = $now, started = max(started, $real) WHERE id = $s", ("$now", Timestamps.Utc(DateTimeOffset.UtcNow)), ("$real", message.Synthetic ? 0 : 1), ("$s", message.SessionId));
             tx.Commit();
         }
     }
@@ -239,7 +227,7 @@ public sealed class SqliteSessionStore : ISessionStore
     [
         ("$id", m.Id), ("$s", m.SessionId), ("$seq", m.Seq), ("$role", m.Role == Role.User ? "user" : "assistant"),
         ("$agent", m.AgentHash), ("$mname", m.Model.Name), ("$provider", m.Model.Provider), ("$mid", m.Model.Id),
-        ("$created", Time(m.CreatedAt)), ("$completed", m.CompletedAt is { } c ? Time(c) : null),
+        ("$created", Timestamps.Utc(m.CreatedAt)), ("$completed", m.CompletedAt is { } c ? Timestamps.Utc(c) : null),
         ("$state", m.State.ToString().ToLowerInvariant()), ("$synthetic", m.Synthetic ? 1 : 0), ("$source", m.Source), ("$finish", m.Finish), ("$error", m.Error),
     ];
 
@@ -264,7 +252,7 @@ public sealed class SqliteSessionStore : ISessionStore
             {
                 Id = r.GetString(0), SessionId = sessionId, Seq = r.GetInt32(1), Role = r.GetString(2) == "user" ? Role.User : Role.Assistant,
                 AgentHash = r.GetString(3), Model = new ModelRef(r.GetString(4), r.GetString(5), r.GetString(6)),
-                CreatedAt = ParseTime(r.GetString(7)), CompletedAt = r.IsDBNull(8) ? null : ParseTime(r.GetString(8)),
+                CreatedAt = Timestamps.ParseUtc(r.GetString(7)), CompletedAt = r.IsDBNull(8) ? null : Timestamps.ParseUtc(r.GetString(8)),
                 State = Enum.Parse<MessageState>(r.GetString(9), ignoreCase: true), Synthetic = r.GetInt32(10) != 0,
                 Finish = Str(r, 11), Error = Str(r, 12), Source = Str(r, 13),
             }, ("$s", sessionId));
@@ -291,7 +279,7 @@ public sealed class SqliteSessionStore : ISessionStore
                 ("$s", u.SessionId), ("$m", u.MessageId), ("$mname", u.Model.Name), ("$provider", u.Model.Provider), ("$mid", u.Model.Id),
                 ("$agent", u.AgentHash), ("$prompt", u.PromptTokens), ("$cached", u.CachedTokens), ("$output", u.OutputTokens),
                 ("$reasoning", u.ReasoningTokens), ("$cachew", u.CacheWriteTokens), ("$finish", u.Finish), ("$ms", u.DurationMs),
-                ("$ttft", u.TimeToFirstTokenMs), ("$timings", u.Timings), ("$created", Time(u.CreatedAt)), ("$purpose", u.Purpose));
+                ("$ttft", u.TimeToFirstTokenMs), ("$timings", u.Timings), ("$created", Timestamps.Utc(u.CreatedAt)), ("$purpose", u.Purpose));
     }
 
     public IReadOnlyList<UsageRecord> Usage(string sessionId)
@@ -307,7 +295,7 @@ public sealed class SqliteSessionStore : ISessionStore
                 AgentHash = r.GetString(4), PromptTokens = r.GetInt64(5), CachedTokens = r.GetInt64(6), OutputTokens = r.GetInt64(7),
                 ReasoningTokens = r.IsDBNull(8) ? null : r.GetInt64(8), CacheWriteTokens = r.IsDBNull(9) ? null : r.GetInt64(9),
                 Finish = r.GetString(10), DurationMs = r.GetInt64(11), TimeToFirstTokenMs = r.IsDBNull(12) ? null : r.GetInt64(12),
-                Timings = Str(r, 13), CreatedAt = ParseTime(r.GetString(14)), Purpose = r.GetString(15),
+                Timings = Str(r, 13), CreatedAt = Timestamps.ParseUtc(r.GetString(14)), Purpose = r.GetString(15),
             }, ("$s", sessionId));
     }
 
@@ -337,8 +325,6 @@ public sealed class SqliteSessionStore : ISessionStore
     }
 
     static string? Str(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
-    static string Time(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
-    static DateTimeOffset ParseTime(string s) => DateTimeOffset.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
 }
 
 static class PartCodec

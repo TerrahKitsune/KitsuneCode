@@ -10,7 +10,6 @@ namespace KitsuneCode.Core.Control;
 /// <summary>What a session did, counted from the store: turns and steps, finishes, tool calls, tokens, compactions, kc's own messages and time.</summary>
 public sealed class SessionStats
 {
-    public const int FormatVersion = 1;
 
     public required string Id { get; init; }
     public required string Title { get; init; }
@@ -103,8 +102,6 @@ public sealed class SessionStats
 
     static void Count(SortedDictionary<string, int> counts, string key) => counts[key] = counts.GetValueOrDefault(key) + 1;
 
-    static string Utc(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
-
     static JsonObject Counts(IReadOnlyDictionary<string, int> counts)
     {
         var json = new JsonObject();
@@ -130,7 +127,7 @@ public sealed class SessionStats
             },
             ["compactions"] = new JsonObject { ["count"] = Compactions, ["byTrigger"] = Counts(CompactionsByTrigger) },
             ["kcMessages"] = Counts(KcMessages),
-            ["time"] = new JsonObject { ["start"] = Start is { } s ? Utc(s) : null, ["end"] = End is { } e ? Utc(e) : null, ["activeMs"] = ActiveMs },
+            ["time"] = new JsonObject { ["start"] = Start is { } s ? Timestamps.Utc(s) : null, ["end"] = End is { } e ? Timestamps.Utc(e) : null, ["activeMs"] = ActiveMs },
         };
     }
 
@@ -147,13 +144,11 @@ public sealed class SessionStats
         text.AppendLine($"  compactions: {Compactions}{(CompactionsByTrigger.Count > 0 ? $" ({Pairs(CompactionsByTrigger)})" : "")}");
         text.AppendLine($"  kc messages: {Pairs(KcMessages)}");
         if (Start is { } start && End is { } end)
-            text.AppendLine($"  time:        {Local(start)} to {Local(end)}, {TimeSpan.FromMilliseconds(ActiveMs):hh\\:mm\\:ss} active");
+            text.AppendLine($"  time:        {Timestamps.Local(start)} to {Timestamps.Local(end)}, {TimeSpan.FromMilliseconds(ActiveMs):hh\\:mm\\:ss} active");
         text.AppendLine("  tools:");
         if (Tools.Count == 0) text.AppendLine("    none");
         foreach (var (name, t) in Tools)
             text.AppendLine($"    {name}: {t.Calls} calls, {t.Errors} errors, {t.Denials} denied");
         return text.ToString();
     }
-
-    static string Local(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm (zzz)", CultureInfo.InvariantCulture);
 }

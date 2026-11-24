@@ -1,0 +1,27 @@
+using System.Diagnostics;
+
+namespace KitsuneCode.Tests;
+
+/// <summary>Runs the real <c>kc</c> in a process of its own, with a profile folder (and optionally a KITSUNECODE_HOME) so the user's own settings are never touched.</summary>
+static class KcProcess
+{
+    static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
+
+    public static async Task<(int Exit, string Output)> RunAsync(string profile, string? home, params string[] args)
+    {
+        var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), .. args])
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+            WorkingDirectory = profile,
+        };
+        start.Environment["USERPROFILE"] = profile;
+        start.Environment["HOME"] = profile;
+        if (home is null) start.Environment.Remove("KITSUNECODE_HOME");
+        else start.Environment["KITSUNECODE_HOME"] = home;
+        using var kc = Process.Start(start)!;
+        kc.StandardInput.Close();
+        string output = await kc.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await kc.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(Patience, TestContext.Current.CancellationToken);
+        return (kc.ExitCode, output);
+    }
+}

@@ -1,3 +1,4 @@
+using KitsuneCode.Core;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -64,8 +65,6 @@ static class SessionCommands
         return ExitCode.Usage;
     }
 
-    static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-
     static int ListSessions(KitsunePaths paths, ISessionStore store, string? folder)
     {
         var sessions = store.ListSessions(folder);
@@ -78,7 +77,7 @@ static class SessionCommands
         {
             string live = s.LivePid is { } pid && SessionLock.IsHeld(paths.SessionLogDir(s.Id)) ? $"  live (pid {pid})" : "";
             string where = folder is null ? $"  {s.Folder}" : "";
-            Console.WriteLine($"{s.Id}  {When(s.LastUsedAt)}  {s.LastAgent}/{s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {s.DisplayTitle}{where}{live}");
+            Console.WriteLine($"{s.Id}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.LastAgent}/{s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {s.DisplayTitle}{where}{live}");
         }
         return ExitCode.Ok;
     }
@@ -87,9 +86,7 @@ static class SessionCommands
     {
         if (args is not (["sessions"] or ["sessions", "--folder", _] or ["sessions", "--all"])) return UsageError();
         string? folder = args is ["sessions", "--folder", var path] ? Path.GetFullPath(path) : args is ["sessions"] ? Directory.GetCurrentDirectory() : null;
-        var json = new System.Text.Json.Nodes.JsonObject { ["formatVersion"] = SessionStatus.FormatVersion };
-        foreach (var (name, value) in new SessionControl(paths, store).ListJson(folder)) json[name] = value?.DeepClone();
-        Console.WriteLine(json.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+        ControlCommands.WriteJson(Console.Out, new SessionControl(paths, store).ListJson(folder));
         return ExitCode.Ok;
     }
 
@@ -127,7 +124,7 @@ static class SessionCommands
         var projects = store.ListProjects();
         if (projects.Count == 0) Console.WriteLine("No sessions.");
         foreach (var p in projects)
-            Console.WriteLine($"{p.Folder}  {p.Sessions} sessions  {When(p.LastUsedAt)}{(Directory.Exists(p.Folder) ? "" : "  missing")}");
+            Console.WriteLine($"{p.Folder}  {p.Sessions} sessions  {Timestamps.LocalShort(p.LastUsedAt)}{(Directory.Exists(p.Folder) ? "" : "  missing")}");
         return ExitCode.Ok;
     }
 
