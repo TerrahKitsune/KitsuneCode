@@ -29,6 +29,14 @@ public static class OpencodeImport
 {
     static readonly JsonDocumentOptions Lenient = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
+    /// <summary>The path as typed or pasted: Windows' "Copy as path" wraps it in double quotes, so surrounding quotes and spaces go.</summary>
+    public static string CleanPath(string text)
+    {
+        string path = text.Trim();
+        while (path.Length >= 2 && (path[0] == '"' && path[^1] == '"' || path[0] == '\'' && path[^1] == '\'')) path = path[1..^1].Trim();
+        return path;
+    }
+
     public static OpencodeImportPlan Parse(string text)
     {
         JsonNode? root;

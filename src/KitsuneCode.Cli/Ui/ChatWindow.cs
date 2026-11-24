@@ -101,6 +101,7 @@ sealed partial class ChatWindow : Window
         _input.ContentChanged += (_, _) => { HistoryEdited(); ResizeInput(); UpdateCompletions(); };
         _app.Paste += (_, e) =>
         {
+            if (Dialogs.HandlePaste(e.Text)) { e.Handled = true; return; } // a dialog is open: the paste is its own
             if (!_input.HasFocus) return;
             // A paste with no text may be an image on the clipboard.
             if (string.IsNullOrEmpty(e.Text)) _ = PasteImageAsync();

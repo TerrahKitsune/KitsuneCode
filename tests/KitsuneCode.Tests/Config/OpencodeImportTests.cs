@@ -70,6 +70,40 @@ public class OpencodeImportTests
             Assert.DoesNotContain(Placeholder, File.ReadAllText(file));
     }
 
+
+    [Theory]
+    [InlineData(@"C:\Users\me\example.txt", @"C:\Users\me\example.txt")]
+    [InlineData("\"C:\\Users\\me\\example.txt\"", @"C:\Users\me\example.txt")]
+    [InlineData("  \"C:\\Users\\me\\my file.txt\"  ", @"C:\Users\me\my file.txt")]
+    [InlineData("'/home/me/x.json'", "/home/me/x.json")]
+    [InlineData("\"\"C:\\x.txt\"\"", @"C:\x.txt")]
+    public void A_pasted_path_loses_its_surrounding_quotes_and_spaces(string typed, string expected) =>
+        Assert.Equal(expected, OpencodeImport.CleanPath(typed));
+
+    [Fact]
+    public void The_whole_import_works_on_the_users_example_file_pasted_with_quotes()
+    {
+        string example = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "example.txt");
+        if (!File.Exists(example)) Assert.Skip("The example file isn't on this machine's desktop.");
+        using var dir = new TempDir();
+        var paths = new KitsunePaths(dir.Path);
+
+        var plan = OpencodeImport.Parse(File.ReadAllText(OpencodeImport.CleanPath($"\"{example}\"")));
+
+        Assert.Empty(plan.Skipped);
+        var provider = Assert.Single(plan.Providers);
+        Assert.Equal(ProviderType.Anthropic, provider.Type);
+        Assert.Equal(15, provider.Models.Count);
+        var result = OpencodeImport.Apply(new ProviderStore(paths), paths, provider, provider.Name, "{env:QWEN_KEY}", null, _ => null);
+        Assert.Equal(15, result.Added.Count);
+        var app = ConfigLoader.Load(paths).App;
+        Assert.All(app.Models.Values, m => Assert.True(m.Disabled));
+        Assert.Equal(262144, app.Models["qwen4-max"].MaxOutputTokens);
+        Assert.True(app.Models["qwen4-max"].Vision);
+        Assert.False(app.Models["glm-5.3"].Vision);
+        foreach (var file in Directory.GetFiles(dir.Path, "*", SearchOption.AllDirectories))
+            Assert.DoesNotContain("YOUR_API_KEY", File.ReadAllText(file));
+    }
     [Fact]
     public void A_pasted_key_is_saved_to_the_key_file_as_in_add_provider()
     {

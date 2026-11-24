@@ -14,6 +14,60 @@ static class Dialogs
         actionKeys is not null && !key.IsCtrl && !key.IsAlt && key.AsRune.Value is var rune and < 128
         && actionKeys.TryGetValue(char.ToLowerInvariant((char)rune), out var action) ? action : null;
 
+    // ---- running a dialog
+
+    /// <summary>The modal dialogs that are open, innermost last, with their text fields. Only the UI thread touches it.</summary>
+    static readonly List<(View? Dialog, IReadOnlyList<TextField> Fields)> OpenDialogs = [];
+
+    /// <summary>Whether a modal dialog is open (a paste then belongs to it, never to the chat input behind it).</summary>
+    public static bool AnyOpen => OpenDialogs.Count > 0;
+
+    /// <summary>
+    /// Runs a modal dialog. The first of <paramref name="fields"/> gets the focus once the dialog is running (focus set before then ends on the
+    /// default button), and pasted text goes to the focused field.
+    /// </summary>
+    public static void Run(IApplication app, Dialog dialog, params TextField[] fields)
+    {
+        var entry = (Dialog: (View?)dialog, Fields: (IReadOnlyList<TextField>)fields);
+        OpenDialogs.Add(entry);
+        if (fields.Length > 0)
+        {
+            int tries = 0;
+            app.AddTimeout(TimeSpan.FromMilliseconds(10), () =>
+            {
+                if (fields[0].HasFocus || ++tries > 50) return false;
+                fields[0].SetFocus();
+                return !fields[0].HasFocus;
+            });
+        }
+        try { app.Run(dialog); }
+        finally { OpenDialogs.Remove(entry); }
+    }
+
+    /// <summary>
+    /// A paste while a dialog is open: its focused text field takes the text (on one line), or its first field when none has the focus; a
+    /// dialog without a field swallows it. False when no dialog is open, so the chat input may take it.
+    /// </summary>
+    public static bool HandlePaste(string? text)
+    {
+        if (OpenDialogs.Count == 0) return false;
+        var fields = OpenDialogs[^1].Fields;
+        if (string.IsNullOrEmpty(text) || fields.Count == 0) return true;
+        var field = fields.FirstOrDefault(f => f.HasFocus) ?? fields[0];
+        string line = text.ReplaceLineEndings(" ").Trim('\r', '\n');
+        int at = Math.Clamp(field.InsertionPoint, 0, field.Text.Length);
+        field.Text = field.Text.Insert(at, line);
+        field.InsertionPoint = at + line.Length;
+        return true;
+    }
+
+    /// <summary>Brackets around a text field, so an empty one still looks like a field to type in.</summary>
+    internal static void Bracket(View dialog, TextField field)
+    {
+        dialog.Add(new Label { Text = "[", X = Pos.Left(field) - 1, Y = Pos.Top(field), HotKeySpecifier = NoHotKey.Specifier });
+        dialog.Add(new Label { Text = "]", X = Pos.Right(field), Y = Pos.Top(field), HotKeySpecifier = NoHotKey.Specifier });
+    }
+
     public static (string Action, int Index)? Pick(IApplication app, string title, string help, IReadOnlyList<string> items,
         IReadOnlyDictionary<char, string>? actionKeys = null, int selected = 0)
     {
@@ -37,7 +91,7 @@ static class Dialogs
         };
         dialog.Add(label, list);
         list.SetFocus();
-        app.Run(dialog);
+        Run(app, dialog);
         return result;
     }
 
@@ -58,7 +112,7 @@ static class Dialogs
         string? result = null;
         using var dialog = new Dialog { Title = title, Width = Dim.Percent(70), Height = 7 };
         var label = new Label { Text = prompt, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
-        var field = new TextField { Text = initial, X = 0, Y = 1, Width = Dim.Fill(), Secret = secret };
+        var field = new TextField { Text = initial, X = 1, Y = 1, Width = Dim.Fill(1), Secret = secret };
         field.KeyDown += (_, key) =>
         {
             if (key != Key.Enter) return;
@@ -71,10 +125,11 @@ static class Dialogs
         var cancel = new Button { Text = "Cancel" };
         cancel.Accepting += (_, e) => { e.Handled = true; dialog.RequestStop(); };
         dialog.Add(label, field);
+        Bracket(dialog, field);
         dialog.AddButton(ok);
         dialog.AddButton(cancel);
-        field.SetFocus();
-        app.Run(dialog);
+
+        Run(app, dialog, field);
         return result;
     }
 
@@ -122,7 +177,7 @@ static class Dialogs
             dialog.RequestStop();
             return false;
         });
-        app.Run(dialog);
+        Run(app, dialog);
         closed = true;
         if (!task.IsCompleted)
         {
@@ -135,7 +190,15 @@ static class Dialogs
 
     /// <summary>A question with buttons; the index of the button chosen, or null for Esc.</summary>
     public static int? Choose(IApplication app, string title, string message, params string[] buttons) =>
-        MessageBox.Query(app, title, message, buttons);
+        QueryBox(app, title, message, buttons);
+
+    static int? QueryBox(IApplication app, string title, string message, string[] buttons)
+    {
+        var entry = (Dialog: (View?)null, Fields: (IReadOnlyList<TextField>)[]);
+        OpenDialogs.Add(entry);
+        try { return MessageBox.Query(app, title, message, buttons); }
+        finally { OpenDialogs.Remove(entry); }
+    }
 
     public static bool Confirm(IApplication app, string title, string message, string yes) =>
         Choose(app, title, message, yes, "Cancel") == 0;

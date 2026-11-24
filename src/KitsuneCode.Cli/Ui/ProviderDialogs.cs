@@ -101,7 +101,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         string? path = Dialogs.Ask(app, "Import providers", "File path (opencode config format: opencode.json / .jsonc):");
         if (string.IsNullOrWhiteSpace(path)) return;
         OpencodeImportPlan plan;
-        try { plan = OpencodeImport.Parse(File.ReadAllText(path.Trim().Trim('"'))); }
+        try { plan = OpencodeImport.Parse(File.ReadAllText(OpencodeImport.CleanPath(path))); }
         catch (OpencodeImportException e) { say(e.Message); return; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { say($"Could not read the file: {e.Message}"); return; }
 
@@ -239,9 +239,10 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         {
             int y = 2 + i * 2;
             dialog.Add(new Label { Text = names[i] + (hints[i] is { } hint ? $"  [{hint}]" : ""), X = 0, Y = y, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier });
-            fields[i] = new TextField { X = 2, Y = y + 1, Width = 24 };
-            errors[i] = new Label { Text = "", X = 28, Y = y + 1, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
+            fields[i] = new TextField { X = 3, Y = y + 1, Width = 24 };
+            errors[i] = new Label { Text = "", X = 30, Y = y + 1, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
             dialog.Add(fields[i], errors[i]);
+            Dialogs.Bracket(dialog, fields[i]);
         }
         var add = new Button { Text = "Add", IsDefault = true };
         add.Accepting += (_, e) =>
@@ -257,8 +258,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         cancel.Accepting += (_, e) => { e.Handled = true; dialog.RequestStop(); };
         dialog.AddButton(add);
         dialog.AddButton(cancel);
-        fields[0].SetFocus();
-        app.Run(dialog);
+        Dialogs.Run(app, dialog, fields);
         return result;
     }
 

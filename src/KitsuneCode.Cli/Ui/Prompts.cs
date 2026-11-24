@@ -124,7 +124,7 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
         dialog.AddButton(cancel);
         // Cancelled by the run, or answered through kc answer: the dialog closes too.
         using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => dialog);
-        app.Run(dialog);
+        Dialogs.Run(app, dialog, [.. fields.Select(f => f.Control).OfType<TextField>()]);
         return result;
     }
 
