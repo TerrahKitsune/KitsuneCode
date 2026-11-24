@@ -165,6 +165,7 @@ public sealed partial class AgentSession : IDisposable
         {
             session.ReleaseClaim();
             services.Store.DeleteSession(info.Id);
+            services.Config.Paths.DeleteSessionLogs(info.Id);
             throw;
         }
         return session;
@@ -176,11 +177,13 @@ public sealed partial class AgentSession : IDisposable
     {
         var info = services.Store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
         if (parentId is not null) info.ParentId = parentId;
-        var session = new AgentSession(services, info, sink, [.. services.Store.Messages(sessionId)]) { ParentSessionId = parentId };
-        session.FilesRead.Restore(services.Store.FileReads(sessionId));
+        var session = new AgentSession(services, info, sink, []) { ParentSessionId = parentId };
+        // The history is read under the lock: another kc can't be appending to it meanwhile.
         session.Claim();
         try
         {
+            session._messages.AddRange(services.Store.Messages(sessionId));
+            session.FilesRead.Restore(services.Store.FileReads(sessionId));
             session.MarkInterrupted();
             session.Select(agent ?? info.LastAgent ?? services.Config.App.Defaults.Agent, model ?? info.LastModel, info.ReasoningEffort);
             session.InitContextEstimate();
@@ -218,8 +221,12 @@ public sealed partial class AgentSession : IDisposable
         _titleCancel?.Dispose();
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
         ReleaseClaim();
-        // A session in which nothing was ever sent is not kept.
-        if (_services.Store.GetSession(Id) is { Started: false }) _services.Store.DeleteSession(Id);
+        // A session in which nothing was ever sent is not kept, nor is its log folder.
+        if (_services.Store.GetSession(Id) is { Started: false })
+        {
+            _services.Store.DeleteSession(Id);
+            _services.Config.Paths.DeleteSessionLogs(Id);
+        }
     }
 
     /// <summary>Emits a notice for the user (shown in the UI, on stderr headless) and logs it.</summary>

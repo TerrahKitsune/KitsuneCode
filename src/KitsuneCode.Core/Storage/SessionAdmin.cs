@@ -24,12 +24,16 @@ public sealed class SessionAdmin(KitsunePaths paths, ISessionStore store)
         if (SessionLock.Refusal(paths, store, id) is { } refusal) throw new SessionLockedException(refusal);
     }
 
-    /// <summary>Deletes a session and returns what it was.</summary>
+    /// <summary>Takes the session's lock for the duration of a change, so no kc can open it between the check and the change.</summary>
+    SessionLock Hold(string id) =>
+        SessionLock.TryAcquire(paths.SessionLogDir(id)) ?? throw new SessionLockedException(SessionLock.OpenElsewhere(id, store.GetSession(id)?.LivePid));
+
+    /// <summary>Deletes a session, its log folder (log, full tool outputs, images) and what only it used, and returns what it was.</summary>
     public SessionInfo Delete(string id)
     {
         var session = Get(id);
-        RefuseIfOpen(id);
-        store.DeleteSession(id);
+        using (Hold(id)) store.DeleteSession(id);
+        paths.DeleteSessionLogs(id);
         return session;
     }
 
@@ -38,7 +42,7 @@ public sealed class SessionAdmin(KitsunePaths paths, ISessionStore store)
     {
         string target = ExistingFolder(folder);
         var session = Get(id);
-        RefuseIfOpen(id);
+        using var held = Hold(id);
         session.Folder = target;
         session.LivePid = null;
         store.UpdateSession(session);
@@ -60,8 +64,10 @@ public sealed class SessionAdmin(KitsunePaths paths, ISessionStore store)
         var skipped = new List<string>();
         foreach (var session in store.ListSessions(folder))
         {
-            if (SessionLock.Refusal(paths, store, session.Id) is not null) { skipped.Add(session.Id); continue; }
-            store.DeleteSession(session.Id);
+            SessionLock? held = SessionLock.TryAcquire(paths.SessionLogDir(session.Id));
+            if (held is null) { skipped.Add(session.Id); continue; }
+            using (held) store.DeleteSession(session.Id);
+            paths.DeleteSessionLogs(session.Id);
             deleted++;
         }
         return (deleted, skipped);

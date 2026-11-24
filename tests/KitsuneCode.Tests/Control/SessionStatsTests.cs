@@ -25,13 +25,24 @@ public class SessionStatsTests
                 new ToolCallPart { CallId = "1", Tool = "bash", Status = ToolStatus.Error, Ms = 20 },
                 new ToolCallPart { CallId = "2", Tool = "bash", Status = ToolStatus.Denied },
                 new ToolCallPart { CallId = "3", Tool = "read", Status = ToolStatus.Ok },
-                new CompactionPart { Trigger = "auto", Summary = "s" },
             },
+        });
+        // A compaction marker is an assistant message too, but not a model step or a reply.
+        h.Store.AppendMessage(new Message
+        {
+            SessionId = session.Id, Role = Role.Assistant, AgentHash = "", Model = new ModelRef("", "", ""), Finish = "stop", State = MessageState.Complete,
+            Parts = { new CompactionPart { Trigger = "auto", Summary = "s" } },
+        });
+        // A reply that never finished is not an answer.
+        h.Store.AppendMessage(new Message
+        {
+            SessionId = session.Id, Role = Role.Assistant, AgentHash = "", Model = new ModelRef("", "", ""), State = MessageState.Incomplete,
+            Parts = { new TextPart { Text = "cut off" } },
         });
 
         var stats = new SessionControl(h.Paths, h.Store).Stats(session.Id);
-        Assert.Equal((1, 1, 3, 2), (stats.Turns, stats.SyntheticMessages, stats.Steps, stats.Replies));
-        Assert.Equal(new Dictionary<string, int> { ["length"] = 1, ["stop"] = 1, ["tool_calls"] = 1 }, stats.Finishes);
+        Assert.Equal((1, 1, 4, 2), (stats.Turns, stats.SyntheticMessages, stats.Steps, stats.Replies));
+        Assert.Equal(new Dictionary<string, int> { ["length"] = 1, ["stop"] = 2, ["tool_calls"] = 1 }, stats.Finishes);
         Assert.Equal((2, 1, 1), (stats.Tools["bash"].Calls, stats.Tools["bash"].Errors, stats.Tools["bash"].Denials));
         Assert.Equal((1, 0, 0), (stats.Tools["read"].Calls, stats.Tools["read"].Errors, stats.Tools["read"].Denials));
         Assert.Equal((200L, 100L), (stats.Tokens.Prompt, stats.Tokens.LargestPrompt));

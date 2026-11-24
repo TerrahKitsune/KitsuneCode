@@ -11,7 +11,7 @@ public enum PermissionAnswer { AllowOnce, AlwaysAllow, Deny }
 /// A tool call that needs the user's approval, and why. <paramref name="Remembers"/> is what "Always allow" will remember;
 /// <paramref name="Places"/> are the paths outside the working folder (and redirect targets that can't be checked) that made it ask.
 /// </summary>
-public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null, IReadOnlyList<string>? Places = null, bool PowerShell = false);
+public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null, IReadOnlyList<string>? Places = null, bool PowerShell = false, string? WorkingFolder = null);
 
 /// <summary>Asks the user about a call whose permission is <c>ask</c>.</summary>
 public interface IPermissionPrompt

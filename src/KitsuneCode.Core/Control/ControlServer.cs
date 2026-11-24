@@ -88,13 +88,13 @@ public sealed class ControlServer : IDisposable
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
             {
                 timeout.CancelAfter(RequestTimeout);
-                line = await reader.ReadLineAsync(timeout.Token);
+                line = await ReadLimitedLineAsync(reader, timeout.Token);
             }
             if (line is null) return;
             JsonObject? request;
             try { request = JsonNode.Parse(line) as JsonObject; }
             catch (JsonException) { request = null; }
-            if (request?["cmd"]?.GetValue<string>() is not { } command)
+            if (request?["cmd"] is not JsonValue commandNode || !commandNode.TryGetValue<string>(out var command))
             {
                 await Reply(writer, ControlProtocol.Error("The request is not a JSON object with a cmd."));
                 return;
@@ -120,6 +120,26 @@ public sealed class ControlServer : IDisposable
             lock (_gate) _open.Remove(server);
             server.Dispose();
         }
+    }
+
+    const int MaxRequestChars = 1_000_000;
+    const int MaxFollowerBacklog = 10_000;
+
+    /// <summary>
+    /// A line of the request, at most <see cref="MaxRequestChars"/> long; null when the client sent more (the connection is dropped: a pipe has no buffer,
+    /// and an answer to a client that is still writing would wait for it for ever) or nothing.
+    /// </summary>
+    static async Task<string?> ReadLimitedLineAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        var line = new System.Text.StringBuilder();
+        var one = new char[1];
+        while (await reader.ReadAsync(one.AsMemory(), cancellationToken) == 1)
+        {
+            if (one[0] == '\n') return line.ToString();
+            if (line.Length >= MaxRequestChars) return null;
+            line.Append(one[0]);
+        }
+        return line.Length == 0 ? null : line.ToString();
     }
 
     /// <summary>The reply, what to run after it has been written, and what to run when the request is over however it ended.</summary>
@@ -231,7 +251,8 @@ public sealed class ControlServer : IDisposable
 
     async Task FollowEventsAsync(StreamReader reader, StreamWriter writer)
     {
-        var channel = Channel.CreateUnbounded<string>();
+        // A follower that reads slower than the session writes loses the oldest events instead of growing the session's memory for good.
+        var channel = Channel.CreateBounded<string>(new BoundedChannelOptions(MaxFollowerBacklog) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
         var done = new TaskCompletionSource();
         lock (_gate)
         {

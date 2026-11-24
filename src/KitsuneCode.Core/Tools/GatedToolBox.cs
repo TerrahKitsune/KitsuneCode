@@ -115,7 +115,7 @@ public sealed class GatedToolBox(
         if (!controlsSessions && keys.All(_session.IsAlwaysAllowed)) return null;
         string? remembers = command is null ? null
             : string.Join(", ", prefixes.Select(p => $"`{p}`")) + (places.Count > 0 ? $" for {string.Join(", ", places)}" : "");
-        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason, remembers, places, powershell), cancellationToken))
+        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason, remembers, places, powershell, context.WorkingFolder), cancellationToken))
         {
             case PermissionAnswer.AlwaysAllow:
                 foreach (var key in keys) _session.AlwaysAllow(key);

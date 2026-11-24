@@ -11,7 +11,11 @@ static partial class SchemaMigrator
         Run(db, "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
         using var tx = db.BeginTransaction(deferred: false);
         int current = Scalar(db, "SELECT coalesce(max(version), 0) FROM schema_version");
-        foreach (var (version, sql) in Scripts().Where(s => s.Version > current))
+        var scripts = Scripts().ToList();
+        // A database a newer kc has changed is not one this kc may write to.
+        if (scripts.Count > 0 && current > scripts.Max(s => s.Version))
+            throw new InvalidOperationException($"The session database is from a newer kc (schema version {current}); this kc knows up to {scripts.Max(s => s.Version)}. Update kc.");
+        foreach (var (version, sql) in scripts.Where(s => s.Version > current))
         {
             Run(db, sql);
             Run(db, $"INSERT INTO schema_version (version) VALUES ({version})");

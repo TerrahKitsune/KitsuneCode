@@ -25,6 +25,18 @@ public class SqliteSessionStoreTests
         Assert.Equal("1,2,3,4,5,6,7,8,9", command.ExecuteScalar());
     }
 
+    /// <summary>Makes a session look two hours old, past the grace an abandoned-session sweep gives a new one.</summary>
+    static void Age(TempDir dir, string id)
+    {
+        using var connection = new SqliteConnection($"Data Source={dir.Combine("sessions.db")};Pooling=false");
+        connection.Open();
+        using var update = connection.CreateCommand();
+        update.CommandText = "UPDATE sessions SET created_at = $created WHERE id = $id";
+        update.Parameters.AddWithValue("$created", KitsuneCode.Core.Timestamps.Utc(DateTimeOffset.UtcNow.AddHours(-2)));
+        update.Parameters.AddWithValue("$id", id);
+        update.ExecuteNonQuery();
+    }
+
     static void SetLivePid(SqliteSessionStore store, string id, int pid)
     {
         var session = store.GetSession(id)!;
@@ -47,13 +59,90 @@ public class SqliteSessionStoreTests
         SetLivePid(store, "abandoned", dead);
         SetLivePid(store, "used", dead);
         SetLivePid(store, "live", Environment.ProcessId);
+        foreach (var id in new[] { "abandoned", "live", "used", "unclaimed" }) Age(dir, id);
 
-        Assert.Equal(1, store.DeleteAbandonedSessions());
+        Assert.Equal(2, store.DeleteAbandonedSessions()); // "abandoned" and "unclaimed": no live process at all
         Assert.Null(store.GetSession("abandoned"));
         Assert.NotNull(store.GetSession("live"));
         Assert.NotNull(store.GetSession("used"));
-        Assert.NotNull(store.GetSession("unclaimed"));
+        Assert.Null(store.GetSession("unclaimed"));
         Assert.Equal(0, store.DeleteAbandonedSessions());
+    }
+
+    [Fact]
+    public void A_session_that_was_created_a_moment_ago_is_left_to_whoever_is_creating_it_and_a_folder_note_does_not_keep_one_alive()
+    {
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        store.CreateSession(new SessionInfo { Id = "new", Folder = dir.Path });
+        store.CreateSession(new SessionInfo { Id = "noted", Folder = dir.Path });
+        store.SaveAgentSnapshot("noted", new("abc", "build", "{}"));
+        store.AppendMessage(new Message { SessionId = "noted", Role = Role.User, Synthetic = true, Source = "working folder", AgentHash = "abc", Model = Local, Parts = { new TextPart { Text = "Working folder changed." } } });
+        Age(dir, "noted");
+
+        Assert.Equal(1, store.DeleteAbandonedSessions());
+
+        Assert.NotNull(store.GetSession("new"));
+        Assert.Null(store.GetSession("noted"));
+    }
+
+    [Fact]
+    public void A_database_from_a_newer_kc_is_refused_and_not_left_open()
+    {
+        using var dir = new TempDir();
+        string path = dir.Combine("sessions.db");
+        using (new SqliteSessionStore(path)) { }
+        using (var connection = new SqliteConnection($"Data Source={path};Pooling=false"))
+        {
+            connection.Open();
+            using var insert = connection.CreateCommand();
+            insert.CommandText = "INSERT INTO schema_version (version) VALUES (9999)";
+            insert.ExecuteNonQuery();
+        }
+
+        var error = Assert.Throws<InvalidOperationException>(() => new SqliteSessionStore(path));
+
+        Assert.Contains("newer kc", error.Message);
+        File.Delete(path); // the failed open released the file
+    }
+
+    [Fact]
+    public void Deleting_a_session_removes_the_agent_snapshots_nothing_else_uses()
+    {
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        foreach (var id in new[] { "a", "b" }) store.CreateSession(new SessionInfo { Id = id, Folder = dir.Path });
+        store.SaveAgentSnapshot("a", new("shared", "build", "{\"systemPrompt\":\"x\"}"));
+        store.SaveAgentSnapshot("b", new("shared", "build", "{\"systemPrompt\":\"x\"}"));
+        store.SaveAgentSnapshot("a", new("only-a", "plan", "{\"systemPrompt\":\"y\"}"));
+
+        store.DeleteSession("a");
+        Assert.Equal(["shared"], store.AgentSnapshots("b").Select(s => s.Hash));
+        store.DeleteSession("b");
+
+        using var connection = new SqliteConnection($"Data Source={dir.Combine("sessions.db")};Pooling=false");
+        connection.Open();
+        using var count = connection.CreateCommand();
+        count.CommandText = "SELECT count(*) FROM agent_snapshots";
+        Assert.Equal(0L, count.ExecuteScalar());
+    }
+
+    [Fact]
+    public void Moving_a_projects_sessions_leaves_the_unstarted_ones_alone()
+    {
+        using var dir = new TempDir();
+        string target = dir.Combine("target");
+        Directory.CreateDirectory(target);
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        store.CreateSession(new SessionInfo { Id = "started", Folder = dir.Path });
+        store.CreateSession(new SessionInfo { Id = "unstarted", Folder = dir.Path });
+        store.SaveAgentSnapshot("started", new("abc", "build", "{}"));
+        store.AppendMessage(new Message { SessionId = "started", Role = Role.User, AgentHash = "abc", Model = Local, Parts = { new TextPart { Text = "hi" } } });
+
+        Assert.Equal(1, store.MoveFolder(dir.Path, target));
+
+        Assert.Equal(Folders.Normalize(target), store.GetSession("started")!.Folder);
+        Assert.Equal(Folders.Normalize(dir.Path), store.GetSession("unstarted")!.Folder);
     }
 
     [Fact]

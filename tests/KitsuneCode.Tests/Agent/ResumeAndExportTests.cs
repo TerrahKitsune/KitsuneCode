@@ -6,6 +6,7 @@ using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Export;
 using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
 
@@ -181,5 +182,41 @@ public class ResumeAndExportTests
         Assert.Contains($"Moved session {id}", Kc("sessions", "move", id, work));
         Assert.Contains("Deleted session", Kc("sessions", "delete", id));
         Assert.Contains("No sessions.", Kc("sessions", "--all"));
+    }
+
+    static IEnumerable<string> PropertyNames(JsonNode? node) => node switch
+    {
+        // What a tool was given is the model's, not the format's.
+        JsonObject o => o.SelectMany(p => (p.Key == "input" ? [] : PropertyNames(p.Value)).Prepend(p.Key)),
+        JsonArray a => a.SelectMany(PropertyNames),
+        _ => [],
+    };
+
+    [Fact]
+    public async Task Every_field_of_an_export_is_in_the_format_document_and_so_is_every_kind_of_part()
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "KitsuneCode.sln"))) root = Path.GetDirectoryName(root);
+        if (root is null) Assert.Skip("The source folder isn't next to the test run.");
+        string document = File.ReadAllText(Path.Combine(root, "docs", "export-format.md"));
+
+        using var h = new SessionHarness();
+        h.Tools.Add(new GlobTool());
+        h.Provider.Reply(new ToolCallBegun(0, "c1", "glob"), new ToolCallArguments(0, """{"pattern":"*.md"}"""), new CallFinished("tool_calls", new ProviderUsage(50, 5, 7, null, null, null)))
+            .Text("found nothing").Text("SUMMARY");
+        using var session = h.NewSession("build");
+        await session.RunAsync("find markdown", CancellationToken.None);
+        await session.CompactAsync("manual", CancellationToken.None);
+        h.Store.AddUsage(new UsageRecord { SessionId = session.Id, Model = new ModelRef("local", "llama", "local"), AgentHash = "x", Purpose = "title", Finish = "stop" });
+        var assistant = h.Store.Messages(session.Id).Last(m => m.Role == Role.Assistant);
+        assistant.Parts.Add(new ImagePart { Image = new ToolImage("p.png", "image/png", 1, 1, 1) });
+        var export = SessionExporter.Export(h.Store, session.Id);
+
+        var missing = PropertyNames(export["messages"]).Concat(PropertyNames(export["auxiliaryCalls"])).Concat(PropertyNames(export["session"]))
+            .Concat(export.Select(p => p.Key)).Distinct().Where(name => !document.Contains($"\"{name}\"")).ToList();
+        Assert.Empty(missing);
+        foreach (var type in new[] { "text", "reasoning", "tool", "image", "compaction" }) Assert.Contains($"\"type\": \"{type}\"", document);
+        foreach (var status in new[] { "ok", "error", "denied", "running" }) Assert.Contains(status, document);
+        Assert.DoesNotContain("tool_calls | length | error", document);
     }
 }

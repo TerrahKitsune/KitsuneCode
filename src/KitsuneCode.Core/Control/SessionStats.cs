@@ -38,6 +38,9 @@ public sealed class SessionStats
     /// <summary>Time spent in model calls and tool calls, in milliseconds (waiting for the user between them is not counted).</summary>
     public long ActiveMs { get; init; }
 
+    /// <summary>Hours, minutes and seconds, the hours not stopping at a day.</summary>
+    static string Duration(TimeSpan span) => $"{(long)span.TotalHours:00}:{span.Minutes:00}:{span.Seconds:00}";
+
     public sealed record ToolStats(int Calls, int Errors, int Denials);
 
     /// <summary>Token totals over the conversation's model calls (not the title call); <paramref name="LargestPrompt"/> is the biggest single prompt.</summary>
@@ -72,8 +75,10 @@ public sealed class SessionStats
                 else turns++;
                 continue;
             }
-            steps++;
-            if (!message.ToolCalls.Any()) replies++;
+            // A compaction marker is not a model step, and a reply that never finished is not an answer.
+            bool marker = message.Parts.Any(p => p is CompactionPart);
+            if (!marker) steps++;
+            if (!marker && message.State == MessageState.Complete && !message.ToolCalls.Any()) replies++;
             if (message.Finish is { Length: > 0 } finish) Count(finishes, finish);
             foreach (var part in message.Parts)
             {
@@ -160,7 +165,7 @@ public sealed class SessionStats
         text.AppendLine($"  compactions: {Compactions}{(CompactionsByTrigger.Count > 0 ? $" ({Pairs(CompactionsByTrigger)})" : "")}");
         text.AppendLine($"  kc messages: {Pairs(KcMessages)}");
         if (Start is { } start && End is { } end)
-            text.AppendLine($"  time:        {Timestamps.Local(start)} to {Timestamps.Local(end)}, {TimeSpan.FromMilliseconds(ActiveMs):hh\\:mm\\:ss} active");
+            text.AppendLine($"  time:        {Timestamps.Local(start)} to {Timestamps.Local(end)}, {Duration(TimeSpan.FromMilliseconds(ActiveMs))} active");
         text.AppendLine("  tools:");
         if (Tools.Count == 0) text.AppendLine("    none");
         foreach (var (name, t) in Tools)

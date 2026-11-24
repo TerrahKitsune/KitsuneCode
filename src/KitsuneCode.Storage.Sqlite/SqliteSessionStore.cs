@@ -20,9 +20,17 @@ public sealed class SqliteSessionStore : ISessionStore
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
-        _db.Open();
-        Exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-        SchemaMigrator.Migrate(_db);
+        try
+        {
+            _db.Open();
+            Exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+            SchemaMigrator.Migrate(_db);
+        }
+        catch
+        {
+            _db.Dispose(); // a store that can't be opened must not keep the file open
+            throw;
+        }
     }
 
     public void Dispose() => _db.Dispose();
@@ -100,7 +108,12 @@ public sealed class SqliteSessionStore : ISessionStore
 
     public void DeleteSession(string id)
     {
-        lock (_gate) Exec("DELETE FROM sessions WHERE id = $id", ("$id", id));
+        lock (_gate)
+        {
+            Exec("DELETE FROM sessions WHERE id = $id", ("$id", id));
+            // The agent snapshots hold full system prompts; one that no session uses any more goes too.
+            Exec("DELETE FROM agent_snapshots WHERE hash NOT IN (SELECT hash FROM session_agents)");
+        }
     }
 
     public IReadOnlyList<string> UserPrompts(string folder, int limit)
@@ -128,7 +141,8 @@ public sealed class SqliteSessionStore : ISessionStore
     public int MoveFolder(string oldFolder, string newFolder)
     {
         lock (_gate)
-            return Exec("UPDATE sessions SET folder = $folder, folder_key = $key WHERE folder_key = $old",
+            // Only started sessions: an unstarted one may be open in a kc whose lock nobody checked.
+            return Exec("UPDATE sessions SET folder = $folder, folder_key = $key WHERE folder_key = $old AND started = 1",
                 ("$folder", Folders.Normalize(newFolder)), ("$key", Folders.Key(newFolder)), ("$old", Folders.Key(oldFolder)));
     }
 
@@ -136,8 +150,11 @@ public sealed class SqliteSessionStore : ISessionStore
     {
         lock (_gate)
         {
-            var abandoned = Query("SELECT s.id, s.live_pid FROM sessions s WHERE s.started = 0 AND s.live_pid IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)",
-                r => (Id: r.GetString(0), Pid: r.GetInt32(1))).Where(s => !IsRunning(s.Pid)).ToList();
+            // Never started (the flag is the truth: a note about the folder is a message too), and either with no live process or with one that is gone.
+            // An hour's grace keeps a session that another kc is just creating.
+            string cutoff = Timestamps.Utc(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+            var abandoned = Query("SELECT s.id, s.live_pid FROM sessions s WHERE s.started = 0 AND s.created_at < $cutoff",
+                r => (Id: r.GetString(0), Pid: r.IsDBNull(1) ? (int?)null : r.GetInt32(1)), ("$cutoff", cutoff)).Where(s => s.Pid is not { } pid || !IsRunning(pid)).ToList();
             foreach (var session in abandoned) Exec("DELETE FROM sessions WHERE id = $id", ("$id", session.Id));
             return abandoned.Count;
         }
@@ -277,12 +294,13 @@ public sealed class SqliteSessionStore : ISessionStore
                 State = Enum.Parse<MessageState>(r.GetString(9), ignoreCase: true), Synthetic = r.GetInt32(10) != 0,
                 Finish = Str(r, 11), Error = Str(r, 12), Source = Str(r, 13), SubagentId = Str(r, 14),
             }, ("$s", sessionId), ("$all", all));
+            // Another process may append between this statement and the one before: the parts of a message the first one didn't see are not ours to read.
             var byId = messages.ToDictionary(m => m.Id);
             foreach (var (messageId, part) in Query("""
                 SELECT p.message_id, p.id, p.kind, p.text, p.data FROM parts p JOIN messages m ON m.id = p.message_id
                 WHERE m.session_id = $s AND ($all = 1 OR m.subagent_id IS NULL) ORDER BY m.seq, p.seq
                 """, r => (r.GetString(0), PartCodec.Decode(r.GetString(1), r.GetString(2), r.GetString(3), Str(r, 4))), ("$s", sessionId), ("$all", all)))
-                byId[messageId].Parts.Add(part);
+                if (byId.TryGetValue(messageId, out var owner)) owner.Parts.Add(part);
             return messages;
         }
     }

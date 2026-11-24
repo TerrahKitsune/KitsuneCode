@@ -38,14 +38,30 @@ public static class ControlClient
         return reply;
     }
 
-    /// <summary>Sends one request and returns the reply; a refusal is a <see cref="SessionException"/>.</summary>
-    public static async Task<JsonObject> RequestAsync(string sessionId, JsonObject request, CancellationToken cancellationToken)
+    /// <summary>How long a session may take to answer a request that doesn't wait for anything: a suspended kc must not hang the command.</summary>
+    public static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Sends one request and returns the reply; a refusal is a <see cref="SessionException"/>. The reply has <paramref name="replyTimeout"/>
+    /// (<see cref="ReplyTimeout"/> when null; <see cref="Timeout.InfiniteTimeSpan"/> for a request that waits for the session).
+    /// </summary>
+    public static async Task<JsonObject> RequestAsync(string sessionId, JsonObject request, CancellationToken cancellationToken, TimeSpan? replyTimeout = null)
     {
         await using var pipe = await ConnectAsync(sessionId, cancellationToken);
         using var writer = ControlProtocol.Writer(pipe);
         using var reader = ControlProtocol.Reader(pipe);
-        await writer.WriteLineAsync(request.ToJsonString());
-        return await ReadReplyAsync(reader, cancellationToken);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(replyTimeout ?? ReplyTimeout);
+        try
+        {
+            // A pipe has no buffer to speak of: even the write waits for a session that is not reading.
+            await writer.WriteLineAsync(request.ToJsonString().AsMemory(), limit.Token);
+            return await ReadReplyAsync(reader, limit.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new SessionException($"Session {sessionId} is open, but did not answer within {(replyTimeout ?? ReplyTimeout).TotalSeconds:0.##} seconds.");
+        }
     }
 
     public static async Task<SessionStatus> StatusAsync(string sessionId, CancellationToken cancellationToken)

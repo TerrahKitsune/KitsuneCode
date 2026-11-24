@@ -27,6 +27,13 @@ public sealed class KitsunePaths(string root)
 
     public string SessionLogDir(string sessionId) => Path.Combine(LogsDir, sessionId);
 
+    /// <summary>Removes a session's log folder: its log, the full tool outputs and the images. Best effort; the session's lock must have been released.</summary>
+    public void DeleteSessionLogs(string sessionId)
+    {
+        try { Directory.Delete(SessionLogDir(sessionId), recursive: true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     public static KitsunePaths ForUserProfile(string userProfile) =>
         new(Path.Combine(userProfile, ".config", "kitsunecode"));
 

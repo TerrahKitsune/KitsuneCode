@@ -31,7 +31,17 @@ static class ControlProtocol
 
     public static JsonObject Error(string message) => new() { ["ok"] = false, ["formatVersion"] = Version, ["error"] = message };
 
-    public static NamedPipeServerStream CreateServer(string sessionId) => new(
-        PipeName(sessionId), PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
-        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    /// <summary>Opens the pipe. Whatever stops that (a name too long, a name someone else holds, no permission) is an <see cref="IOException"/>.</summary>
+    public static NamedPipeServerStream CreateServer(string sessionId)
+    {
+        try
+        {
+            return new(PipeName(sessionId), PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or ArgumentException or PlatformNotSupportedException)
+        {
+            throw new IOException($"The control pipe of session {sessionId} could not be created: {e.Message}", e);
+        }
+    }
 }

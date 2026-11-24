@@ -138,7 +138,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         RequireLive(sessionId);
         var request = new JsonObject { ["cmd"] = "send", ["text"] = text, ["wait"] = true };
         if (timeout is { } t) request["timeoutMs"] = t.TotalMilliseconds;
-        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken));
+        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, Timeout.InfiniteTimeSpan));
     }
 
     /// <summary>Waits for the running turn to end or the session to ask for input; an idle session answers at once.</summary>
@@ -147,7 +147,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         RequireLive(sessionId);
         var request = new JsonObject { ["cmd"] = "wait" };
         if (timeout is { } t) request["timeoutMs"] = t.TotalMilliseconds;
-        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken));
+        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, Timeout.InfiniteTimeSpan));
     }
 
     /// <summary>What the session is waiting for the user to answer, oldest first.</summary>

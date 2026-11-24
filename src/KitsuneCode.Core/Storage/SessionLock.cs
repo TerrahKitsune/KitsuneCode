@@ -43,15 +43,20 @@ public sealed class SessionLock : IDisposable
     public static bool IsHeld(string sessionLogDir)
     {
         string path = FilePath(sessionLogDir);
-        if (!File.Exists(path)) return false;
-        try
+        for (int attempt = 1; ; attempt++)
         {
-            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            return false;
+            if (!File.Exists(path)) return false;
+            try
+            {
+                using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                return false;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            // Another probe holds the file for an instant too, and must not make a free session look taken.
+            catch (IOException) when (attempt < ProbeRetries) { Thread.Sleep(ProbeRetryDelay); }
+            catch (IOException) { return true; }
         }
-        catch (FileNotFoundException) { return false; }
-        catch (DirectoryNotFoundException) { return false; }
-        catch (IOException) { return true; }
     }
 
     /// <summary>The refusal text for a session that is open elsewhere, or null when its lock is free.</summary>

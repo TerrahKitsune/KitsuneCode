@@ -163,7 +163,7 @@ public sealed class PendingInput
             {
                 ["tool"] = request.Tool, ["reason"] = request.Reason, ["remembers"] = request.Remembers,
                 ["places"] = new JsonArray([.. (request.Places ?? []).Select(p => (JsonNode?)p)]), ["powershell"] = request.PowerShell,
-                ["text"] = PermissionText.Describe(request.Tool, request.Input, Directory.GetCurrentDirectory()),
+                ["text"] = PermissionText.Describe(request.Tool, request.Input, request.WorkingFolder ?? Directory.GetCurrentDirectory()),
                 ["input"] = request.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(request.Input.GetRawText()),
             };
             return owner.AskAsync(PendingInfo.Permission, details, window is null ? null : ct => window.AskAsync(request, ct),
