@@ -13,7 +13,7 @@ namespace KitsuneCode.Cli.Ui;
 /// </summary>
 sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient http, Action<string> say, Action changed)
 {
-    static readonly Dictionary<char, string> ProviderKeys = new() { ['a'] = "add", ['r'] = "remove" };
+    static readonly Dictionary<char, string> ProviderKeys = new() { ['a'] = "add", ['r'] = "remove", ['i'] = "import" };
     static readonly Dictionary<char, string> ModelKeys = new() { ['a'] = "add", ['r'] = "remove", ['e'] = "enable", ['d'] = "disable", ['l'] = "list" };
     const string AddRow = "+ Add a provider";
     const string AddModelRow = "+ Add a model by id";
@@ -46,9 +46,10 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
             var names = app_.Providers.Keys.Order(StringComparer.Ordinal).ToList();
             var rows = names.Select(n => $"{n,-16} {(app_.Providers[n].Type == ProviderType.Anthropic ? "anthropic" : "openai"),-10} {app_.Providers[n].BaseUrl}  ({Path.GetFileName(app_.ProviderFiles[n])}{(app_.ProviderFiles[n].EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : "")}, {app_.Models.Count(m => m.Value.Provider == n)} models)")
                 .Append(AddRow).ToList();
-            var pick = Dialogs.Pick(app, "Providers", "Enter opens a provider · a adds one · r removes the picked one · Esc closes", rows, ProviderKeys, selected);
+            var pick = Dialogs.Pick(app, "Providers", "Enter opens a provider · a adds one · i imports from an opencode config · r removes the picked one · Esc closes", rows, ProviderKeys, selected);
             if (pick is not var (action, index)) return;
             selected = index;
+            if (action == "import") { Import(); continue; }
             if (index == names.Count || action == "add") { AddProvider(); continue; }
             if (action == "remove")
             {
@@ -70,14 +71,70 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         var kind = type == 1 ? ProviderType.Anthropic : ProviderType.OpenAI;
         string? baseUrl = Dialogs.Ask(app, "Add provider", kind == ProviderType.Anthropic ? "Base URL (blank for Anthropic's):" : "Base URL (for example http://127.0.0.1:9931/v1):");
         if (baseUrl is null) return null;
-        string? key = Dialogs.Ask(app, "Add provider", "API key, or a {file:path} / {env:NAME} reference; blank for none. A pasted key is saved to providers/<name>.key and shown nowhere:", secret: true);
-        if (key is null) return null;
-        key = key.Trim();
-        bool reference = SecretRef.TryParse(key, out _);
-        if (!Try(() => _store.AddProvider(name.Trim(), kind, baseUrl.Trim(), reference ? key : null, !reference && key.Length > 0 ? key : null))) return null;
+        if (!AskKey(out var reference, out var pasted)) return null;
+        if (!Try(() => _store.AddProvider(name.Trim(), kind, baseUrl.Trim(), reference, pasted))) return null;
         say($"Added provider {name.Trim()}.");
         ShowList(name.Trim());
         return name.Trim();
+    }
+
+    /// <summary>The key, asked as add provider asks it: a reference, or the key itself to be saved to <c>providers/&lt;name&gt;.key</c>; blank for none. False when cancelled.</summary>
+    bool AskKey(out string? reference, out string? pasted)
+    {
+        reference = pasted = null;
+        string? key = Dialogs.Ask(app, "API key", "API key, or a {file:path} / {env:NAME} reference; blank for none. A pasted key is saved to providers/<name>.key and shown nowhere:", secret: true);
+        if (key is null) return false;
+        key = key.Trim();
+        if (SecretRef.TryParse(key, out _)) reference = key;
+        else if (key.Length > 0) pasted = key;
+        return true;
+    }
+
+    // ---- import from opencode
+
+    /// <summary>
+    /// <c>i</c> in the providers list: reads an opencode config (<c>opencode.json</c> / <c>.jsonc</c>) and offers each provider kc can speak, with
+    /// all its models. The file's own <c>apiKey</c> is never used: the key is asked for as in add provider.
+    /// </summary>
+    void Import()
+    {
+        string? path = Dialogs.Ask(app, "Import providers", "File path (opencode config format: opencode.json / .jsonc):");
+        if (string.IsNullOrWhiteSpace(path)) return;
+        OpencodeImportPlan plan;
+        try { plan = OpencodeImport.Parse(File.ReadAllText(path.Trim().Trim('"'))); }
+        catch (OpencodeImportException e) { say(e.Message); return; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { say($"Could not read the file: {e.Message}"); return; }
+
+        var summary = plan.Skipped.Select(s => $"Skipped {s}").ToList();
+        foreach (var provider in plan.Providers)
+        {
+            string name = provider.Name;
+            while (true)
+            {
+                string kind = provider.Type == ProviderType.Anthropic ? "anthropic" : "openai";
+                int? choice = Dialogs.Choose(app, "Import provider", $"{name}\n{kind}  {provider.BaseUrl}\n{provider.Models.Count} models", "Import", "Rename", "Skip");
+                if (choice is null or 2) { summary.Add($"Skipped {name}: not imported."); break; }
+                if (choice == 1)
+                {
+                    if (Dialogs.Ask(app, "Import provider", "Name (the file providers/<name>.json):", name) is { Length: > 0 } renamed) name = renamed.Trim();
+                    continue;
+                }
+                if (KitsunePaths.Existing(paths.ProvidersDir, name) is { } existing)
+                {
+                    say($"{Path.GetFileName(existing)} exists already; nothing is overwritten. Rename the provider or skip it.");
+                    continue;
+                }
+                if (!AskKey(out var reference, out var pasted)) { summary.Add($"Skipped {name}: no key given, not imported."); break; }
+                OpencodeImportResult? result = null;
+                if (Try(() => result = OpencodeImport.Apply(_store, paths, provider, name, reference, pasted,
+                        taken => Dialogs.Ask(app, "Import models", $"The model key '{taken}' is used by another model. Another key, or blank to skip it:", taken))))
+                    summary.Add($"Added {name}: {result!.Added.Count} models{(result.Skipped.Count > 0 ? $", skipped {result.Skipped.Count} ({string.Join(", ", result.Skipped)})" : "")}.");
+                else summary.Add($"Could not import {name}.");
+                break;
+            }
+        }
+        summary.Add("Reasoning options aren't imported (they don't map onto kc's levels): set them by hand with /providers or in the file.");
+        say(string.Join("\n", summary));
     }
 
     // ---- one provider's models
