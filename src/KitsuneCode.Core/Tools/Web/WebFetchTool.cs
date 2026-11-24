@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using HtmlAgilityPack;
@@ -11,7 +12,7 @@ namespace KitsuneCode.Core.Tools.Web;
 /// <c>https</c>; redirects are followed up to the limit of <paramref name="http"/>'s handler (see
 /// <see cref="CreateHttpClient"/>). Long results are cut by the gate like other tool output, with the full text saved.
 /// </summary>
-public sealed partial class WebFetchTool(HttpClient http) : ITool
+public sealed partial class WebFetchTool(HttpClient http, TimeSpan? timeout = null) : ITool
 {
     /// <summary>Pages larger than this are cut off before they are converted.</summary>
     public const int MaxDownloadBytes = 5 * 1024 * 1024;
@@ -26,6 +27,7 @@ public sealed partial class WebFetchTool(HttpClient http) : ITool
         Usage:
         - The url must start with http:// or https://.
         - Redirects are followed. The request times out after 30 seconds.
+        - Only public sites are reached: addresses on this machine or a private network (localhost, 192.168.x.x, 169.254.x.x) are refused.
         - HTML pages are converted to markdown; other text types (plain text, JSON, XML) are returned as they are.
         - Very long pages are cut, with the full text saved to a file you can read with the read and grep tools.
         - Use websearch, if it is offered, to find pages; use this tool to read one.
@@ -42,11 +44,51 @@ public sealed partial class WebFetchTool(HttpClient http) : ITool
         }
         """);
 
-    /// <summary>The client web tools use: redirects limited, a 30 second timeout.</summary>
-    public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = MaxRedirects, AutomaticDecompression = DecompressionMethods.All })
+    /// <summary>The client web tools use: redirects limited, a 30 second timeout, and connections only to public addresses (redirects included).</summary>
+    public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true, MaxAutomaticRedirections = MaxRedirects, AutomaticDecompression = DecompressionMethods.All,
+        ConnectCallback = ConnectToPublicAddressAsync,
+    })
     {
         Timeout = Timeout,
     };
+
+    /// <summary>Connects to a public address of the host. The address is the one checked, so a name that resolves elsewhere between check and connect gains nothing.</summary>
+    static async ValueTask<Stream> ConnectToPublicAddressAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+    {
+        string host = context.DnsEndPoint.Host;
+        var resolved = IPAddress.TryParse(host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(host, cancellationToken);
+        var allowed = resolved.Where(IsPublic).ToArray();
+        if (allowed.Length == 0)
+            throw new HttpRequestException($"{host} is on this machine or a private network; webfetch only reaches public sites.");
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(allowed, context.DnsEndPoint.Port, cancellationToken);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>False for loopback, private, link-local (cloud metadata included), shared, multicast and unspecified addresses.</summary>
+    public static bool IsPublic(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)) return false;
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            return !(address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast || (address.GetAddressBytes()[0] & 0xFE) == 0xFC);
+        var b = address.GetAddressBytes();
+        return !(b[0] == 0 || b[0] == 10 || b[0] >= 224
+            || (b[0] == 100 && b[1] is >= 64 and <= 127)
+            || (b[0] == 169 && b[1] == 254)
+            || (b[0] == 172 && b[1] is >= 16 and <= 31)
+            || (b[0] == 192 && b[1] == 168));
+    }
 
     public async Task<ToolResult> ExecuteAsync(System.Text.Json.JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
@@ -56,12 +98,15 @@ public sealed partial class WebFetchTool(HttpClient http) : ITool
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             return ToolResult.Error($"Only http and https URLs can be fetched: {url}");
 
+        // HttpClient.Timeout ends at the response headers; this one also covers a body that trickles in.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout ?? Timeout);
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             request.Headers.UserAgent.ParseAdd("KitsuneCode/1.0");
             request.Headers.Accept.ParseAdd("text/html,text/plain,application/json,application/xml;q=0.9,*/*;q=0.5");
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
             if (!response.IsSuccessStatusCode)
                 return ToolResult.Error($"{uri} returned HTTP {(int)response.StatusCode} {response.ReasonPhrase}.");
 
@@ -69,13 +114,14 @@ public sealed partial class WebFetchTool(HttpClient http) : ITool
             bool html = type is "text/html" or "application/xhtml+xml";
             if (!html && !IsText(type)) return ToolResult.Error($"{uri} is {(type.Length == 0 ? "of an unknown type" : type)}, not text, so it can't be read.");
 
-            string body = await ReadLimitedAsync(response, cancellationToken);
+            var (body, cut) = await ReadLimitedAsync(response, limit.Token);
             string text = html ? (format == "text" ? HtmlToText(body) : HtmlToMarkdown(body)) : body;
+            if (cut) text += $"\n\n(The page is larger than {MaxDownloadBytes / (1024 * 1024)} MB; only the start was downloaded.)";
             return new ToolResult(text.Length == 0 ? "(The page has no text.)" : text);
         }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return ToolResult.Error($"Fetching {uri} timed out after {Timeout.TotalSeconds:0} seconds.");
+            return ToolResult.Error($"Fetching {uri} timed out after {(timeout ?? Timeout).TotalSeconds:0.##} seconds.");
         }
         catch (HttpRequestException e)
         {
@@ -87,7 +133,7 @@ public sealed partial class WebFetchTool(HttpClient http) : ITool
         type.StartsWith("text/", StringComparison.OrdinalIgnoreCase) || type.EndsWith("+json") || type.EndsWith("+xml")
         || type is "application/json" or "application/xml" or "application/javascript";
 
-    static async Task<string> ReadLimitedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    static async Task<(string Text, bool Cut)> ReadLimitedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var buffer = new MemoryStream();
@@ -95,13 +141,14 @@ public sealed partial class WebFetchTool(HttpClient http) : ITool
         int read;
         while (buffer.Length < MaxDownloadBytes && (read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
             buffer.Write(chunk, 0, read);
+        bool cut = buffer.Length >= MaxDownloadBytes && await stream.ReadAsync(chunk.AsMemory(0, 1), cancellationToken) > 0;
         var encoding = Encoding.UTF8;
         if (response.Content.Headers.ContentType?.CharSet is { } charset)
         {
-            try { encoding = Encoding.GetEncoding(charset.Trim('"')); }
+            try { encoding = Text.LegacyEncodings.Get(charset.Trim('"')); }
             catch (ArgumentException) { }
         }
-        return encoding.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        return (encoding.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), cut);
     }
 
     /// <summary>The page as markdown, without scripts, styles and page furniture.</summary>

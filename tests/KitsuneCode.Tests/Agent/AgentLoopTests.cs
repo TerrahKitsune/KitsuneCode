@@ -47,6 +47,31 @@ public class AgentLoopTests
         Assert.Equal(["UsageReported", "ToolStarted", "ToolFinished", "TextDelta", "UsageReported", "RunDone"], kinds);
     }
 
+    sealed class TimingOutTool : ITool
+    {
+        public string Name => "echo";
+        public string Description => "Times out inside.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => throw new TaskCanceledException("the tool's own timeout");
+    }
+
+    [Fact]
+    public async Task A_tool_that_cancels_itself_gives_the_model_an_error_and_the_run_goes_on()
+    {
+        using var h = new SessionHarness();
+        h.Tools.Add(new TimingOutTool());
+        h.Provider.ToolCall("echo", "{}").Text("done");
+        using var session = h.NewSession();
+
+        var result = await session.RunAsync("go", CancellationToken.None);
+
+        Assert.Equal(("stop", 0), (result.Finish, result.ExitCode));
+        var call = Assert.Single(h.Store.Messages(session.Id)[1].ToolCalls);
+        Assert.Equal(ToolStatus.Error, call.Status);
+        Assert.Contains("cancelled", call.Output);
+        Assert.Single(h.Sink.Of<RunDone>());
+    }
+
     [Fact]
     public async Task System_prompt_includes_context_files_from_the_working_folder()
     {

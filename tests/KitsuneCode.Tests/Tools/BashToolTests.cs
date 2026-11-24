@@ -114,6 +114,20 @@ public class BashToolTests : IDisposable
         Assert.Equal("400000", lines[^1]);
     }
 
+    [Fact]
+    public async Task Spilled_output_that_is_then_truncated_points_the_model_at_the_whole_output()
+    {
+        var result = await Run(GitBash, new { command = "seq 1 400000" });
+        string spill = Path.Combine(_dir.Combine("log"), "tool-output", "c.full.txt");
+        Assert.Equal(spill, result.FullOutputPath);
+
+        var truncated = OutputTruncator.Apply(result, new OutputLimits(), _dir.Combine("log"), "c");
+        Assert.Equal(spill, truncated.FullOutputPath);
+        Assert.Contains(spill, truncated.Output);
+        Assert.Equal(400000, File.ReadAllLines(spill).Length);
+        Assert.False(File.Exists(Path.Combine(_dir.Combine("log"), "tool-output", "c.txt")));
+    }
+
     // Children of this test process that are Git's sleep.exe with the test durations.
     static async Task AssertNoSleepersAsync()
     {

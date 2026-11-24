@@ -841,6 +841,12 @@ public sealed partial class AgentSession : IDisposable
         {
             result = await _tools.RunAsync(call.Tool, call.Input, context, cancellationToken);
         }
+        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        {
+            // A timeout or cancellation inside the tool, not the run's: the model gets an error result and the run goes on.
+            Log.Write($"tool {call.Tool} was cancelled from within", e);
+            result = ToolResult.Error($"{call.Tool} was cancelled before it finished.");
+        }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Log.Write($"tool {call.Tool} threw", e);

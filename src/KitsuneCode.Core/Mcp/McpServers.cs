@@ -48,24 +48,47 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     /// <summary>Connects the servers whose tools the agent's <c>tools</c> map could match. Failures are recorded, not thrown.</summary>
     public async Task EnsureConnectedAsync(AgentConfig agent, Action<string> notice, CancellationToken cancellationToken)
     {
-        foreach (var server in _servers.Values.Where(s => s.State == McpServerState.NotStarted && Wanted(agent, s.Name)))
+        await _connecting.WaitAsync(cancellationToken);
+        try
         {
-            await ConnectAsync(server, agent.EnvRemove, cancellationToken);
-            if (server.State == McpServerState.Failed) notice($"MCP server {server.Name} failed to start: {server.Error}");
+            foreach (var server in _servers.Values.Where(s => s.State == McpServerState.NotStarted && Wanted(agent, s.Name)))
+            {
+                await ConnectAsync(server, agent.EnvRemove, cancellationToken);
+                if (server.State == McpServerState.Failed) notice($"MCP server {server.Name} failed to start: {server.Error}");
+            }
         }
+        finally { _connecting.Release(); }
     }
+
+    /// <summary>One connect at a time, so two callers can't start the same server twice.</summary>
+    readonly SemaphoreSlim _connecting = new(1, 1);
 
     public async Task<McpServerStatus> ReconnectAsync(string name, AgentConfig agent, CancellationToken cancellationToken)
     {
         var server = _servers.TryGetValue(name, out var s) ? s : throw new ArgumentException($"No MCP server named {name}.");
-        await server.DisposeClientAsync();
-        await ConnectAsync(server, agent.EnvRemove, cancellationToken);
+        await _connecting.WaitAsync(cancellationToken);
+        try
+        {
+            await server.DisposeClientAsync();
+            await ConnectAsync(server, agent.EnvRemove, cancellationToken);
+        }
+        finally { _connecting.Release(); }
         return Status().Single(st => st.Name == name);
     }
 
-    static bool Wanted(AgentConfig agent, string server) =>
-        agent.Tools.Keys.Any(k => k.StartsWith($"mcp__{server}__", StringComparison.Ordinal)
-            || (k.Contains('*') && PermissionRules.Wildcard(k).IsMatch($"mcp__{server}__x")));
+    static bool Wanted(AgentConfig agent, string server) => agent.Tools.Keys.Any(k => KeyCouldMatchServer(k, server));
+
+    /// <summary>Whether a tools key can match a tool of <paramref name="server"/>: the server segment of <c>mcp__server__tool</c> may itself be a wildcard, as in <c>mcp__*__get_*</c>.</summary>
+    static bool KeyCouldMatchServer(string key, string server)
+    {
+        const string Prefix = "mcp__";
+        if (key.StartsWith($"{Prefix}{server}__", StringComparison.Ordinal)) return true;
+        if (!key.Contains('*')) return false;
+        if (!key.StartsWith(Prefix, StringComparison.Ordinal)) return PermissionRules.Wildcard(key).IsMatch($"{Prefix}{server}__x");
+        string rest = key[Prefix.Length..];
+        int end = rest.IndexOf("__", StringComparison.Ordinal);
+        return PermissionRules.Wildcard(end < 0 ? rest : rest[..end]).IsMatch(server);
+    }
 
     async Task ConnectAsync(Server server, IReadOnlyCollection<string> envRemove, CancellationToken cancellationToken)
     {
@@ -126,7 +149,7 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         {
             string url = EnvReference.Expand(c.Url!);
             if (!Uri.TryCreate(url, UriKind.Absolute, out var endpoint))
-                throw new SecretException($"The url of MCP server {server.Name} is not an absolute URL once {{env:…}} is filled in ({url}).");
+                throw new SecretException($"The url of MCP server {server.Name} is not an absolute URL once {{env:…}} is filled in ({c.Url}).");
             var headers = c.Headers.ToDictionary(h => h.Key, h => SecretRef.TryParse(h.Value, out var secret) ? secret!.Resolve() : EnvReference.Expand(h.Value));
             return new HttpClientTransport(
                 new HttpClientTransportOptions { Name = server.Name, Endpoint = endpoint, TransportMode = HttpTransportMode.StreamableHttp, AdditionalHeaders = headers },

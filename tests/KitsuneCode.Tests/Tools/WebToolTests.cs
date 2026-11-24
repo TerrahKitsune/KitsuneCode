@@ -89,6 +89,101 @@ public class WebToolTests : IDisposable
         Assert.Contains("name not resolved", down.Output);
     }
 
+    sealed class StreamingHandler(Func<HttpContent> content) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content() });
+    }
+
+    /// <summary>A body that sends one byte and then nothing, like a server that trickles.</summary>
+    sealed class StalledContent : HttpContent
+    {
+        public StalledContent() => Headers.ContentType = new("text/plain");
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context) => await Task.Delay(Timeout.Infinite);
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
+        protected override bool TryComputeLength(out long length) { length = -1; return false; }
+        protected override Task<Stream> CreateContentReadStreamAsync(CancellationToken cancellationToken) => Task.FromResult<Stream>(new StalledStream());
+    }
+
+    sealed class StalledStream : Stream
+    {
+        bool _sent;
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sent) { _sent = true; buffer.Span[0] = (byte)'x'; return 1; }
+            await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task A_body_that_stalls_after_the_headers_times_out()
+    {
+        var web = new WebFetchTool(new HttpClient(new StreamingHandler(() => new StalledContent())), TimeSpan.FromMilliseconds(300));
+        var result = await web.ExecuteAsync(Args(new { url = "https://example.com/slow" }), Context, TestContext.Current.CancellationToken);
+        Assert.True(result.IsError);
+        Assert.Contains("timed out", result.Output);
+    }
+
+    [Fact]
+    public async Task A_page_over_the_download_limit_is_cut_and_the_model_is_told()
+    {
+        string body = new('a', WebFetchTool.MaxDownloadBytes + 1000);
+        var result = await Fetch(new FakeHttp().Respond(HttpStatusCode.OK, body, "text/plain"), new { url = "https://example.com/huge" }, Context);
+        Assert.False(result.IsError);
+        Assert.Contains("larger than 5 MB", result.Output);
+        Assert.True(result.Output.Length < WebFetchTool.MaxDownloadBytes + 200);
+    }
+
+    [Fact]
+    public async Task A_page_in_windows_1252_is_decoded_with_its_charset()
+    {
+        byte[] bytes = [0x63, 0x61, 0x66, 0xE9]; // "café" in windows-1252
+        var http = new FakeHttp().Respond(HttpStatusCode.OK, "", "text/plain", r =>
+        {
+            r.Content = new ByteArrayContent(bytes);
+            r.Content.Headers.ContentType = new("text/plain") { CharSet = "windows-1252" };
+        });
+        Assert.Equal("café", (await Fetch(http, new { url = "https://example.com/old" }, Context)).Output);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("10.1.2.3", false)]
+    [InlineData("172.16.0.1", false)]
+    [InlineData("172.32.0.1", true)]
+    [InlineData("192.168.1.1", false)]
+    [InlineData("169.254.169.254", false)]
+    [InlineData("100.64.0.1", false)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("::1", false)]
+    [InlineData("fe80::1", false)]
+    [InlineData("fd00::1", false)]
+    [InlineData("::ffff:127.0.0.1", false)]
+    [InlineData("8.8.8.8", true)]
+    [InlineData("2606:4700:4700::1111", true)]
+    public void Only_public_addresses_are_reachable(string address, bool expected) =>
+        Assert.Equal(expected, WebFetchTool.IsPublic(IPAddress.Parse(address)));
+
+    [Fact]
+    public async Task The_real_client_refuses_a_local_address_before_connecting()
+    {
+        using var client = WebFetchTool.CreateHttpClient();
+        var result = await new WebFetchTool(client).ExecuteAsync(Args(new { url = "http://127.0.0.1:9/" }), Context, TestContext.Current.CancellationToken);
+        Assert.True(result.IsError);
+        Assert.Contains("private network", result.Output);
+    }
+
     [Fact]
     public async Task A_long_page_is_cut_with_a_note_and_the_full_text_saved_by_the_gate()
     {

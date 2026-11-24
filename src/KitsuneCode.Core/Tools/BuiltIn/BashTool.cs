@@ -90,10 +90,11 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
         string spill = Path.Combine(context.SessionLogDir, "tool-output", ToolPaths.SafeFileName(context.CallId) + ".full.txt");
         var result = await ShellRunner.RunAsync(shell, command, workdir, TimeSpan.FromMilliseconds(timeoutMs), envRemove, cancellationToken, spill);
         string output = result.Output.TrimEnd('\n');
+        // When the output outgrew memory the whole of it is in the spill file; the truncator points the model there.
         if (result.TimedOut)
-            return ToolResult.Error($"{output}\n\n(Command timed out after {timeoutMs} ms and was stopped.)".TrimStart());
+            return ToolResult.Error($"{output}\n\n(Command timed out after {timeoutMs} ms and was stopped.)".TrimStart()) with { FullOutputPath = result.FullOutputPath };
         if (result.ExitCode != 0)
-            return new ToolResult($"{output}\n\n(Exit code {result.ExitCode})".TrimStart());
-        return new ToolResult(output.Length == 0 ? "(no output)" : output);
+            return new ToolResult($"{output}\n\n(Exit code {result.ExitCode})".TrimStart()) { FullOutputPath = result.FullOutputPath };
+        return new ToolResult(output.Length == 0 ? "(no output)" : output) { FullOutputPath = result.FullOutputPath };
     }
 }

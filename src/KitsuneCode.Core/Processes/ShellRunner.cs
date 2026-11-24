@@ -4,7 +4,8 @@ using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Core.Processes;
 
-public sealed record ShellResult(string Output, int? ExitCode, bool TimedOut);
+/// <param name="FullOutputPath">Set when the output outgrew memory: the file holding all of it, of which <paramref name="Output"/> is the head and tail.</param>
+public sealed record ShellResult(string Output, int? ExitCode, bool TimedOut, string? FullOutputPath = null);
 
 /// <summary>
 /// Runs one shell command as a fresh process: Git Bash (<c>bash.exe -c</c>; <c>bash -c</c> on Linux) or Windows PowerShell 5.1
@@ -15,8 +16,6 @@ public sealed record ShellResult(string Output, int? ExitCode, bool TimedOut);
 public static partial class ShellRunner
 {
     static readonly TimeSpan DrainAfterExit = TimeSpan.FromMilliseconds(500);
-
-    static ShellRunner() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
     public static string DisplayName(ShellKind kind) =>
         kind == ShellKind.PowerShell ? "Windows PowerShell 5.1" : OperatingSystem.IsWindows() ? "Git Bash" : "bash";
@@ -53,7 +52,7 @@ public static partial class ShellRunner
 
         var encoding = shell.Kind == ShellKind.Bash || !OperatingSystem.IsWindows()
             ? new UTF8Encoding(false)
-            : Encoding.GetEncoding((int)GetOEMCP());
+            : Text.LegacyEncodings.Get((int)GetOEMCP());
         using var output = new InterleavedOutput(spillPath);
         using var stopReading = new CancellationTokenSource();
         var readers = Task.WhenAll(
@@ -81,7 +80,8 @@ public static partial class ShellRunner
         cancellationToken.ThrowIfCancellationRequested();
 
         int? exitCode = timedOut ? null : process.ExitCode;
-        return new ShellResult(output.ToString(), exitCode, timedOut);
+        string text = output.ToString();
+        return new ShellResult(text, exitCode, timedOut, output.SpilledTo);
     }
 
     static async Task Pump(Stream stream, Encoding encoding, InterleavedOutput output, CancellationToken cancellationToken)
@@ -151,6 +151,9 @@ public static partial class ShellRunner
                 }
             }
         }
+
+        /// <summary>The file holding the whole output, once it has outgrown memory.</summary>
+        public string? SpilledTo { get { lock (_head) return _spill is null ? null : spillPath; } }
 
         public override string ToString()
         {

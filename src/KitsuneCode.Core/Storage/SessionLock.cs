@@ -18,13 +18,23 @@ public sealed class SessionLock : IDisposable
 
     static string FilePath(string sessionLogDir) => Path.Combine(sessionLogDir, FileName);
 
-    /// <summary>Takes the lock, or returns null when another process (or handle) holds it.</summary>
+    /// <summary>
+    /// Takes the lock, or returns null when another process (or handle) holds it. A few quick retries ride out an
+    /// <see cref="IsHeld"/> probe, which holds the file for an instant and must not make a free session look taken.
+    /// </summary>
     public static SessionLock? TryAcquire(string sessionLogDir)
     {
         Directory.CreateDirectory(sessionLogDir);
-        try { return new SessionLock(new FileStream(FilePath(sessionLogDir), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)); }
-        catch (IOException) { return null; }
+        for (int attempt = 1; ; attempt++)
+        {
+            try { return new SessionLock(new FileStream(FilePath(sessionLogDir), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)); }
+            catch (IOException) when (attempt < ProbeRetries) { Thread.Sleep(ProbeRetryDelay); }
+            catch (IOException) { return null; }
+        }
     }
+
+    const int ProbeRetries = 5;
+    const int ProbeRetryDelay = 10;
 
     /// <summary>
     /// Whether the lock is held: the live check. It takes the lock for an instant and gives it back, so it is

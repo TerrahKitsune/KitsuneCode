@@ -40,7 +40,7 @@ public sealed partial class SecretRef
         switch (Kind)
         {
             case SecretKind.File:
-                string path = Environment.ExpandEnvironmentVariables(Target);
+                string path = KitsunePaths.Expand(Target);
                 if (!File.Exists(path)) throw new SecretException($"Secret file not found for {Reference}.");
                 try { return File.ReadAllText(path).Trim(); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)

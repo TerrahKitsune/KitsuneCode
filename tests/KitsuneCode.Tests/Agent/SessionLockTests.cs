@@ -32,6 +32,30 @@ public class SessionLockTests
     }
 
     [Fact]
+    public async Task A_probe_landing_inside_an_acquire_does_not_make_a_free_session_look_taken()
+    {
+        using var dir = new TempDir();
+        string folder = dir.Combine("s");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, SessionLock.FileName), "");
+        using var stop = new CancellationTokenSource();
+        var prober = Task.Run(() => { while (!stop.IsCancellationRequested) SessionLock.IsHeld(folder); }, CancellationToken.None);
+        try
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                using var taken = SessionLock.TryAcquire(folder);
+                Assert.NotNull(taken);
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            await prober;
+        }
+    }
+
+    [Fact]
     public async Task Opening_a_session_that_another_kc_has_open_is_refused_with_its_pid()
     {
         using var h = new SessionHarness();
