@@ -33,6 +33,7 @@ public static class RunEventJson
             CompactionHappened c => new JsonObject { ["type"] = "compaction", ["trigger"] = c.Trigger },
             LimitHit l => new JsonObject { ["type"] = "limit", ["limit"] = l.Limit },
             RunError r => new JsonObject { ["type"] = "error", ["message"] = r.Message, ["retryable"] = r.Retryable },
+            SubAgentProgress p => new JsonObject { ["type"] = "subagent", ["id"] = p.SubagentId, ["steps"] = p.Steps, ["toolCalls"] = p.ToolCalls, ["done"] = p.Done },
             Notice n => new JsonObject { ["type"] = "notice", ["message"] = n.Message },
             RunDone d => new JsonObject
             {

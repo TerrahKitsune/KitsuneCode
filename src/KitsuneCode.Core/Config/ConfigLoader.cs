@@ -155,6 +155,9 @@ public static class ConfigLoader
             throw new ConfigException(file, "name", "is required");
         if (agent.Model is { } model && !app.Models.ContainsKey(model))
             throw new ConfigException(file, "model", $"unknown model '{model}'");
+        for (int i = 0; i < (agent.Subagent?.Models.Count ?? 0); i++)
+            if (!app.Models.ContainsKey(agent.Subagent!.Models[i]))
+                throw new ConfigException(file, $"subagent.models[{i}]", $"unknown model '{agent.Subagent.Models[i]}'");
         if (agent.SystemPrompt is not null && agent.SystemPromptFile is not null)
             throw new ConfigException(file, "systemPromptFile", "give either systemPrompt or systemPromptFile, not both");
         foreach (var (hookEvent, hooks) in agent.Hooks)

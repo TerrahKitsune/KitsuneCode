@@ -56,7 +56,7 @@ public static class DefaultAgents
           "tools": {
             "read": "allow", "list": "allow", "glob": "allow", "grep": "allow",
             "edit": "allow", "write": "allow", "bash": "ask",
-            "webfetch": "allow", "websearch": "allow", "question": "allow"
+            "webfetch": "allow", "websearch": "allow", "question": "allow", "subagent": "allow"
           },
           "externalPaths": "ask",
           "onOutputLimit": { "action": "retry", "message": "Output limit reached. Carry on directly and break the work into smaller pieces.", "maxRetries": 2 },
@@ -87,7 +87,7 @@ public static class DefaultAgents
           "description": "Read-only planning agent",
           "systemPrompt": {{Quote(PlanPrompt)}},
           "contextFiles": ["AGENTS.md"],
-          "tools": { "read": "allow", "list": "allow", "glob": "allow", "grep": "allow", "webfetch": "allow", "websearch": "allow", "question": "allow" }
+          "tools": { "read": "allow", "list": "allow", "glob": "allow", "grep": "allow", "webfetch": "allow", "websearch": "allow", "question": "allow", "subagent": "allow" }
         }
 
         """;

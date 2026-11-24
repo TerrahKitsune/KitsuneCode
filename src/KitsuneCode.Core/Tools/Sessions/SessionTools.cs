@@ -33,6 +33,26 @@ public static class SessionTools
     /// <summary>One line naming what a child is waiting for, as <c>session_wait</c> and <c>session_list</c> show it.</summary>
     internal static string PendingLine(PendingInfo p) => $"  {p.Id} ({p.Kind}): {PendingText(p)}";
 
+    /// <summary>One line per model: its name, provider, context window, images and effort levels, as the models appear in a tool's description.</summary>
+    internal static string ModelLines(LoadedConfig config, IEnumerable<string> names, Func<string, (int? Context, bool? Vision)> detected)
+    {
+        var text = new StringBuilder();
+        foreach (var name in names.OrderBy(n => n, StringComparer.Ordinal))
+        {
+            var model = config.App.Models[name];
+            var (context, vision) = detected(name);
+            var facts = new List<string> { $"provider {model.Provider}" };
+            if (!string.IsNullOrWhiteSpace(model.Name)) facts.Insert(0, model.Name);
+            if ((model.ContextWindow ?? context) is { } window) facts.Add($"context {window}");
+            if ((model.Vision ?? vision) is { } sees) facts.Add(sees ? "sees images" : "no images");
+            facts.Add(model.ReasoningLevels is { } levels
+                ? $"efforts {string.Join(", ", levels.Names)}{(model.ReasoningEffort is { } e ? $" (default {e})" : "")}"
+                : "no effort levels");
+            text.Append("- ").Append(name).Append(": ").Append(string.Join("; ", facts)).Append('\n');
+        }
+        return text.ToString();
+    }
+
     /// <summary>What a pending request asks, without its id.</summary>
     internal static string PendingText(PendingInfo p) => p.Kind switch
     {
@@ -90,18 +110,7 @@ public static class SessionTools
                 text.Append("- ").Append(name).Append(agent.Description is { Length: > 0 } d ? ": " + d : "").Append(agent.Model is { } m ? $" (model {m})" : "").Append('\n');
             string defaultModel = config.App.Defaults.Model ?? config.App.Models.Keys.FirstOrDefault() ?? "";
             text.Append("\nModels (default: ").Append(defaultModel).Append("):\n");
-            foreach (var (name, model) in config.App.Models.OrderBy(m => m.Key, StringComparer.Ordinal))
-            {
-                var (context, vision) = detected(name);
-                var facts = new List<string> { $"provider {model.Provider}" };
-                if (!string.IsNullOrWhiteSpace(model.Name)) facts.Insert(0, model.Name);
-                if ((model.ContextWindow ?? context) is { } window) facts.Add($"context {window}");
-                if ((model.Vision ?? vision) is { } sees) facts.Add(sees ? "sees images" : "no images");
-                facts.Add(model.ReasoningLevels is { } levels
-                    ? $"efforts {string.Join(", ", levels.Names)}{(model.ReasoningEffort is { } e ? $" (default {e})" : "")}"
-                    : "no effort levels");
-                text.Append("- ").Append(name).Append(": ").Append(string.Join("; ", facts)).Append('\n');
-            }
+            text.Append(ModelLines(config, config.App.Models.Keys, detected));
             return text.ToString().TrimEnd();
         }
 

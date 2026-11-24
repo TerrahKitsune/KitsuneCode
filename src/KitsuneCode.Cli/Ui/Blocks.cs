@@ -16,6 +16,8 @@ internal sealed class Block(BlockKind kind, string title = "")
     public bool Expanded { get; set; }
     public string Status { get; set; } = "";
     public string? CallId { get; init; }
+    /// <summary>The steps and tool calls of each task of a running <c>subagent</c> call, by task number, and whether the task has finished.</summary>
+    public SortedDictionary<int, (int Steps, int ToolCalls, bool Done)> Tasks { get; } = [];
     public bool Collapsible => Kind is BlockKind.Reasoning or BlockKind.Tool or BlockKind.Compaction;
 }
 
@@ -83,6 +85,11 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
                 call.Body.Append("\n── result ──\n").Append(ForDisplay(f.Output));
                 foreach (var image in f.Images) call.Body.Append($"\n[image {image.Size}]");
                 return true;
+            case SubAgentProgress p:
+                if (blocks.LastOrDefault(b => b.CallId == CallOf(p.SubagentId)) is not { Status: ['r', ..] } running) return false;
+                running.Tasks[TaskOf(p.SubagentId)] = (p.Steps, p.ToolCalls, p.Done);
+                running.Status = "running… " + string.Join(" · ", running.Tasks.Select(t => running.Tasks.Count == 1 ? Steps(t.Value) : $"task {t.Key}: {Steps(t.Value)}"));
+                return true;
             case UsageReported u when u.Usage.Finish == "length":
                 Notice("Reply cut off by the output limit.");
                 return true;
@@ -149,6 +156,13 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
         return block;
     }
 
+    /// <summary>The tool call id of a sub-agent id (<c>call_abc</c> or <c>call_abc#2</c>).</summary>
+    static string CallOf(string subagentId) => subagentId.Contains('#') ? subagentId[..subagentId.LastIndexOf('#')] : subagentId;
+
+    static int TaskOf(string subagentId) => subagentId.Contains('#') && int.TryParse(subagentId[(subagentId.LastIndexOf('#') + 1)..], out int task) ? task : 1;
+
+    static string Steps((int Steps, int ToolCalls, bool Done) t) => $"{(t.Done ? "done, " : "")}{t.Steps} step{(t.Steps == 1 ? "" : "s")}";
+
     static string StatusMark(string status) => status switch { "ok" => "✓", "denied" => "⊘ denied", _ => "✗" };
 
     static string ToolTitle(string tool, JsonElement input)
@@ -157,6 +171,8 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
         if (input.ValueKind == JsonValueKind.Object)
             foreach (var key in new[] { "command", "filePath", "pattern", "path", "code", "description" })
                 if (input.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String) { detail = v.GetString(); break; }
+        if (tool == "subagent" && input.ValueKind == JsonValueKind.Object && input.TryGetProperty("tasks", out var tasks) && tasks.ValueKind == JsonValueKind.Array && tasks.GetArrayLength() > 0 && tasks[0].ValueKind == JsonValueKind.String)
+            detail = tasks.GetArrayLength() == 1 ? tasks[0].GetString() : $"{tasks.GetArrayLength()} tasks: {tasks[0].GetString()}";
         detail = detail?.ReplaceLineEndings(" ");
         if (detail is { Length: > 80 }) detail = detail[..77] + "...";
         return detail is null ? tool : $"{tool}  {detail}";

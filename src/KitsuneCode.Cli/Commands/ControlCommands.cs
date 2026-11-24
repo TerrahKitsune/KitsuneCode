@@ -19,7 +19,7 @@ static class ControlCommands
         Usage:
           kc sessions --live [--all] [--json]
           kc status <id> [--json]
-          kc read <id> [--last N] [--json]
+          kc read <id> [--last N] [--subagents] [--json]
           kc stats <id> [--json]
           kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]     (the text comes from stdin when it is not given)
           kc wait <id> [--timeout 10m] [--quiet | --json]
@@ -35,12 +35,12 @@ static class ControlCommands
 
     static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet);
+    sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet, bool Subagents);
 
     static Parsed Parse(string[] args)
     {
         var positionals = new List<string>();
-        bool json = false, all = false, wait = false, quiet = false;
+        bool json = false, all = false, wait = false, quiet = false, subagents = false;
         int? last = null;
         TimeSpan? timeout = null;
         string? jsonValue = null;
@@ -57,6 +57,7 @@ static class ControlCommands
                 case "--live": break;
                 case "--wait": wait = true; break;
                 case "--quiet": quiet = true; break;
+                case "--subagents": subagents = true; break;
                 case "--timeout":
                     timeout = i + 1 < args.Length && Duration.TryParse(args[++i], out var t) ? t : throw new UsageException("--timeout takes a duration such as 90s, 10m or 2h.");
                     break;
@@ -70,7 +71,7 @@ static class ControlCommands
             }
         }
         if (quiet && json) throw new UsageException("--quiet and --json exclude each other.");
-        return new Parsed(args[0], positionals, json, all, last, wait, timeout, jsonValue, quiet);
+        return new Parsed(args[0], positionals, json, all, last, wait, timeout, jsonValue, quiet, subagents);
     }
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
@@ -184,8 +185,8 @@ static class ControlCommands
 
     static int Read(SessionControl control, string id, Parsed parsed, TextWriter stdout)
     {
-        if (parsed.Json) stdout.WriteLine(control.ReadJson(id, parsed.Last).ToJsonString(JsonOptions));
-        else stdout.Write(TranscriptText.Render(control.Read(id, parsed.Last)));
+        if (parsed.Json) stdout.WriteLine(control.ReadJson(id, parsed.Last, parsed.Subagents).ToJsonString(JsonOptions));
+        else stdout.Write(TranscriptText.Render(control.Read(id, parsed.Last, parsed.Subagents)));
         return ExitCode.Ok;
     }
 

@@ -27,6 +27,8 @@ public sealed class SessionStats
     public IReadOnlyDictionary<string, int> Finishes { get; init; } = new Dictionary<string, int>();
     public IReadOnlyDictionary<string, ToolStats> Tools { get; init; } = new Dictionary<string, ToolStats>();
     public TokenStats Tokens { get; init; } = new(0, 0, 0, 0, 0);
+    /// <summary>The model calls sub-agents made (usage purpose <c>subagent</c>), kept out of <see cref="Steps"/> and <see cref="Tokens"/>; <see cref="TokenStats.LargestPrompt"/> is the biggest of them.</summary>
+    public SubagentStats Subagents { get; init; } = new(0, new TokenStats(0, 0, 0, 0, 0));
     public int Compactions { get; init; }
     public IReadOnlyDictionary<string, int> CompactionsByTrigger { get; init; } = new Dictionary<string, int>();
     /// <summary>kc's own messages by what made them: <c>output limit</c>, <c>stop hook</c>, <c>compaction</c>, <c>working folder</c>, or <c>note</c> when unknown.</summary>
@@ -41,11 +43,15 @@ public sealed class SessionStats
     /// <summary>Token totals over the conversation's model calls (not the title call); <paramref name="LargestPrompt"/> is the biggest single prompt.</summary>
     public sealed record TokenStats(long Prompt, long Cached, long Output, long Reasoning, long LargestPrompt);
 
+    public sealed record SubagentStats(int Calls, TokenStats Tokens);
+
     public static SessionStats Compute(ISessionStore store, string sessionId)
     {
         var info = store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
         var messages = store.Messages(sessionId);
-        var usage = store.Usage(sessionId).Where(u => u.Purpose.Length == 0).ToList();
+        var allUsage = store.Usage(sessionId);
+        var usage = allUsage.Where(u => u.Purpose.Length == 0).ToList();
+        var subagentUsage = allUsage.Where(u => u.Purpose == AgentSession.SubagentPurpose).ToList();
 
         var finishes = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var tools = new SortedDictionary<string, (int Calls, int Errors, int Denials)>(StringComparer.Ordinal);
@@ -93,12 +99,15 @@ public sealed class SessionStats
             Turns = turns, SyntheticMessages = synthetic, Steps = steps, Replies = replies,
             Finishes = finishes,
             Tools = tools.ToDictionary(t => t.Key, t => new ToolStats(t.Value.Calls, t.Value.Errors, t.Value.Denials)),
-            Tokens = new TokenStats(usage.Sum(u => u.PromptTokens), usage.Sum(u => u.CachedTokens), usage.Sum(u => u.OutputTokens),
-                usage.Sum(u => u.ReasoningTokens ?? 0), usage.Count == 0 ? 0 : usage.Max(u => u.PromptTokens)),
+            Tokens = TokensOf(usage),
+            Subagents = new SubagentStats(subagentUsage.Count, TokensOf(subagentUsage)),
             Compactions = compactions.Values.Sum(), CompactionsByTrigger = compactions, KcMessages = kc,
             Start = start, End = end, ActiveMs = usage.Sum(u => u.DurationMs) + toolMs,
         };
     }
+
+    static TokenStats TokensOf(IReadOnlyList<UsageRecord> usage) => new(usage.Sum(u => u.PromptTokens), usage.Sum(u => u.CachedTokens), usage.Sum(u => u.OutputTokens),
+        usage.Sum(u => u.ReasoningTokens ?? 0), usage.Count == 0 ? 0 : usage.Max(u => u.PromptTokens));
 
     static void Count(SortedDictionary<string, int> counts, string key) => counts[key] = counts.GetValueOrDefault(key) + 1;
 
@@ -125,6 +134,11 @@ public sealed class SessionStats
                 ["prompt"] = Tokens.Prompt, ["cached"] = Tokens.Cached, ["output"] = Tokens.Output,
                 ["reasoning"] = Tokens.Reasoning, ["largestPrompt"] = Tokens.LargestPrompt,
             },
+            ["subagents"] = new JsonObject
+            {
+                ["calls"] = Subagents.Calls, ["prompt"] = Subagents.Tokens.Prompt, ["cached"] = Subagents.Tokens.Cached,
+                ["output"] = Subagents.Tokens.Output, ["reasoning"] = Subagents.Tokens.Reasoning, ["largestPrompt"] = Subagents.Tokens.LargestPrompt,
+            },
             ["compactions"] = new JsonObject { ["count"] = Compactions, ["byTrigger"] = Counts(CompactionsByTrigger) },
             ["kcMessages"] = Counts(KcMessages),
             ["time"] = new JsonObject { ["start"] = Start is { } s ? Timestamps.Utc(s) : null, ["end"] = End is { } e ? Timestamps.Utc(e) : null, ["activeMs"] = ActiveMs },
@@ -141,6 +155,8 @@ public sealed class SessionStats
         text.AppendLine($"  steps:       {Steps}, {Replies} ended with an answer");
         text.AppendLine($"  finishes:    {Pairs(Finishes)}");
         text.AppendLine($"  tokens:      prompt {Tokens.Prompt:N0} (largest {Tokens.LargestPrompt:N0}, cached {Tokens.Cached:N0}), output {Tokens.Output:N0}, reasoning {Tokens.Reasoning:N0}");
+        if (Subagents.Calls > 0)
+            text.AppendLine($"  sub-agents:  {Subagents.Calls} model calls, prompt {Subagents.Tokens.Prompt:N0} (largest {Subagents.Tokens.LargestPrompt:N0}, cached {Subagents.Tokens.Cached:N0}), output {Subagents.Tokens.Output:N0}, reasoning {Subagents.Tokens.Reasoning:N0}");
         text.AppendLine($"  compactions: {Compactions}{(CompactionsByTrigger.Count > 0 ? $" ({Pairs(CompactionsByTrigger)})" : "")}");
         text.AppendLine($"  kc messages: {Pairs(KcMessages)}");
         if (Start is { } start && End is { } end)

@@ -14,18 +14,23 @@ public static class SessionExporter
     public const int FormatVersion = 1;
 
     /// <summary>The export as indented JSON text, ready to write to a file.</summary>
-    public static string ExportText(ISessionStore store, string sessionId, int? lastMessages = null) =>
-        Export(store, sessionId, lastMessages).ToJsonString(new JsonSerializerOptions
+    public static string ExportText(ISessionStore store, string sessionId, int? lastMessages = null, bool subagents = true) =>
+        Export(store, sessionId, lastMessages, subagents).ToJsonString(new JsonSerializerOptions
         {
             WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         });
 
-    /// <summary>The session as JSON; with <paramref name="lastMessages"/>, only that many of its newest messages.</summary>
-    public static JsonObject Export(ISessionStore store, string sessionId, int? lastMessages = null)
+    /// <summary>
+    /// The session as JSON; with <paramref name="lastMessages"/>, only that many of its newest messages. <c>messages</c> is the
+    /// session's own; with <paramref name="subagents"/>, <c>subagentMessages</c> holds those of its sub-agent runs in time order,
+    /// each marked with <c>info.subagentId</c> (the tool call id and the task's index).
+    /// </summary>
+    public static JsonObject Export(ISessionStore store, string sessionId, int? lastMessages = null, bool subagents = false)
     {
         var session = store.GetSession(sessionId) ?? throw new ArgumentException($"No session {sessionId}.");
         var all = store.Messages(sessionId);
         var messages = lastMessages is { } keep ? [.. all.Skip(Math.Max(0, all.Count - keep))] : all;
+        var subagentMessages = !subagents || messages.Count == 0 ? [] : store.Messages(sessionId, subagents: true).Where(m => m.SubagentId is not null && m.Seq >= messages[0].Seq).ToList();
         var usage = store.Usage(sessionId).Where(u => u.MessageId is not null).ToDictionary(u => u.MessageId!);
         var snapshots = store.AgentSnapshots(sessionId);
         var names = snapshots.ToDictionary(s => s.Hash, s => s.Name);
@@ -50,6 +55,7 @@ public static class SessionExporter
             },
             ["agents"] = agents,
             ["messages"] = new JsonArray([.. messages.Select(m => (JsonNode)Message(m, names, usage))]),
+            ["subagentMessages"] = new JsonArray([.. subagentMessages.Select(m => (JsonNode)Message(m, names, usage))]),
             ["auxiliaryCalls"] = new JsonArray([.. store.Usage(sessionId).Where(u => u.MessageId is null && u.Purpose.Length > 0).Select(AuxiliaryCall)]),
         };
     }
@@ -76,6 +82,7 @@ public static class SessionExporter
             ["completedAt"] = m.CompletedAt is { } c ? Timestamps.Utc(c) : null,
             ["state"] = m.State.ToString().ToLowerInvariant(),
             ["synthetic"] = m.Synthetic,
+            ["subagentId"] = m.SubagentId,
             ["finish"] = m.Finish,
             ["error"] = m.Error,
         };

@@ -42,15 +42,21 @@ static class SessionWiring
         Tools = (profile, session) =>
         {
             var shell = BuiltInTools.ResolveShell(profile.Config, config.App, ShellDetector.Detect);
-            List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead, webClient, searchProvider, questions)];
+            // A sub-agent can't ask anyone: it has no question tool, and what its rules would ask about is declined.
+            var asker = session.IsSubAgent ? null : questions;
+            IPermissionPrompt asks = session.IsSubAgent ? new DenyingPermissionPrompt() : prompt;
+            List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead, webClient, searchProvider, asker)];
             if (profile.Config.Skills.Count > 0) builtIn.Add(new SkillTool(profile.Skills));
+            (int? Context, bool? Vision) Detected(string name) => name == session.Model.Name
+                ? (session.ContextWindow, session.VisionSource is "server" or "Anthropic" ? session.Vision : null)
+                : (null, null);
             // A session that runs as a child is not given the session tools: one level only.
             if (session.Children is { } children && session.ParentSessionId is null)
-                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, config, name =>
-                    name == session.Model.Name
-                        ? (session.ContextWindow, session.VisionSource is "server" or "Anthropic" ? session.Vision : null)
-                        : (null, null)));
-            return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, prompt,
+                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, config, Detected));
+            // Neither a sub-agent nor a child session is given the subagent tool.
+            if (!session.IsSubAgent && session.ParentSessionId is null)
+                builtIn.Add(new SubAgentTool(session, config, Detected));
+            return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, asks,
                 ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders);
         },
     };

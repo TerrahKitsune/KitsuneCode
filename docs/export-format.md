@@ -31,6 +31,7 @@ Times are UTC ISO 8601 with milliseconds. Fields whose value is unknown are `nul
         "createdAt": "…", "completedAt": "…",
         "state": "complete | incomplete | interrupted | streaming",
         "synthetic": false,                               // written by KitsuneCode, e.g. a Stop hook's continue
+        "subagentId": null,                               // set on a sub-agent run's messages (see subagentMessages)
         "finish": "stop | tool_calls | length | error",   // assistant messages
         "error": null,                                    // why a reply is incomplete or interrupted
         "usage": {                                        // the model call that produced this message
@@ -49,7 +50,8 @@ Times are UTC ISO 8601 with milliseconds. Fields whose value is unknown are `nul
         { "type": "compaction", "trigger": "auto | manual | overflow", "summary": "…", "keepFromSeq": 7 }
       ]
     }
-  ]
+  ],
+  "subagentMessages": [ /* messages of the session's sub-agent runs, in time order, the same shape as "messages" */ ]
 }
 ```
 
@@ -60,3 +62,7 @@ Times are UTC ISO 8601 with milliseconds. Fields whose value is unknown are `nul
   Nothing before it is removed from the export.
 - Tool calls keep their place even after an agent switch to an agent without that tool. Reasoning is stored for
   every model; which of it was sent back depends on the model's `preserveReasoning` and is not repeated here.
+- `messages` is the session's own conversation. The `subagent` tool's runs are in `subagentMessages`, each message marked
+  with `info.subagentId`: the tool call's id (`callId` of the `subagent` call in `messages`), plus `#<task number>` when the
+  call ran several tasks. Their usage rows have purpose `subagent`. `kc read --json --subagents` has the same field (empty
+  without `--subagents`).

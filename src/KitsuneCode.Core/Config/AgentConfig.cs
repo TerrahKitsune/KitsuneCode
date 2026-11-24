@@ -18,6 +18,8 @@ public sealed class AgentConfig
     public Dictionary<string, ToolPermission> Tools { get; set; } = [];
     /// <summary>For a coordinator: what it may allow its children (the shape of <c>tools</c>, matched against the child's call; <c>elicitation</c> for forms). Without a table, or without a matching entry, it asks.</summary>
     public Dictionary<string, ToolPermission> ChildPermissions { get; set; } = [];
+    /// <summary>For an agent with the <c>subagent</c> tool: the models, besides its own, it may hand work to. Null when it names none.</summary>
+    public SubagentConfig? Subagent { get; set; }
     public Permission ExternalPaths { get; set; } = Permission.Ask;
     public int RepeatLimit { get; set; } = 3;
     public RunLimits Limits { get; set; } = new();
@@ -28,6 +30,12 @@ public sealed class AgentConfig
     public List<string> EnvRemove { get; set; } = [];
     public List<SkillSource> Skills { get; set; } = [];
     public Dictionary<string, List<HookConfig>> Hooks { get; set; } = [];
+}
+
+/// <summary><c>"subagent": { "models": ["local", "opus"] }</c>: keys of config.json's <c>models</c>.</summary>
+public sealed class SubagentConfig
+{
+    public List<string> Models { get; set; } = [];
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<Permission>))]

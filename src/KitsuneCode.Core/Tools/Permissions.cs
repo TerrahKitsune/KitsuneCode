@@ -27,13 +27,20 @@ public sealed class DenyingPermissionPrompt : IPermissionPrompt
 }
 
 /// <summary>What a session remembers about permissions: "always allow" answers and the repeat guard's count.</summary>
-public sealed class SessionPermissions
+public sealed class SessionPermissions(SessionPermissions? parent = null)
 {
     readonly HashSet<string> _alwaysAllowed = [];
     string? _lastCall;
     int _repeats;
 
-    public bool IsAlwaysAllowed(string key) { lock (_alwaysAllowed) return _alwaysAllowed.Contains(key); }
+    /// <summary>Whether it was allowed always here, or by the session this one belongs to (a sub-agent's parent).</summary>
+    public bool IsAlwaysAllowed(string key)
+    {
+        lock (_alwaysAllowed)
+            if (_alwaysAllowed.Contains(key)) return true;
+        return parent?.IsAlwaysAllowed(key) ?? false;
+    }
+
     public void AlwaysAllow(string key) { lock (_alwaysAllowed) _alwaysAllowed.Add(key); }
 
     /// <summary>Counts a call; returns how many identical calls in a row came before it.</summary>

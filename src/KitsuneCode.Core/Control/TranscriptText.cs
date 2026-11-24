@@ -7,43 +7,69 @@ namespace KitsuneCode.Core.Control;
 public static class TranscriptText
 {
     const int ToolOutputLines = 3;
+    const string SubagentIndent = "    ";
 
+    /// <summary>
+    /// The messages as text. Sub-agent messages in the list (<see cref="Message.SubagentId"/>) are printed under the tool call
+    /// that started them, one run after the other, indented.
+    /// </summary>
     public static string Render(IEnumerable<Message> messages)
     {
+        var all = messages.ToList();
+        var runs = all.Where(m => m.SubagentId is not null).GroupBy(m => m.SubagentId!).ToDictionary(g => g.Key, g => g.ToList());
         var text = new StringBuilder();
-        foreach (var message in messages)
+        foreach (var message in all.Where(m => m.SubagentId is null))
         {
-            if (text.Length > 0) text.Append('\n');
-            text.Append(Speaker(message));
-            if (message.State != MessageState.Complete) text.Append($" [{message.State.ToString().ToLowerInvariant()}]");
-            text.Append(":\n");
-            foreach (var part in message.Parts)
-            {
-                switch (part)
+            Append(text, message, "");
+            foreach (var call in message.ToolCalls)
+                foreach (var (id, run) in RunsOf(runs, call.CallId))
                 {
-                    case TextPart t when t.Text.Length > 0:
-                        text.Append(t.Text.TrimEnd()).Append('\n');
-                        break;
-                    case ImagePart:
-                        text.Append("[image]\n");
-                        break;
-                    case CompactionPart c:
-                        text.Append($"[compaction: {c.Trigger}]\n");
-                        break;
-                    case ToolCallPart call:
-                        text.Append($"  · {call.Tool} {OneLine(call.RawInput ?? call.Input.ToString(), 120)} → {call.Status.ToString().ToLowerInvariant()}\n");
-                        foreach (var line in call.Output.Split('\n').Take(ToolOutputLines)) text.Append("      ").Append(OneLine(line, 160)).Append('\n');
-                        break;
+                    text.Append($"\n{SubagentIndent}sub-agent {id}:\n");
+                    foreach (var inner in run) Append(text, inner, SubagentIndent);
                 }
-            }
         }
         return text.ToString();
     }
 
-    /// <summary>Who wrote the message: a synthetic one comes from kc itself, named by what made it, not from the user.</summary>
+    /// <summary>The runs of one tool call, by task index.</summary>
+    static IEnumerable<(string Id, List<Message> Run)> RunsOf(Dictionary<string, List<Message>> runs, string callId) =>
+        runs.Where(r => r.Key.StartsWith(callId + "#", StringComparison.Ordinal))
+            .OrderBy(r => int.TryParse(r.Key[(callId.Length + 1)..], out int index) ? index : int.MaxValue)
+            .Select(r => (r.Key, r.Value));
+
+    static void Append(StringBuilder text, Message message, string indent)
+    {
+        if (text.Length > 0) text.Append('\n');
+        text.Append(indent).Append(Speaker(message));
+        if (message.State != MessageState.Complete) text.Append($" [{message.State.ToString().ToLowerInvariant()}]");
+        text.Append(":\n");
+        foreach (var part in message.Parts)
+        {
+            switch (part)
+            {
+                case TextPart t when t.Text.Length > 0:
+                    if (indent.Length == 0) text.Append(t.Text.TrimEnd()).Append('\n');
+                    else foreach (var line in t.Text.TrimEnd().Split('\n')) text.Append(indent).Append(line.TrimEnd('\r')).Append('\n');
+                    break;
+                case ImagePart:
+                    text.Append(indent).Append("[image]\n");
+                    break;
+                case CompactionPart c:
+                    text.Append(indent).Append($"[compaction: {c.Trigger}]\n");
+                    break;
+                case ToolCallPart call:
+                    text.Append(indent).Append($"  · {call.Tool} {OneLine(call.RawInput ?? call.Input.ToString(), 120)} → {call.Status.ToString().ToLowerInvariant()}\n");
+                    foreach (var line in call.Output.Split('\n').Take(ToolOutputLines)) text.Append(indent).Append("      ").Append(OneLine(line, 160)).Append('\n');
+                    break;
+            }
+        }
+    }
+
+    /// <summary>Who wrote the message: a synthetic one comes from kc itself, named by what made it, not from the user; a sub-agent's first message is its task.</summary>
     static string Speaker(Message message)
     {
         if (message.Role == Role.Assistant) return "assistant";
+        if (message.SubagentId is not null && !message.Synthetic) return "task";
         return message.Synthetic ? $"kc ({message.Source ?? "note"})" : "you";
     }
 

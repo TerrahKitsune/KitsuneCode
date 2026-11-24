@@ -44,7 +44,8 @@ public interface ISessionStore : IDisposable
     void AppendMessage(Message message);
     /// <summary>Rewrites a message's fields and parts as they stand now.</summary>
     void UpdateMessage(Message message);
-    IReadOnlyList<Message> Messages(string sessionId);
+    /// <summary>The session's own messages; with <paramref name="subagents"/>, also those of its sub-agent runs (<see cref="Message.SubagentId"/>), in time order.</summary>
+    IReadOnlyList<Message> Messages(string sessionId, bool subagents = false);
     /// <summary>Deletes the session's messages with <see cref="Message.Seq"/> from <paramref name="fromSeq"/> on, with their parts and usage; from 1 (or less) it deletes all of them and all usage, the title call's included. The session stays.</summary>
     void DeleteMessagesFrom(string sessionId, int fromSeq);
 
@@ -98,7 +99,7 @@ public sealed class UsageRecord
     /// <summary>llama.cpp's <c>timings</c> object as received.</summary>
     public string? Timings { get; init; }
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
-    /// <summary>Empty for the conversation's own calls; <c>title</c> for the title call.</summary>
+    /// <summary>Empty for the conversation's own calls; <c>title</c> for the title call; <c>subagent</c> for every call a sub-agent made.</summary>
     public string Purpose { get; init; } = "";
 }
 

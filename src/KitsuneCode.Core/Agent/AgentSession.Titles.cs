@@ -27,7 +27,7 @@ public sealed partial class AgentSession
     /// </summary>
     void StartTitleGeneration(string finish)
     {
-        if (!_services.GenerateTitles || _services.Config.App.Titles != TitleMode.Generated || _titleAttempted || finish != "stop") return;
+        if (IsSubAgent || !_services.GenerateTitles || _services.Config.App.Titles != TitleMode.Generated || _titleAttempted || finish != "stop") return;
         var prompts = _messages.Where(m => m.Role == Role.User && !m.Synthetic).ToList();
         var answer = _messages.LastOrDefault(m => m.Role == Role.Assistant && m.Text.Length > 0);
         if (prompts.Count != 1 || answer is null) return;

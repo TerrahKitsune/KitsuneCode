@@ -19,7 +19,7 @@ static class Help
         Running sessions (every command takes --json; the output then has a formatVersion):
           kc sessions --live [--all]                   live sessions of this folder (--all: every folder)
           kc status <id>                               one session's details
-          kc read <id> [--last N]                      the transcript, from the store
+          kc read <id> [--last N] [--subagents]        the transcript, from the store (--subagents: with the sub-agent runs)
           kc stats <id>                                turns, steps, finishes, tool calls, tokens, compactions, kc messages, time
           kc send <id> [text] [--wait [--timeout 10m]] a message: steering while a turn runs, else it starts one
           kc wait <id> [--timeout 10m]                 until the turn ends or the session asks for input

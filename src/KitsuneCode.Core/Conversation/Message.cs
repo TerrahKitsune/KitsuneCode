@@ -26,6 +26,11 @@ public sealed class Message
     public bool Synthetic { get; init; }
     /// <summary>What made a synthetic message (e.g. "output limit", "compaction"), shown by <c>kc read</c>; null when unknown.</summary>
     public string? Source { get; init; }
+    /// <summary>
+    /// The sub-agent run the message belongs to: the parent's tool call id and the task's index (<c>call_abc#2</c>). Null for the
+    /// session's own messages; a sub-agent's never enter the session's context, <c>kc read</c> or counts.
+    /// </summary>
+    public string? SubagentId { get; init; }
     /// <summary>The normalised finish reason of the model call that produced an assistant message.</summary>
     public string? Finish { get; set; }
     public string? Error { get; set; }

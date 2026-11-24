@@ -57,8 +57,8 @@ public sealed class SqliteSessionStore : ISessionStore
 
     const string SessionColumns = """
         s.id, s.folder, s.title, s.created_at, s.last_used_at, s.last_agent, s.last_model, s.effort, s.live_pid,
-        (SELECT count(*) FROM messages m WHERE m.session_id = s.id),
-        (SELECT coalesce(sum(length(p.text)), 0) FROM parts p JOIN messages m ON m.id = p.message_id WHERE m.session_id = s.id),
+        (SELECT count(*) FROM messages m WHERE m.session_id = s.id AND m.subagent_id IS NULL),
+        (SELECT coalesce(sum(length(p.text)), 0) FROM parts p JOIN messages m ON m.id = p.message_id WHERE m.session_id = s.id AND m.subagent_id IS NULL),
         s.started, s.parent_id
         """;
 
@@ -110,7 +110,7 @@ public sealed class SqliteSessionStore : ISessionStore
                 SELECT p.text FROM messages m
                 JOIN sessions s ON s.id = m.session_id
                 JOIN parts p ON p.message_id = m.id AND p.kind = 'text'
-                WHERE s.folder_key = $key AND m.role = 'user' AND m.synthetic = 0
+                WHERE s.folder_key = $key AND m.role = 'user' AND m.synthetic = 0 AND m.subagent_id IS NULL
                 ORDER BY m.created_at DESC, m.seq DESC LIMIT $limit
                 """, r => r.GetString(0), ("$key", Folders.Key(folder)), ("$limit", limit));
     }
@@ -203,8 +203,8 @@ public sealed class SqliteSessionStore : ISessionStore
             using var tx = _db.BeginTransaction(deferred: false);
             message.Seq = Query("SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = $s", r => r.GetInt32(0), ("$s", message.SessionId))[0];
             Exec("""
-                INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, source, finish, error)
-                VALUES ($id, $s, $seq, $role, $agent, $mname, $provider, $mid, $created, $completed, $state, $synthetic, $source, $finish, $error)
+                INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, source, subagent_id, finish, error)
+                VALUES ($id, $s, $seq, $role, $agent, $mname, $provider, $mid, $created, $completed, $state, $synthetic, $source, $sub, $finish, $error)
                 """, MessageParameters(message));
             WriteParts(message);
             Exec("UPDATE sessions SET last_used_at = $now, started = max(started, $real) WHERE id = $s", ("$now", Timestamps.Utc(DateTimeOffset.UtcNow)), ("$real", message.Synthetic ? 0 : 1), ("$s", message.SessionId));
@@ -247,7 +247,7 @@ public sealed class SqliteSessionStore : ISessionStore
         ("$id", m.Id), ("$s", m.SessionId), ("$seq", m.Seq), ("$role", m.Role == Role.User ? "user" : "assistant"),
         ("$agent", m.AgentHash), ("$mname", m.Model.Name), ("$provider", m.Model.Provider), ("$mid", m.Model.Id),
         ("$created", Timestamps.Utc(m.CreatedAt)), ("$completed", m.CompletedAt is { } c ? Timestamps.Utc(c) : null),
-        ("$state", m.State.ToString().ToLowerInvariant()), ("$synthetic", m.Synthetic ? 1 : 0), ("$source", m.Source), ("$finish", m.Finish), ("$error", m.Error),
+        ("$state", m.State.ToString().ToLowerInvariant()), ("$synthetic", m.Synthetic ? 1 : 0), ("$source", m.Source), ("$sub", m.SubagentId), ("$finish", m.Finish), ("$error", m.Error),
     ];
 
     void WriteParts(Message message)
@@ -260,26 +260,28 @@ public sealed class SqliteSessionStore : ISessionStore
         }
     }
 
-    public IReadOnlyList<Message> Messages(string sessionId)
+    public IReadOnlyList<Message> Messages(string sessionId, bool subagents = false)
     {
         lock (_gate)
         {
+            // The session's own view leaves out the sub-agent runs' messages.
+            int all = subagents ? 1 : 0;
             var messages = Query("""
-                SELECT id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, finish, error, source
-                FROM messages WHERE session_id = $s ORDER BY seq
+                SELECT id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, finish, error, source, subagent_id
+                FROM messages WHERE session_id = $s AND ($all = 1 OR subagent_id IS NULL) ORDER BY seq
                 """, r => new Message
             {
                 Id = r.GetString(0), SessionId = sessionId, Seq = r.GetInt32(1), Role = r.GetString(2) == "user" ? Role.User : Role.Assistant,
                 AgentHash = r.GetString(3), Model = new ModelRef(r.GetString(4), r.GetString(5), r.GetString(6)),
                 CreatedAt = Timestamps.ParseUtc(r.GetString(7)), CompletedAt = r.IsDBNull(8) ? null : Timestamps.ParseUtc(r.GetString(8)),
                 State = Enum.Parse<MessageState>(r.GetString(9), ignoreCase: true), Synthetic = r.GetInt32(10) != 0,
-                Finish = Str(r, 11), Error = Str(r, 12), Source = Str(r, 13),
-            }, ("$s", sessionId));
+                Finish = Str(r, 11), Error = Str(r, 12), Source = Str(r, 13), SubagentId = Str(r, 14),
+            }, ("$s", sessionId), ("$all", all));
             var byId = messages.ToDictionary(m => m.Id);
             foreach (var (messageId, part) in Query("""
                 SELECT p.message_id, p.id, p.kind, p.text, p.data FROM parts p JOIN messages m ON m.id = p.message_id
-                WHERE m.session_id = $s ORDER BY m.seq, p.seq
-                """, r => (r.GetString(0), PartCodec.Decode(r.GetString(1), r.GetString(2), r.GetString(3), Str(r, 4))), ("$s", sessionId)))
+                WHERE m.session_id = $s AND ($all = 1 OR m.subagent_id IS NULL) ORDER BY m.seq, p.seq
+                """, r => (r.GetString(0), PartCodec.Decode(r.GetString(1), r.GetString(2), r.GetString(3), Str(r, 4))), ("$s", sessionId), ("$all", all)))
                 byId[messageId].Parts.Add(part);
             return messages;
         }

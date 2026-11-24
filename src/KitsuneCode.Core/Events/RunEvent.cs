@@ -39,6 +39,9 @@ public sealed record RunError(string Message, bool Retryable) : RunEvent;
 /// <summary>Something the user should see that isn't part of the conversation (agent switched, hook failed).</summary>
 public sealed record Notice(string Message) : RunEvent;
 
+/// <summary>How far a sub-agent run has got: its steps and tool calls so far. <paramref name="SubagentId"/> is the parent's tool call id, plus <c>#task</c> when the call ran several tasks.</summary>
+public sealed record SubAgentProgress(string SubagentId, int Steps, int ToolCalls, bool Done) : RunEvent;
+
 public sealed record RunDone(string Finish, int Exit, RunTotals Totals) : RunEvent;
 
 public sealed record RunTotals(int Steps, int ToolCalls, long PromptTokens, long CachedTokens, long OutputTokens, long? ReasoningTokens, long Ms);

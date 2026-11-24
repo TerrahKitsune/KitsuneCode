@@ -63,12 +63,21 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         return SessionStatus.FromStore(row, LastContextTokens(sessionId), live: false, SessionStatus.NotLive);
     }
 
-    /// <summary>The last <paramref name="last"/> messages (all when null), from the store, so it works for sessions that aren't live.</summary>
-    public IReadOnlyList<Message> Read(string sessionId, int? last)
+    /// <summary>
+    /// The last <paramref name="last"/> messages (all when null), from the store, so it works for sessions that aren't live.
+    /// With <paramref name="subagents"/> the messages of the sub-agent runs that started within them are in it too, marked by
+    /// <see cref="Message.SubagentId"/>, in time order.
+    /// </summary>
+    public IReadOnlyList<Message> Read(string sessionId, int? last, bool subagents = false)
     {
         Known(sessionId);
-        var messages = store.Messages(sessionId);
-        return last is { } n ? [.. messages.Skip(Math.Max(0, messages.Count - n))] : messages;
+        var messages = store.Messages(sessionId, subagents);
+        if (last is not { } n) return messages;
+        var own = messages.Where(m => m.SubagentId is null).ToList();
+        var kept = own.Skip(Math.Max(0, own.Count - n)).ToList();
+        if (kept.Count == 0) return [];
+        int from = kept[0].Seq;
+        return [.. messages.Where(m => m.Seq >= from)];
     }
 
     /// <summary>The stored sessions of a folder (every folder when <paramref name="folder"/> is null), newest first, as the <c>--json</c> shape of <c>kc sessions</c>: <c>sessions</c> with id, folder, title, UTC times, last agent and model, message count, size and whether a kc has it open.</summary>
@@ -94,10 +103,10 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
     }
 
     /// <summary><see cref="Read"/> in the export format (<c>formatVersion</c>, messages with parts).</summary>
-    public JsonObject ReadJson(string sessionId, int? last)
+    public JsonObject ReadJson(string sessionId, int? last, bool subagents = false)
     {
         Known(sessionId);
-        return SessionExporter.Export(store, sessionId, last);
+        return SessionExporter.Export(store, sessionId, last, subagents);
     }
 
     /// <summary>Delivers a user message: <see cref="ControlTarget.Queued"/> for a running session, <see cref="ControlTarget.Started"/> for an idle one.</summary>

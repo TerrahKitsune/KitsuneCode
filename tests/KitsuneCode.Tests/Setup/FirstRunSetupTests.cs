@@ -29,7 +29,9 @@ public class FirstRunSetupTests
         Assert.Equal(Permission.Allow, build.Tools["read"].Default);
         Assert.Equal(Permission.Ask, build.Tools["bash"].Default);
         var plan = config.Agent("plan");
-        Assert.Equal(["read", "list", "glob", "grep", "webfetch", "websearch", "question"], plan.Tools.Keys);
+        Assert.Equal(["read", "list", "glob", "grep", "webfetch", "websearch", "question", "subagent"], plan.Tools.Keys);
+        Assert.Equal(Permission.Allow, build.Tools["subagent"].Default);
+        Assert.DoesNotContain("subagent", config.Agent("coordinator").Tools.Keys);
         Assert.False(string.IsNullOrWhiteSpace(plan.SystemPrompt));
 
         var coordinator = config.Agent("coordinator");

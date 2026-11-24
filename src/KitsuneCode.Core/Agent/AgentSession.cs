@@ -85,8 +85,8 @@ public sealed partial class AgentSession : IDisposable
     }
     public IReadOnlyList<ToolDefinition> OfferedTools => _tools.Definitions;
     public UsageRecord? LastUsage { get; private set; }
-    /// <summary>"Always allow" answers and the repeat guard, for the life of this session.</summary>
-    public SessionPermissions Permissions { get; } = new();
+    /// <summary>"Always allow" answers and the repeat guard, for the life of this session. A sub-agent has its own repeat guard and also honours its parent's answers.</summary>
+    public SessionPermissions Permissions { get; }
     /// <summary>The files the model has read or written, kept with the session so a resume counts them as read.</summary>
     public FileReadTracker FilesRead { get; }
 
@@ -96,6 +96,15 @@ public sealed partial class AgentSession : IDisposable
     /// <summary>The children this session has started with the session tools; null when no launcher is wired (tests, library use).</summary>
     public Sessions.ChildSessions? Children { get; }
     public McpServers Mcp { get; }
+
+    /// <summary>Set on a sub-agent run: the tool call id of the parent's <c>subagent</c> call, plus <c>#index</c> when it ran several tasks. Null for a session.</summary>
+    public string? SubagentId { get; }
+
+    public bool IsSubAgent => SubagentId is not null;
+
+    /// <summary>The session whose <c>subagent</c> call this run is; null for a session.</summary>
+    readonly AgentSession? _parent;
+
     public HookRunner Hooks { get; private set; } = null!;
     /// <summary>What SessionStart hooks added; sent after the system prompt.</summary>
     public string? HookContext { get; private set; }
@@ -106,12 +115,29 @@ public sealed partial class AgentSession : IDisposable
         _sink = sink;
         Info = info;
         _messages = messages;
+        Permissions = new SessionPermissions();
         Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
         FilesRead = new FileReadTracker((path, stamp) => services.Store.SaveFileRead(info.Id, path, stamp));
         if (services.ChildLauncher is { } launcher)
             Children = new Sessions.ChildSessions(info.Id, () => WorkingFolder, new Control.SessionControl(services.Config.Paths, services.Store), services.Store, launcher);
         LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
-        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, services.Elicitation, Log);
+        // The session waits in its subagent call while sub-agents run, so any elicitation then comes from one of theirs: nobody can answer it.
+        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, new SubAgentElicitation(services.Elicitation, () => Volatile.Read(ref _subAgentsRunning) > 0), Log);
+    }
+
+    /// <summary>A sub-agent run of <paramref name="parent"/>: its own messages and loop on the parent's session row, files, MCP servers and permission answers. No lock, no claim; it ends with its run.</summary>
+    AgentSession(AgentSession parent, string subagentId, IRunEventSink sink)
+    {
+        _services = parent._services;
+        _sink = sink;
+        Info = parent.Info;
+        _messages = [];
+        Permissions = new SessionPermissions(parent.Permissions);
+        Log = parent.Log;
+        FilesRead = parent.FilesRead;
+        Mcp = parent.Mcp;
+        SubagentId = subagentId;
+        _parent = parent;
     }
 
     /// <summary>Starts a new session in <paramref name="folder"/>.</summary>
@@ -178,6 +204,7 @@ public sealed partial class AgentSession : IDisposable
 
     public void Dispose()
     {
+        if (IsSubAgent) return;
         _titleCancel?.Cancel();
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
         ReleaseClaim();
@@ -267,19 +294,21 @@ public sealed partial class AgentSession : IDisposable
     public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null, IReadOnlyList<ToolImage>? images = null)
     {
         _runInProgress = true;
-        try { return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, images); }
-        finally { _runInProgress = false; }
+        try { return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, images, null); }
+        finally { _runInProgress = false; _runTotals = null; _runLimits = null; }
     }
 
     /// <summary>True while <see cref="RunAsync"/> is running: a compaction then is mid-turn and the model is told to carry on.</summary>
     bool _runInProgress;
 
-    async Task<RunResult> RunCoreAsync(string prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images)
+    async Task<RunResult> RunCoreAsync(string prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images, Totals? parentTotals)
     {
         await LoadedModelLookup;
         var watch = Stopwatch.StartNew();
-        var totals = new Totals();
+        var totals = new Totals(parentTotals);
         var effective = EffectiveLimits(limits);
+        _runTotals = totals;
+        _runLimits = effective;
         using var wallClock = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (effective.MaxWallTime is { } maxWallTime) wallClock.CancelAfter(maxWallTime);
         var token = wallClock.Token;
@@ -305,8 +334,7 @@ public sealed partial class AgentSession : IDisposable
             {
                 token.ThrowIfCancellationRequested();
                 AddQueuedMessages();
-                if (totals.Steps >= effective.MaxSteps) throw new LimitReachedException("maxSteps");
-                totals.Steps++;
+                BeginStep(totals, effective);
                 await CompactIfNeededAsync(totals, token);
                 Message reply;
                 try { reply = await CallModelAsync(totals, token); }
@@ -314,8 +342,7 @@ public sealed partial class AgentSession : IDisposable
                 {
                     Log.Write("context overflow; compacting and retrying once", e);
                     if (!await CompactAsync("overflow", token, totals)) throw new ContextFullException(e.Message);
-                    if (totals.Steps >= effective.MaxSteps) throw new LimitReachedException("maxSteps");
-                    totals.Steps++;
+                    BeginStep(totals, effective);
                     try { reply = await CallModelAsync(totals, token); }
                     catch (ProviderException again) when (again.Kind == ProviderErrorKind.ContextOverflow) { throw new ContextFullException(again.Message); }
                 }
@@ -396,6 +423,7 @@ public sealed partial class AgentSession : IDisposable
 
         RunResult Done(string reason, int exit)
         {
+            ReportProgress(totals, done: true);
             CloseQueue();
             var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
             _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
@@ -498,14 +526,14 @@ public sealed partial class AgentSession : IDisposable
 
     void AddUserMessage(string text, bool synthetic, IReadOnlyList<ToolImage>? images = null, string? source = null)
     {
-        if (string.IsNullOrEmpty(Info.Title) && !synthetic)
+        if (string.IsNullOrEmpty(Info.Title) && !synthetic && !IsSubAgent)
         {
             Info.Title = TitleFrom(text);
             _services.Store.UpdateSession(Info);
         }
         var message = new Message
         {
-            SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = synthetic, Source = source,
+            SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = synthetic, Source = source, SubagentId = SubagentId,
             CompletedAt = DateTimeOffset.UtcNow, Parts = { new TextPart { Text = text } },
         };
         foreach (var image in images ?? []) message.Parts.Add(new ImagePart { Image = image });
@@ -701,6 +729,7 @@ public sealed partial class AgentSession : IDisposable
     /// <summary>The "started by" line of a child session: who its user messages and its questions and permission requests come from and go to.</summary>
     string? StartedByLine()
     {
+        if (IsSubAgent) return $"session {Id} (agent {Agent.Name}) started this run as a sub-agent. Your final message is your answer; nobody can be asked; permission asks are declined.";
         if (ParentSessionId is not { } parent) return null;
         string agent = _services.Store.GetSession(parent)?.LastAgent ?? "unknown agent";
         return $"session {parent} (agent {agent}) started this session. Its messages arrive as your user messages; your questions and permission requests go to it, not to a person.";
@@ -821,7 +850,7 @@ public sealed partial class AgentSession : IDisposable
         var u = finished.Usage;
         return new UsageRecord
         {
-            SessionId = Id, MessageId = messageId, Model = model, AgentHash = Agent.Snapshot.Hash, Purpose = purpose,
+            SessionId = Id, MessageId = messageId, Model = model, AgentHash = Agent.Snapshot.Hash, Purpose = IsSubAgent ? SubagentPurpose : purpose,
             PromptTokens = u.Prompt, CachedTokens = u.Cached, OutputTokens = u.Output, ReasoningTokens = u.Reasoning,
             CacheWriteTokens = u.CacheWrite, Finish = finished.Finish, DurationMs = timer.ElapsedMs,
             TimeToFirstTokenMs = timer.FirstTokenMs, Timings = u.Timings,
@@ -848,8 +877,8 @@ public sealed partial class AgentSession : IDisposable
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (totals.ToolCalls >= maxToolCalls) throw new LimitReachedException("maxToolCalls");
-                totals.ToolCalls++;
+                if (!totals.TryBeginToolCall(maxToolCalls)) throw new LimitReachedException("maxToolCalls");
+                ReportProgress(totals);
                 call.StartedAt = DateTimeOffset.UtcNow;
                 _sink.Emit(new ToolStarted(call.CallId, call.Tool, call.Input));
                 var watch = Stopwatch.StartNew();
@@ -944,7 +973,7 @@ public sealed partial class AgentSession : IDisposable
                 _message = new Message
                 {
                     SessionId = session.Id, Role = Role.Assistant, AgentHash = session.Agent.Snapshot.Hash,
-                    Model = session.Model, State = MessageState.Streaming,
+                    Model = session.Model, State = MessageState.Streaming, SubagentId = session.SubagentId,
                 };
                 session._services.Store.AppendMessage(_message);
                 lock (session._messagesLock) session._messages.Add(_message);
@@ -1018,9 +1047,35 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
-    sealed class Totals
+    /// <summary>The steps and tool calls of a run and its tokens. A sub-agent run also counts its steps and tool calls in its parent's totals, so the parent's limits cover them.</summary>
+    sealed class Totals(Totals? parent = null)
     {
         public int Steps, ToolCalls;
+        readonly object _gate = new();
+
+        /// <summary>Counts a step, in the parent first, which decides; false (nothing counted) when <paramref name="max"/> is reached.</summary>
+        public bool TryBeginStep(int? max)
+        {
+            if (parent is not null && !parent.TryBeginStep(max)) return false;
+            lock (_gate)
+            {
+                if (parent is null && Steps >= max) return false;
+                Steps++;
+                return true;
+            }
+        }
+
+        public bool TryBeginToolCall(int? max)
+        {
+            if (parent is not null && !parent.TryBeginToolCall(max)) return false;
+            lock (_gate)
+            {
+                if (parent is null && ToolCalls >= max) return false;
+                ToolCalls++;
+                return true;
+            }
+        }
+
         long _prompt, _cached, _output, _reasoning;
         bool _hasReasoning;
 
