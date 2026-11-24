@@ -140,7 +140,9 @@ public class ProviderFileTests
     {
         using var dir = new TempDir();
         var store = new ProviderStore(Managed(dir));
-        Assert.Contains("keys are unique", Assert.Throws<ProviderStoreException>(() => store.AddModel("cloud", "local", new ModelEntry("x"))).Message);
+        var clash = Assert.Throws<ProviderStoreException>(() => store.AddModel("cloud", "local", new ModelEntry("x"))).Message;
+        Assert.Contains("keys are unique", clash);
+        Assert.Contains("llama.json", clash); // names where the key is already used
         Assert.Throws<ProviderStoreException>(() => store.AddProvider("bad name", ProviderType.OpenAI, "http://x", null, null));
         Assert.Contains("exists already", Assert.Throws<ProviderStoreException>(() => store.AddProvider("cloud", ProviderType.OpenAI, "http://x", null, null)).Message);
     }

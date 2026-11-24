@@ -133,12 +133,21 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     /// Adds a model. The id is filled in from the list, and the key defaults to the id. What the server reports is shown but left unset in
     /// the file, so a change on the server is picked up; only what nothing can probe is asked for, all of it optional.
     /// </summary>
-    public string? AddModel(string provider, string? id)
+    /// <param name="listedId">An id picked from the provider's list, used as it is; null to ask for one ("add by id").</param>
+    /// <param name="prefill">What the id prompt starts with when it is asked.</param>
+    public string? AddModel(string provider, string? listedId, string? prefill = null)
     {
-        id = Dialogs.Ask(app, "Add model", "The model's id on the provider:", id ?? "");
+        string? id = listedId ?? Dialogs.Ask(app, "Add model", "The model's id on the provider:", prefill ?? "");
         if (string.IsNullOrWhiteSpace(id)) return null;
-        string? key = Dialogs.Ask(app, "Add model", "Its key (the name /model and agents use):", id.Trim());
-        if (string.IsNullOrWhiteSpace(key)) return null;
+        id = id.Trim();
+        // The key is the id; it is asked for only when another model has it already.
+        string? key = id;
+        while (ConfigLoader.Load(paths).App.Models.TryGetValue(key, out var taken))
+        {
+            key = Dialogs.Ask(app, "Add model", $"The key '{key}' is used by a model of {taken.Provider}. Another key (the name /model and agents use):", key);
+            if (string.IsNullOrWhiteSpace(key)) return null;
+            key = key.Trim();
+        }
         string probe = Probe(provider);
         string note = probe.Length > 0 ? probe + "\nLeave the values below blank to keep detecting them.\n" : "";
         int? window = AskNumber($"{note}Context window in tokens (blank: unset):");
@@ -147,12 +156,12 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         string? levels = Dialogs.Ask(app, "Add model", "Reasoning levels, comma separated, e.g. low,medium,high (blank: none):");
         List<string> levelList = [.. (levels ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
         string? effort = levelList.Count > 0 ? Dialogs.Ask(app, "Add model", $"Default level ({string.Join(", ", levelList)}; blank: the first):", levelList[0]) : null;
-        var entry = new ModelEntry(id.Trim(), ContextWindow: window, MaxOutputTokens: output,
+        var entry = new ModelEntry(id, ContextWindow: window, MaxOutputTokens: output,
             Vision: vision?.Trim().ToLowerInvariant() switch { "yes" or "y" => true, "no" or "n" => false, _ => null },
             ReasoningLevels: levelList, ReasoningEffort: string.IsNullOrWhiteSpace(effort) ? null : effort.Trim());
-        if (!Try(() => _store.AddModel(provider, key.Trim(), entry))) return null;
-        say($"Added model {key.Trim()}.");
-        return key.Trim();
+        if (!Try(() => _store.AddModel(provider, key, entry))) return null;
+        say($"Added model {key}.");
+        return key;
     }
 
     int? AskNumber(string prompt)
@@ -202,7 +211,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         {
             string? provider = ConfigLoader.Load(paths).App.Providers.Keys.FirstOrDefault() ?? AddProvider();
             if (provider is null) return false;
-            string? key = AddModel(provider, ProviderModelHint(provider));
+            string? key = AddModel(provider, null, ProviderModelHint(provider));
             if (key is null)
             {
                 if (Dialogs.Confirm(app, "No model yet", "Try adding the model again?", "Again")) continue;
