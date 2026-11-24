@@ -38,6 +38,31 @@ public class AnthropicProviderTests
         return events;
     }
 
+
+    [Fact]
+    public async Task Usage_in_message_delta_wins_over_the_rough_count_of_message_start()
+    {
+        // QwenCloud's Anthropic address: input 34328 and no cache at the start, the real numbers at the end.
+        var events = await Collect(new FakeHttp().Fixture("anthropic/usage-in-delta.sse"), Request());
+
+        var usage = events.OfType<CallFinished>().Single().Usage;
+        Assert.Equal(14 + 34341, usage.Prompt);
+        Assert.Equal(34341, usage.Cached);
+        Assert.Equal(13, usage.Output);
+        Assert.Equal(0, usage.CacheWrite);
+    }
+
+    [Fact]
+    public async Task Without_usage_in_message_delta_the_start_counts_stand_and_only_output_comes_from_the_end()
+    {
+        // The documented Anthropic stream: message_start has the input and cache numbers, message_delta only output_tokens.
+        var events = await Collect(new FakeHttp().Fixture("anthropic/thinking-text.sse"), Request());
+
+        var usage = events.OfType<CallFinished>().Single().Usage;
+        Assert.Equal(20 + 3000 + 1500, usage.Prompt);
+        Assert.Equal(3000, usage.Cached);
+        Assert.Equal(1500, usage.CacheWrite);
+    }
     [Fact]
     public async Task The_cache_breakpoint_never_lands_on_a_thinking_block()
     {

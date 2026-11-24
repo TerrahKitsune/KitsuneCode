@@ -104,7 +104,13 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
                         return Delta((int)data["index"]!, data["delta"]!);
                     case "message_delta":
                         _stop = (string?)data["delta"]?["stop_reason"] ?? _stop;
-                        _output = (long?)data["usage"]?["output_tokens"] ?? _output;
+                        // The usage of message_delta is cumulative and wins over message_start's wherever it has a field: some servers (QwenCloud's
+                        // Anthropic-compatible one) send a rough input count at the start and the real input and cache numbers at the end.
+                        var final = data["usage"];
+                        _input = (long?)final?["input_tokens"] ?? _input;
+                        _cacheRead = (long?)final?["cache_read_input_tokens"] ?? _cacheRead;
+                        _cacheWrite = (long?)final?["cache_creation_input_tokens"] ?? _cacheWrite;
+                        _output = (long?)final?["output_tokens"] ?? _output;
                         return null;
                     case "message_stop":
                         Stopped = true;
