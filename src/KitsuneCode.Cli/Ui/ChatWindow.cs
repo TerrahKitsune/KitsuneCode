@@ -64,8 +64,8 @@ sealed partial class ChatWindow : Window
     readonly ListView _completions = new() { Visible = false, CanFocus = false };
     readonly ObservableCollection<string> _completionItems = [];
     readonly SpinnerView _spinner = new() { Visible = false };
-    readonly Label _state = new() { Text = "Ready" };
-    readonly Label _info = new();
+    readonly Label _state = new() { Text = "Ready", HotKeySpecifier = NoHotKey.Specifier };
+    readonly Label _info = new() { HotKeySpecifier = NoHotKey.Specifier };
     DateTime _escArmedUntil = DateTime.MinValue;
     long _sessionOutputTokens;
 

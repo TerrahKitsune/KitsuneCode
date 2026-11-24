@@ -20,7 +20,7 @@ static class Dialogs
         if (items.Count == 0) return null;
         (string, int)? result = null;
         using var dialog = new Dialog { Title = title, Width = Dim.Percent(85), Height = Dim.Percent(70) };
-        var label = new Label { Text = help, X = 0, Y = 0, Width = Dim.Fill() };
+        var label = new Label { Text = help, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
         var list = new PickList { X = 0, Y = 2, Width = Dim.Fill(), Height = Dim.Fill(1) };
         list.SetSource(new ObservableCollection<string>(items));
         list.SelectedItem = Math.Clamp(selected, 0, items.Count - 1);
@@ -57,7 +57,7 @@ static class Dialogs
     {
         string? result = null;
         using var dialog = new Dialog { Title = title, Width = Dim.Percent(70), Height = 7 };
-        var label = new Label { Text = prompt, X = 0, Y = 0, Width = Dim.Fill() };
+        var label = new Label { Text = prompt, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
         var field = new TextField { Text = initial, X = 0, Y = 1, Width = Dim.Fill() };
         field.KeyDown += (_, key) =>
         {

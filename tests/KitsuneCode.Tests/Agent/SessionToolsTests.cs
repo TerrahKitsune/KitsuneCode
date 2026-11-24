@@ -81,8 +81,12 @@ public class SessionToolsTests
             switch (input.GetProperty("kind").GetString())
             {
                 case "permission":
-                    string command = input.GetProperty("command").GetString()!;
-                    var request = new PermissionRequest("bash", JsonDocument.Parse(JsonSerializer.Serialize(new { command })).RootElement, $"bash: {command}", command.Split(' ')[0]);
+                    string? command = input.TryGetProperty("command", out var c) ? c.GetString() : null;
+                    string tool = input.TryGetProperty("tool", out var t) ? t.GetString()! : "bash";
+                    List<string> places = input.TryGetProperty("places", out var p) ? [.. p.EnumerateArray().Select(x => x.GetString()!)] : [];
+                    object arguments = command is null ? new { filePath = places[0] } : new { command };
+                    var request = new PermissionRequest(tool, JsonDocument.Parse(JsonSerializer.Serialize(arguments)).RootElement,
+                        command is null ? $"{tool} (outside the working folder: {string.Join(", ", places)})" : $"bash: {command}", command?.Split(' ')[0], places);
                     return new ToolResult((await pending.WrapPermission(null).AskAsync(request, cancellationToken)).ToString());
                 case "elicitation":
                     var form = new ElicitRequestParams
@@ -422,9 +426,11 @@ public class SessionToolsTests
         Assert.Equal("AllowOnce", ChildResultOf(rig));
         var asked = Assert.Single(prompt.Asked);
         Assert.Equal("session_answer", asked.Tool);
-        Assert.Contains(once, asked.Reason);
-        Assert.Contains("bash: npm install a", asked.Reason);
-        Assert.Contains("needed for the build", asked.Reason);
+        Assert.Equal("session_answer", asked.Reason);
+        Assert.Equal("a child's `npm install*`", asked.Remembers);
+        Assert.Contains(once, asked.Input.GetProperty("child").GetString());
+        Assert.Equal("bash: npm install a", asked.Input.GetProperty("asked").GetString());
+        Assert.Equal("needed for the build", asked.Input.GetProperty("reason").GetString());
 
         var (always, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"npm install b"}""");
         await rig.CallAsync(tools, "session_answer", new { id = always, pending = "p1", answer = "allow" });
@@ -445,6 +451,61 @@ public class SessionToolsTests
         await rig.CallAsync(tools, "session_wait", new { ids = new[] { other }, timeout = 20 });
         Assert.Equal("Deny", ChildResultOf(rig));
         Assert.Equal(3, prompt.Asked.Count);
+    }
+
+    [Fact]
+    public async Task Always_allow_for_a_read_outside_the_folder_covers_that_path_and_no_other()
+    {
+        using var rig = new Rig();
+        var prompt = new ScriptedPrompt(PermissionAnswer.AlwaysAllow, PermissionAnswer.AllowOnce);
+        var tools = rig.Tools("""{ "read": "ask" }""", prompt);
+
+        var (first, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","tool":"read","places":["C:/Windows/win.ini"]}""");
+        await rig.CallAsync(tools, "session_answer", new { id = first, pending = "p1", answer = "allow" });
+        await rig.CallAsync(tools, "session_wait", new { ids = new[] { first }, timeout = 20 });
+        Assert.Equal("a child's read for C:/Windows/win.ini", Assert.Single(prompt.Asked).Remembers);
+
+        var (same, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","tool":"read","places":["C:/Windows/win.ini"]}""");
+        await rig.CallAsync(tools, "session_answer", new { id = same, pending = "p1", answer = "allow" });
+        await rig.CallAsync(tools, "session_wait", new { ids = new[] { same }, timeout = 20 });
+        Assert.Single(prompt.Asked);
+
+        var (other, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","tool":"read","places":["C:/Windows/system.ini"]}""");
+        await rig.CallAsync(tools, "session_answer", new { id = other, pending = "p1", answer = "allow" });
+        await rig.CallAsync(tools, "session_wait", new { ids = new[] { other }, timeout = 20 });
+        Assert.Equal(2, prompt.Asked.Count);
+        Assert.Equal("a child's read for C:/Windows/system.ini", prompt.Asked[1].Remembers);
+    }
+
+    [Fact]
+    public async Task Always_allow_for_a_bash_prefix_covers_only_the_places_it_was_given_for()
+    {
+        using var rig = new Rig();
+        var prompt = new ScriptedPrompt(PermissionAnswer.AlwaysAllow, PermissionAnswer.AllowOnce);
+        var tools = rig.Tools("""{ "bash": "ask" }""", prompt);
+
+        var (first, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"cat x","places":["C:/a/one.txt"]}""");
+        await rig.CallAsync(tools, "session_answer", new { id = first, pending = "p1", answer = "allow" });
+        await rig.CallAsync(tools, "session_wait", new { ids = new[] { first }, timeout = 20 });
+        Assert.Equal("a child's `cat x*` for C:/a/one.txt", Assert.Single(prompt.Asked).Remembers);
+
+        var (other, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"cat x","places":["C:/b/two.txt"]}""");
+        await rig.CallAsync(tools, "session_answer", new { id = other, pending = "p1", answer = "allow" });
+        await rig.CallAsync(tools, "session_wait", new { ids = new[] { other }, timeout = 20 });
+        Assert.Equal(2, prompt.Asked.Count);
+
+        var (inside, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"cat x","places":["C:/a/one.txt"]}""");
+        await rig.CallAsync(tools, "session_answer", new { id = inside, pending = "p1", answer = "allow" });
+        await rig.CallAsync(tools, "session_wait", new { ids = new[] { inside }, timeout = 20 });
+        Assert.Equal(2, prompt.Asked.Count);
+    }
+
+    [Fact]
+    public void The_coordinators_dialog_text_says_the_request_once_and_adds_no_second_period()
+    {
+        var input = JsonDocument.Parse(JsonSerializer.Serialize(new { child = "ses_x", agent = "build", asked = "read (outside)", coordinatorChose = "allow", reason = "no risk." })).RootElement;
+        string text = PermissionText.Describe("session_answer", input, "C:/work");
+        Assert.Equal("Child ses_x (build) asked:\nread (outside)\n\nThe coordinator chose: allow\nIts reason: no risk.", text);
     }
 
     [Fact]

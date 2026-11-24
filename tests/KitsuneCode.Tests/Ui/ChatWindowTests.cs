@@ -479,7 +479,7 @@ public class ChatWindowTests
             string parent = h.Store.ListRecordedLive(null).Single().Id;
             h.Store.CreateSession(new KitsuneCode.Core.Storage.SessionInfo { Id = "ses_0123456789abcdef", Folder = h.Folder, ParentId = parent, LastAgent = "build" });
             await Until(app, () => window.ChildrenLine is not null, "the children line");
-            Assert.Equal("children: ses_01234567 build ended", await Read(app, () => window.ChildrenLine));
+            Assert.Equal("children: 1 ended", await Read(app, () => window.ChildrenLine));
         });
     }
 
@@ -490,11 +490,23 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void A_label_with_the_hotkey_off_keeps_its_underscore_and_has_no_hotkey()
+    {
+        var plain = new Terminal.Gui.Views.Label { Text = "ses_01a20d9f build", HotKeySpecifier = NoHotKey.Specifier };
+        var marked = new Terminal.Gui.Views.Label { Text = "ses_01a20d9f build" };
+        Assert.Equal(Terminal.Gui.Input.Key.Empty, plain.HotKey);
+        Assert.NotEqual(Terminal.Gui.Input.Key.Empty, marked.HotKey);
+    }
+
+    [Fact]
     public void The_children_line_lists_each_child_with_its_agent_and_state_and_nothing_without_children()
     {
         Assert.Null(ChatWindow.FormatChildren([]));
         Assert.Equal("children: ses_a build running · ses_b plan waiting", ChatWindow.FormatChildren([("ses_a", "build", "running"), ("ses_b", "plan", "waiting")]));
-        Assert.Equal("children: ses_01234567 ? ended", ChatWindow.FormatChildren([("ses_0123456789abcdef", null, "ended")]));
+        Assert.Equal("children: 1 ended", ChatWindow.FormatChildren([("ses_0123456789abcdef", null, "ended")]));
+        Assert.Equal("children: ses_a plan running · 2 ended",
+            ChatWindow.FormatChildren([("ses_x", "build", "ended"), ("ses_a", "plan", "running"), ("ses_y", "plan", "ended")]));
+        Assert.Equal("children: ses_01234567 ? idle", ChatWindow.FormatChildren([("ses_0123456789abcdef", null, "idle")]));
     }
 
     [Fact]

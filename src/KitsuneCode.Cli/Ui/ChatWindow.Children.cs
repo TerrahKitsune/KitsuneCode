@@ -6,24 +6,33 @@ namespace KitsuneCode.Cli.Ui;
 /// <summary>One compact line under the status bar while the session has children: <c>children: ses_01a20d54 build running · ses_01a20d71 plan waiting</c>.</summary>
 sealed partial class ChatWindow
 {
-    readonly Label _children = new() { Visible = false };
+    readonly Label _children = new() { Visible = false, HotKeySpecifier = NoHotKey.Specifier };
     int _childrenRow;
     bool _childrenTimer;
     bool _childrenPolling;
 
     public string? ChildrenLine => _children.Visible ? _children.Text : null;
 
-    /// <summary>The line for these children, or null when there are none. State is running, idle, waiting (for input) or ended.</summary>
+    /// <summary>
+    /// The line for these children, or null when there are none: each live one (running, idle, waiting for input) by id, agent
+    /// and state, then how many have ended.
+    /// </summary>
     internal static string? FormatChildren(IEnumerable<(string Id, string? Agent, string State)> children)
     {
-        var parts = children.Select(c => $"{ShortId(c.Id)} {c.Agent ?? "?"} {c.State}").ToList();
-        return parts.Count == 0 ? null : "children: " + string.Join(" · ", parts);
+        var all = children.ToList();
+        if (all.Count == 0) return null;
+        var parts = all.Where(c => c.State != Ended).Select(c => $"{ShortId(c.Id)} {c.Agent ?? "?"} {c.State}").ToList();
+        int ended = all.Count - parts.Count;
+        if (ended > 0) parts.Add($"{ended} ended");
+        return "children: " + string.Join(" · ", parts);
     }
+
+    const string Ended = "ended";
 
     static string ShortId(string id) => id.Length <= 12 ? id : id[..12];
 
     static string ChildState(SessionStatus status) =>
-        !status.Live ? "ended"
+        !status.Live ? Ended
         : status.State.StartsWith("waiting", StringComparison.Ordinal) ? "waiting"
         : status.State == SessionStatus.Ending ? "ending"
         : status.State;
@@ -67,7 +76,7 @@ sealed partial class ChatWindow
                         var status = await kids.Control.StatusAsync(info.Id, CancellationToken.None);
                         rows.Add((info.Id, status.Agent ?? info.LastAgent, ChildState(status)));
                     }
-                    catch (Core.Agent.SessionException) { rows.Add((info.Id, info.LastAgent, "ended")); }
+                    catch (Core.Agent.SessionException) { rows.Add((info.Id, info.LastAgent, Ended)); }
                 }
                 string? text = FormatChildren(rows);
                 _app.Invoke(() => ShowChildren(text));

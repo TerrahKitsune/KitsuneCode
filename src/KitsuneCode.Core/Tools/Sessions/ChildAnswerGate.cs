@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 
@@ -34,19 +35,20 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
         if (decision == Permission.Allow) return Verdict.Allowed;
         if (decision == Permission.Deny) return Verdict.Refused;
 
-        // The same keys as GatedToolBox's always-allow for bash: one per chained command's prefix.
+        // The same keys as GatedToolBox's always-allow: a tool by the places that made it ask, bash by each chained command's prefix and those places.
+        var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? "").ToList();
         var prefixes = command is null ? [] : PermissionRules.Prefixes(command);
-        var keys = command is null ? [$"child|{tool}|{(elicitation ? (string?)pending.Details["server"] : "")}"]
+        var keys = elicitation ? [$"child|elicitation|{(string?)pending.Details["server"]}"]
+            : command is null ? [$"child|{tool}|{string.Join("|", places)}"]
             : prefixes.Count == 0 ? [$"child|bash|{command}"]
-            : prefixes.Select(p => $"child|bash|{p}").ToList();
+            : prefixes.Select(p => $"child|bash|{p}|{string.Join("|", places)}").ToList();
         if (keys.All(permissions.IsAlwaysAllowed)) return Verdict.Allowed;
 
         string asked = SessionTools.PendingText(pending);
-        string shown = $"Child {childId} ({childAgent ?? "unknown agent"}) asked {asked}";
         var input = JsonSerializer.SerializeToElement(new { child = childId, agent = childAgent, asked, coordinatorChose = elicitation ? "accept" : "allow", reason });
-        string remembers = command is null ? $"{tool}" : string.Join(", ", prefixes.Select(p => $"`{p}`"));
-        var answer = await prompt.AskAsync(new PermissionRequest("session_answer", input,
-            $"session_answer: {shown}. The coordinator chose to allow it{(string.IsNullOrWhiteSpace(reason) ? "" : $": {reason}")}", $"{remembers} for all its children"), cancellationToken);
+        string what = elicitation ? $"{tool} from {(string?)pending.Details["server"]}" : command is null ? tool : string.Join(", ", prefixes.Select(p => $"`{p}`"));
+        string remembers = $"a child's {what}{(places.Count > 0 ? $" for {string.Join(", ", places)}" : "")}";
+        var answer = await prompt.AskAsync(new PermissionRequest("session_answer", input, "session_answer", remembers), cancellationToken);
         switch (answer)
         {
             case PermissionAnswer.AlwaysAllow:

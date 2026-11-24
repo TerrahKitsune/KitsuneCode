@@ -59,7 +59,7 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
             ? r.EnumerateArray().Select(x => x.GetString()).ToHashSet() : [];
         var fields = new List<Field>();
         using var dialog = new Dialog { Title = heading, Width = Dim.Percent(80), Height = Dim.Percent(80) };
-        var text = new Label { Text = message, X = 0, Y = 0, Width = Dim.Fill() };
+        var text = new Label { Text = message, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
         dialog.Add(text);
         int y = 2;
         if (schema.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object)
@@ -70,9 +70,9 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
                 string type = p.TryGetProperty("type", out var t) ? t.GetString() ?? "string" : "string";
                 string title = p.TryGetProperty("title", out var ti) ? ti.GetString() ?? property.Name : property.Name;
                 bool isRequired = required.Contains(property.Name);
-                dialog.Add(new Label { Text = title + (isRequired ? " *" : ""), X = 0, Y = y });
+                dialog.Add(new Label { Text = title + (isRequired ? " *" : ""), X = 0, Y = y, HotKeySpecifier = NoHotKey.Specifier });
                 if (p.TryGetProperty("description", out var d) && d.GetString() is { Length: > 0 } description)
-                    dialog.Add(new Label { Text = description, X = 2, Y = ++y });
+                    dialog.Add(new Label { Text = description, X = 2, Y = ++y, HotKeySpecifier = NoHotKey.Specifier });
                 y++;
                 var values = Choices(p);
                 View control;
