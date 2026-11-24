@@ -15,6 +15,9 @@ public static partial class ToolPaths
         path = path.Trim();
         if (OperatingSystem.IsWindows() && MsysDrive().Match(path) is { Success: true } m)
             path = $"{char.ToUpperInvariant(m.Groups[1].Value[0])}:\\{m.Groups[2].Value}";
+        // Git Bash's /tmp is the temp folder; a file written there by a command is read back through the same name.
+        else if (OperatingSystem.IsWindows() && MsysTmp().IsMatch(path))
+            path = TempFolder + path[4..].TrimStart('/');
         return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(workingFolder, path));
     }
 
@@ -77,8 +80,32 @@ public static partial class ToolPaths
         ".zig-cache", "zig-out", ".coverage", "coverage", "tmp", "temp", ".cache", "cache", "logs", ".venv", "venv", "env", ".vs",
     };
 
-    /// <summary>Files under <paramref name="root"/>, skipping <see cref="IgnoredFolders"/> and unreadable folders.</summary>
-    public static IEnumerable<string> Files(string root, Func<string, bool>? skipFolder = null)
+    /// <summary>
+    /// The skipped folders the user named after all: those on the <paramref name="root"/> path and the literal segments of the glob
+    /// <paramref name="patterns"/> (<c>public/vendor/*.js</c> names <c>vendor</c>). Searching inside a folder you name is never refused.
+    /// </summary>
+    public static HashSet<string> NamedFolders(string root, params string?[] patterns)
+    {
+        var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var segment in root.Split('\\', '/')) if (IgnoredFolders.Contains(segment)) named.Add(segment);
+        foreach (var pattern in patterns)
+            foreach (var segment in (pattern ?? "").Split('\\', '/'))
+                if (IgnoredFolders.Contains(segment)) named.Add(segment);
+        return named;
+    }
+
+    /// <summary>The line that tells the model which folders a search left out, or empty when it left none out.</summary>
+    public static string SkippedNote(IEnumerable<string> skipped)
+    {
+        var names = skipped.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        return names.Count == 0 ? "" : $"\n\n(Skipped folders: {string.Join(", ", names)}. Name one in the pattern or path to include it.)";
+    }
+
+    /// <summary>
+    /// Files under <paramref name="root"/>, skipping <see cref="IgnoredFolders"/> (except those in <paramref name="named"/>) and unreadable
+    /// folders. The names of the skipped folders are added to <paramref name="skipped"/> as the walk meets them.
+    /// </summary>
+    public static IEnumerable<string> Files(string root, Func<string, bool>? skipFolder = null, ISet<string>? named = null, ICollection<string>? skipped = null)
     {
         var pending = new Stack<string>();
         pending.Push(root);
@@ -95,7 +122,11 @@ public static partial class ToolPaths
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
             foreach (var file in files) yield return file;
             foreach (var sub in dirs.Reverse())
-                if (!IgnoredFolders.Contains(Path.GetFileName(sub)) && skipFolder?.Invoke(sub) != true) pending.Push(sub);
+            {
+                string name = Path.GetFileName(sub);
+                if (IgnoredFolders.Contains(name) && named?.Contains(name) != true) skipped?.Add(name);
+                else if (skipFolder?.Invoke(sub) != true) pending.Push(sub);
+            }
         }
     }
 
@@ -155,6 +186,9 @@ public static partial class ToolPaths
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
+
+    [GeneratedRegex("^/tmp(?:/|$)")]
+    private static partial Regex MsysTmp();
 
     [GeneratedRegex("^/([a-zA-Z])/(.*)$")]
     private static partial Regex MsysDrive();

@@ -36,7 +36,8 @@ public sealed class ListTool : ITool, IPathTool
         var ignore = ToolArgs.OptionalStrings(input, "ignore").Select(ToolPaths.Glob).ToList();
         bool Ignored(string path) => ignore.Any(g => g.IsMatch(ToolPaths.Relative(root, path)) || g.IsMatch(ToolPaths.Relative(root, path) + "/"));
 
-        var files = ToolPaths.Files(root, Ignored).Where(f => !Ignored(f)).Take(Limit + 1).ToList();
+        List<string> skipped = [];
+        var files = ToolPaths.Files(root, Ignored, ToolPaths.NamedFolders(root), skipped).Where(f => !Ignored(f)).Take(Limit + 1).ToList();
         bool truncated = files.Count > Limit;
         if (truncated) files.RemoveAt(Limit);
 
@@ -55,7 +56,7 @@ public sealed class ListTool : ITool, IPathTool
         var output = new StringBuilder($"{root}{Path.DirectorySeparatorChar}\n");
         tree.Render(output, 1);
         if (truncated) output.Append($"\n(Showing the first {Limit} files. Use a more specific path, or glob, to see more.)");
-        return Task.FromResult(new ToolResult(output.ToString().TrimEnd()));
+        return Task.FromResult(new ToolResult(output.ToString().TrimEnd() + ToolPaths.SkippedNote(skipped)));
     }
 
     /// <summary>Renders as a tree: folders first by name, then files, two spaces per level.</summary>
@@ -109,17 +110,20 @@ public sealed class GlobTool : ITool, IPathTool
     {
         string root = ToolPaths.Resolve(ToolArgs.OptionalString(input, "path") ?? context.WorkingFolder, context.WorkingFolder);
         if (!Directory.Exists(root)) return Task.FromResult(ToolResult.Error($"Directory not found: {root}"));
-        var glob = ToolPaths.Glob(ToolArgs.String(input, "pattern"));
-        var matches = ToolPaths.Files(root)
+        string globPattern = ToolArgs.String(input, "pattern");
+        var glob = ToolPaths.Glob(globPattern);
+        List<string> skipped = [];
+        var matches = ToolPaths.Files(root, named: ToolPaths.NamedFolders(root, globPattern), skipped: skipped)
             .Where(f => glob.IsMatch(ToolPaths.Relative(root, f)))
             .Select(f => (Path: f, Time: File.GetLastWriteTimeUtc(f)))
             .OrderByDescending(f => f.Time)
             .Select(f => f.Path)
             .ToList();
-        if (matches.Count == 0) return Task.FromResult(new ToolResult("No files found"));
+        string note = ToolPaths.SkippedNote(skipped);
+        if (matches.Count == 0) return Task.FromResult(new ToolResult("No files found" + note));
         var output = string.Join("\n", matches.Take(Limit));
         if (matches.Count > Limit) output += $"\n\n(Results are truncated: showing {Limit} of {matches.Count}. Consider using a more specific path or pattern.)";
-        return Task.FromResult(new ToolResult(output));
+        return Task.FromResult(new ToolResult(output + note));
     }
 }
 
@@ -163,7 +167,8 @@ public sealed class GrepTool : ITool, IPathTool
         var include = ToolArgs.OptionalString(input, "include") is { } inc ? ToolPaths.Glob(inc) : null;
 
         if (!File.Exists(root) && !Directory.Exists(root)) return Task.FromResult(ToolResult.Error($"Path not found: {root}"));
-        IEnumerable<string> files = File.Exists(root) ? [root] : ToolPaths.Files(root);
+        List<string> skipped = [];
+        IEnumerable<string> files = File.Exists(root) ? [root] : ToolPaths.Files(root, named: ToolPaths.NamedFolders(root, ToolArgs.OptionalString(input, "include")), skipped: skipped);
         var hits = new List<(string File, DateTime Time, List<(int Line, string Text)> Lines)>();
         int total = 0;
         foreach (var file in files)
@@ -186,7 +191,8 @@ public sealed class GrepTool : ITool, IPathTool
             total += lines.Count;
             hits.Add((file, File.GetLastWriteTimeUtc(file), lines));
         }
-        if (total == 0) return Task.FromResult(new ToolResult("No files found"));
+        string note = ToolPaths.SkippedNote(skipped);
+        if (total == 0) return Task.FromResult(new ToolResult("No files found" + note));
 
         var output = new StringBuilder($"Found {total} matches\n");
         int shown = 0;
@@ -201,6 +207,6 @@ public sealed class GrepTool : ITool, IPathTool
             }
         }
         if (shown < total) output.Append($"\n(Results are truncated: showing {shown} of {total} matches. Consider using a more specific path or pattern.)");
-        return Task.FromResult(new ToolResult(output.ToString().TrimEnd()));
+        return Task.FromResult(new ToolResult(output.ToString().TrimEnd() + note));
     }
 }

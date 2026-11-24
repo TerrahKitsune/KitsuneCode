@@ -35,7 +35,7 @@ public static partial class BashPathGuard
         foreach (var segment in PermissionRules.CommandSegments(command))
         {
             var tokens = Tokens(segment);
-            bool changesDirectory = tokens.Count > 0 && DirectoryChangers.Contains(tokens[0]);
+            bool changesDirectory = tokens.Count > 0 && DirectoryChangers.Contains(Plain(tokens[0]));
             bool targetSeen = false;
             for (int i = 0; i < tokens.Count; i++)
             {
@@ -44,7 +44,7 @@ public static partial class BashPathGuard
                 {
                     // A target that is a substitution was split off the segment by the separators.
                     if (i + 1 == tokens.Count) { unresolvable.Add("a substitution"); continue; }
-                    string target = tokens[++i];
+                    string target = Plain(tokens[++i]);
                     if (IgnoredTargets.Contains(target)) continue;
                     string expanded = ExpandHome(target, home);
                     if (expanded.AsSpan().IndexOfAny("$`%") >= 0 || Resolve(expanded, baseFolder, tempFolder, shell) is not { } path) unresolvable.Add(target);
@@ -53,14 +53,15 @@ public static partial class BashPathGuard
                 }
 
                 if (i == 0) continue;
-                string argument = token;
+                bool quoted = IsQuoted(token);
+                string argument = Plain(token);
                 if (changesDirectory && !targetSeen && !argument.StartsWith('-'))
                 {
                     targetSeen = true;
                     if (argument != "-" && Resolve(ExpandHome(argument, home), baseFolder, tempFolder, shell) is { } directory) Check(directory);
                     continue;
                 }
-                if (PathCandidate(argument, home, shell) is { } candidate && Resolve(candidate, baseFolder, tempFolder, shell) is { } resolved) Check(resolved);
+                if (PathCandidate(argument, quoted, home, shell) is { } candidate && Resolve(candidate, baseFolder, tempFolder, shell) is { } resolved) Check(resolved);
             }
             // A bare cd goes to the home folder.
             if (changesDirectory && !targetSeen) Check(home);
@@ -69,17 +70,31 @@ public static partial class BashPathGuard
     }
 
     /// <summary>The part of an argument that looks like a path, or null: <c>C:\x</c>, <c>/c/x</c> (Git Bash), <c>~/x</c>, anything with a <c>..</c> step, and the value of <c>--flag=value</c>.</summary>
-    static string? PathCandidate(string argument, string home, ShellKind shell)
+    static string? PathCandidate(string argument, bool quoted, string home, ShellKind shell)
     {
         if (UrlScheme().IsMatch(argument)) return null;
         string value = FlagValue().Match(argument) is { Success: true } flag ? flag.Groups[1].Value : argument;
         value = ExpandHome(value, home);
         if (IgnoredTargets.Contains(value)) return null;
+        if (quoted && IsExpression(value)) return null;
         if (ParentStep().IsMatch(value)) return value;
         if (!OperatingSystem.IsWindows()) return value.StartsWith('/') ? value : null; // any /… is absolute; drive letters and /c/… mean nothing here
         if (DriveRooted().IsMatch(value) || value.StartsWith(@"\\")) return value;
         return shell == ShellKind.Bash && value.StartsWith('/') ? value : null; // Git Bash: /c/x is a drive, /etc and /usr are inside Git's install folder
     }
+
+    /// <summary>
+    /// Whether a quoted word is an expression (a lone <c>"/"</c> separator, a regex, a sed script) and not a path. Narrow on purpose:
+    /// <c>'/c/Users/x'</c> and <c>"/etc/hosts"</c> are still paths.
+    /// </summary>
+    static bool IsExpression(string value) => value == "/" || SedScript().IsMatch(value) || (value.StartsWith('/') && RegexConstruct().IsMatch(value));
+
+    /// <summary>Marks a word that had quotes in it, so a regex or a separator in quotes is told from a path.</summary>
+    const char QuotedMark = (char)2;
+
+    static bool IsQuoted(string token) => token.Length > 0 && token[0] == QuotedMark;
+
+    static string Plain(string token) => IsQuoted(token) ? token[1..] : token;
 
     static string? Resolve(string path, string workingFolder, string tempFolder, ShellKind shell)
     {
@@ -113,7 +128,13 @@ public static partial class BashPathGuard
         var tokens = new List<string>();
         var word = new System.Text.StringBuilder();
         char quote = '\0';
-        void Flush() { if (word.Length > 0) tokens.Add(word.ToString()); word.Clear(); }
+        bool hadQuote = false;
+        void Flush()
+        {
+            if (word.Length > 0) tokens.Add((hadQuote ? QuotedMark.ToString() : "") + word);
+            word.Clear();
+            hadQuote = false;
+        }
         for (int i = 0; i < segment.Length; i++)
         {
             char c = segment[i];
@@ -124,7 +145,7 @@ public static partial class BashPathGuard
                 else word.Append(c);
                 continue;
             }
-            if (c is '\'' or '"') { quote = c; continue; }
+            if (c is '\'' or '"') { quote = c; hadQuote = true; continue; }
             if (char.IsWhiteSpace(c)) { Flush(); continue; }
             if (c != '>') { word.Append(c); continue; }
 
@@ -146,6 +167,14 @@ public static partial class BashPathGuard
 
     [GeneratedRegex(@"^--?[\w-]+[=:](.+)$")]
     private static partial Regex FlagValue();
+
+    // s/…/…/flags or s|…|…|flags, y/…/…/: the delimiter is any punctuation character.
+    [GeneratedRegex(@"^[sy]([^\w\s]).*\1.*\1[a-zA-Z]*$")]
+    private static partial Regex SedScript();
+
+    // [^…], [abc], \. \/ \w \d \s, an alternation, .* or .+, a group with a quantifier, (?…), an anchor at the end, or a group left open (the command splits at a quoted `|`).
+    [GeneratedRegex(@"\[\^|\[[^\]]+\]|\\[./wdsWDS]|\||\.[*+]|\)[*+?]|\(\?|\$$|\([^)]*$")]
+    private static partial Regex RegexConstruct();
 
     [GeneratedRegex(@"^/tmp(?:/|$)")]
     private static partial Regex MsysTemp();

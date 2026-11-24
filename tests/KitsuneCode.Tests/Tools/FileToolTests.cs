@@ -146,7 +146,41 @@ public class FileToolTests : IDisposable
         _dir.File("readme.md", "");
         _dir.File("skip/me.txt", "");
         var listing = await Run(new ListTool(), new { ignore = new[] { "skip/" } });
-        Assert.Equal($"{_dir.Path}\\\n  src/\n    sub/\n      deep.cs\n    app.cs\n  readme.md", listing.Output);
+        Assert.Equal($"{_dir.Path}\\\n  src/\n    sub/\n      deep.cs\n    app.cs\n  readme.md\n\n(Skipped folders: bin. Name one in the pattern or path to include it.)", listing.Output);
+    }
+
+    [Fact]
+    public async Task Glob_and_grep_search_a_skipped_folder_that_the_pattern_or_path_names_and_otherwise_say_what_they_skipped()
+    {
+        _dir.File("app/public/vendor/marked.min.js", "marked");
+        _dir.File("app/public/vendor/purify.min.js", "purify");
+        _dir.File("app/public/main.js", "marked");
+
+        string named = (await Run(new GlobTool(), new { pattern = "app/public/vendor/*.js" })).Output;
+        Assert.Equal(["marked.min.js", "purify.min.js"], named.Split('\n').Select(Path.GetFileName).Order());
+        Assert.DoesNotContain("Skipped", named);
+
+        string byPath = (await Run(new GlobTool(), new { pattern = "*.js", path = _dir.Combine("app", "public", "vendor") })).Output;
+        Assert.Equal(["marked.min.js", "purify.min.js"], byPath.Split('\n').Select(Path.GetFileName).Order());
+
+        string unnamed = (await Run(new GlobTool(), new { pattern = "**/*.js" })).Output;
+        Assert.Equal(["main.js"], unnamed.Split('\n')[..1].Select(Path.GetFileName));
+        Assert.EndsWith("(Skipped folders: vendor. Name one in the pattern or path to include it.)", unnamed);
+        Assert.Equal("No files found\n\n(Skipped folders: vendor. Name one in the pattern or path to include it.)",
+            (await Run(new GlobTool(), new { pattern = "**/*.css" })).Output);
+
+        var grepByPath = (await Run(new GrepTool(), new { pattern = "purify", path = _dir.Combine("app", "public", "vendor") })).Output;
+        Assert.Contains("purify.min.js", grepByPath);
+        var grepOther = (await Run(new GrepTool(), new { pattern = "purify" })).Output;
+        Assert.Equal("No files found\n\n(Skipped folders: vendor. Name one in the pattern or path to include it.)", grepOther);
+    }
+
+    [Fact]
+    public void Git_Bash_tmp_resolves_to_the_temp_folder_for_the_file_tools()
+    {
+        OnlyOn.Windows();
+        Assert.Equal(Path.Combine(Path.GetTempPath(), "image_files_final.txt"), ToolPaths.Resolve("/tmp/image_files_final.txt", _dir.Path));
+        Assert.Equal(Path.GetTempPath().TrimEnd('\\'), ToolPaths.Resolve("/tmp", _dir.Path).TrimEnd('\\'));
     }
 
     [Fact]
