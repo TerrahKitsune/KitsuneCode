@@ -31,17 +31,18 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
         string? command = tool == "bash" ? (string?)pending.Details["input"]?["command"] : null;
 
         var rule = PermissionRules.For(agent.ChildPermissions, tool);
-        var decision = rule is null ? Permission.Ask : PermissionRules.Decide(rule, command);
+        // The child's own shell decides how its commands are read: PowerShell matches ignore case and nest in parentheses.
+        bool powershell = pending.Details["powershell"]?.GetValue<bool>() == true;
+        var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? "").ToList();
+        var decision = rule is null ? Permission.Ask : PermissionRules.Decide(rule, command, powershell);
+        // The child asked because of a place outside its folder (or a redirect, or .git): a rule that allows the tool does not allow that.
+        if (places.Count > 0) decision = PermissionRules.Stricter(decision, Permission.Ask);
         if (decision == Permission.Allow) return Verdict.Allowed;
         if (decision == Permission.Deny) return Verdict.Refused;
 
-        // The same keys as GatedToolBox's always-allow: a tool by the places that made it ask, bash by each chained command's prefix and those places.
-        var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? "").ToList();
-        var prefixes = command is null ? [] : PermissionRules.Prefixes(command);
+        var prefixes = command is null ? [] : PermissionRules.Prefixes(command, powershell);
         var keys = elicitation ? [$"child|elicitation|{(string?)pending.Details["server"]}"]
-            : command is null ? [$"child|{tool}|{string.Join("|", places)}"]
-            : prefixes.Count == 0 ? [$"child|bash|{command}"]
-            : prefixes.Select(p => $"child|bash|{p}|{string.Join("|", places)}").ToList();
+            : PermissionRules.RememberKeys("child|", tool, command, prefixes, places);
         if (keys.All(permissions.IsAlwaysAllowed)) return Verdict.Allowed;
 
         string asked = SessionTools.PendingText(pending);

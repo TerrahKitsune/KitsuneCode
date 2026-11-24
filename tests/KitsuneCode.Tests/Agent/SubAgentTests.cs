@@ -7,6 +7,7 @@ using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Setup;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
 
@@ -701,5 +702,118 @@ public class SubAgentTests
         Assert.DoesNotContain(rig.Own, m => m.Parts.OfType<CompactionPart>().Any());
         var marker = Assert.Single(rig.All, m => m.Parts.OfType<CompactionPart>().Any());
         Assert.Equal("call-A", marker.SubagentId);
+    }
+
+    [Fact]
+    public async Task A_sub_agent_that_ends_with_an_empty_reply_has_no_answer_and_not_an_earlier_steps_text()
+    {
+        using var rig = new Rig();
+        string list = JsonSerializer.Serialize(new { path = rig.H.Folder });
+        rig.Call(new { tasks = new[] { "t" } });
+        rig.Provider.Reply(new TextChunk("Let me look around."), new ToolCallBegun(0, "sub-1", "list"), new ToolCallArguments(0, list),
+            new CallFinished("tool_calls", new ProviderUsage(100, 0, 5, null, null, null)));
+        rig.Provider.Reply(new CallFinished("stop", new ProviderUsage(100, 0, 0, null, null, null)));
+        rig.Provider.Text("done");
+
+        await rig.Parent.RunAsync("go", Token);
+
+        Assert.Equal("## Task 1\nIt finished without writing an answer.", rig.ToolOutput());
+    }
+
+    [Fact]
+    public async Task The_sessions_Stop_hook_runs_for_its_own_reply_only_and_a_sub_agent_gets_the_SessionStart_context()
+    {
+        string bash = ShellDetector.Detect().Path!.Replace("\\", "\\\\");
+        using var dir = new TempDir();
+        string count = dir.Combine("stops.txt").Replace('\\', '/');
+        string stop = dir.File("stop.sh", $"#!/bin/bash\ncat > /dev/null\necho ran >> {count}\n").Replace('\\', '/');
+        string start = dir.File("start.sh", "#!/bin/bash\ncat > /dev/null\necho '{\"hookSpecificOutput\":{\"additionalContext\":\"FROM THE START HOOK\"}}'\n").Replace('\\', '/');
+        string worker = $$"""
+            {
+              "name": "worker", "systemPrompt": "you work",
+              "tools": { "list": "allow", "subagent": "allow" },
+              "hooks": { "Stop": [ { "command": "\"{{bash}}\" {{stop}}" } ], "SessionStart": [ { "command": "\"{{bash}}\" {{start}}" } ] }
+            }
+            """;
+        using var rig = new Rig(workerJson: worker);
+        await rig.Parent.StartAsync("startup", Token);
+        rig.Call(new { tasks = new[] { "t" } });
+        rig.Provider.Text("sub answer");
+        rig.Provider.Text("done");
+
+        await rig.Parent.RunAsync("go", Token);
+
+        Assert.Single(File.ReadAllLines(count));
+        Assert.Contains("FROM THE START HOOK", rig.Provider.Requests[1].SystemPrompt);
+    }
+
+    sealed class SlowProvider : IChatProvider, IProviderFactory
+    {
+        int _running, _most;
+        public int MostAtOnce => _most;
+        public IChatProvider For(string providerName) => this;
+
+        public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var usage = new ProviderUsage(100, 0, 5, null, null, null);
+            if (request.Tools.Any(t => t.Name == "subagent"))
+            {
+                if (request.Messages.Any(m => m.ToolCalls.Any())) { yield return new TextChunk("all done"); yield return new CallFinished("stop", usage); yield break; }
+                yield return new ToolCallBegun(0, "call-A", "subagent");
+                yield return new ToolCallArguments(0, JsonSerializer.Serialize(new { tasks = Enumerable.Range(1, 10).Select(i => $"task {i}") }));
+                yield return new CallFinished("tool_calls", usage);
+                yield break;
+            }
+            int now = Interlocked.Increment(ref _running);
+            int seen;
+            while (now > (seen = Volatile.Read(ref _most))) Interlocked.CompareExchange(ref _most, now, seen);
+            try { await Task.Delay(60, cancellationToken); }
+            finally { Interlocked.Decrement(ref _running); }
+            yield return new TextChunk("answer");
+            yield return new CallFinished("stop", usage);
+        }
+    }
+
+    [Fact]
+    public async Task Sub_agent_tasks_run_a_few_at_a_time_not_all_at_once()
+    {
+        var provider = new SlowProvider();
+        using var rig = new Rig(providers: provider);
+
+        var result = await rig.Parent.RunAsync("go", Token);
+
+        Assert.Equal("stop", result.Finish);
+        Assert.InRange(provider.MostAtOnce, 2, AgentSession.MaxParallelSubAgents);
+        Assert.Equal(10, rig.ToolOutput().Split("## Task ").Length - 1);
+    }
+
+    [Fact]
+    public async Task A_servers_slot_count_limits_the_sub_agents_of_the_same_model()
+    {
+        var provider = new SlowProvider();
+        using var rig = new Rig(providers: provider);
+
+        // The session's own model server reports one slot: tasks on the same model go one after another.
+        typeof(AgentSession).GetField("_serverSlots", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(rig.Parent, 1);
+        await rig.Parent.RunAsync("go", Token);
+
+        Assert.Equal(1, provider.MostAtOnce);
+    }
+
+    [Fact]
+    public async Task The_tool_descriptions_after_a_model_switch_do_not_carry_the_previous_models_server_facts()
+    {
+        using var rig = new Rig();
+        rig.H.Provider.LoadedVision = true;
+        using var session = AgentSession.Create(rig.Services(), rig.H.Sink, rig.H.Folder, "worker", "plain");
+        await session.LoadedModelLookup;
+        Assert.True(session.Vision);
+
+        rig.H.Provider.LoadedVision = null; // the other model's server reports nothing
+        session.SwitchModel("other");
+
+        string description = session.OfferedTools.Single(t => t.Name == "subagent").Description;
+        Assert.Contains("- other:", description);
+        Assert.DoesNotContain("sees images", description);
     }
 }

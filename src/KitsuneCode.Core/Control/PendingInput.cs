@@ -162,7 +162,7 @@ public sealed class PendingInput
             var details = new JsonObject
             {
                 ["tool"] = request.Tool, ["reason"] = request.Reason, ["remembers"] = request.Remembers,
-                ["places"] = new JsonArray([.. (request.Places ?? []).Select(p => (JsonNode?)p)]),
+                ["places"] = new JsonArray([.. (request.Places ?? []).Select(p => (JsonNode?)p)]), ["powershell"] = request.PowerShell,
                 ["text"] = PermissionText.Describe(request.Tool, request.Input, Directory.GetCurrentDirectory()),
                 ["input"] = request.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(request.Input.GetRawText()),
             };

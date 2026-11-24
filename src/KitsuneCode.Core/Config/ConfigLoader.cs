@@ -226,6 +226,8 @@ public static class ConfigLoader
         {
             if (server.Type == McpTransport.Stdio && string.IsNullOrWhiteSpace(server.Command))
                 throw new ConfigException(file, $"servers.{name}.command", "is required for a stdio server");
+            if (server.TimeoutMs <= 0)
+                throw new ConfigException(file, $"servers.{name}.timeoutMs", "must be above 0");
             if (server.Type == McpTransport.Http && !EnvReference.Contains(server.Url ?? "") && !Uri.TryCreate(server.Url, UriKind.Absolute, out _))
                 throw new ConfigException(file, $"servers.{name}.url", "must be an absolute URL for an http server");
         }

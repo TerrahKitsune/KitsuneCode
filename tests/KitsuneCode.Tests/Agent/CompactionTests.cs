@@ -157,4 +157,59 @@ public class CompactionTests
         Assert.False(await session.CompactAsync("manual", CancellationToken.None));
         Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.StartsWith("Nothing to compact"));
     }
+
+    [Fact]
+    public async Task A_summary_cut_off_by_the_output_limit_is_not_accepted()
+    {
+        using var h = TinyWindow();
+        h.Provider.Reply(Reply("one", 100)).Reply(Reply("two", 100))
+            .Reply(new TextChunk("HALF A SUMMARY"), new CallFinished("length", new ProviderUsage(100, 0, 10, null, null, null)));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+
+        Assert.False(await session.CompactAsync("manual", CancellationToken.None));
+
+        Assert.Empty(h.Sink.Of<CompactionHappened>());
+        Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.Contains("cut off by the output limit"));
+        Assert.DoesNotContain(h.Store.Messages(session.Id), m => m.Parts.OfType<CompactionPart>().Any());
+    }
+
+    [Fact]
+    public async Task The_summary_call_is_stored_as_a_compaction_call_and_never_as_the_conversations_last_call()
+    {
+        using var h = TinyWindow();
+        h.Provider.Reply(Reply("one", 100)).Reply(Reply("two", 400)).Reply(Reply("SUMMARY", 900));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        Assert.True(await session.CompactAsync("manual", CancellationToken.None));
+
+        var usage = h.Store.Usage(session.Id);
+        var summary = usage.Last();
+        Assert.Equal(AgentSession.CompactionPurpose, summary.Purpose);
+        Assert.Equal(400 + 10, usage.Last(u => u.Purpose.Length == 0).PromptTokens + usage.Last(u => u.Purpose.Length == 0).OutputTokens);
+    }
+
+    [Fact]
+    public async Task A_cancelled_PostCompact_hook_leaves_the_context_estimate_of_the_compacted_history()
+    {
+        string bash = ShellDetector.Detect().Path!.Replace("\\", "\\\\");
+        using var dir = new TempDir();
+        string slow = dir.File("slow.sh", "#!/bin/bash\nsleep 30\n").Replace('\\', '/');
+        using var h = TinyWindow($$"""{ "PostCompact": [ { "command": "\"{{bash}}\" {{slow}}", "timeoutMs": 60000 } ] }""");
+        h.Provider.Reply(Reply("one", 100)).Reply(Reply("two", 100)).Reply(Reply("SUMMARY", 100));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        long before = session.ContextEstimate;
+
+        using var cancel = new CancellationTokenSource();
+        var compacting = session.CompactAsync("manual", cancel.Token);
+        for (int i = 0; i < 400 && !h.Store.Messages(session.Id).Any(m => m.Parts.OfType<CompactionPart>().Any()); i++) await Task.Delay(25, TestContext.Current.CancellationToken);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => compacting);
+
+        Assert.True(session.ContextEstimate < before, $"{session.ContextEstimate} should be below {before}");
+    }
 }

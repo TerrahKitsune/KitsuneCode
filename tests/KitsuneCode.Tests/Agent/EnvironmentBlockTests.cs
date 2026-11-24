@@ -28,6 +28,18 @@ public class EnvironmentBlockTests
     }
 
     [Fact]
+    public void Git_line_names_a_detached_head_and_counts_changes_from_one_status_call()
+    {
+        using var dir = new TempDir();
+        Git(dir.Path, "init", "-q", "-b", "work");
+        Git(dir.Path, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first");
+        Git(dir.Path, "checkout", "-q", "--detach");
+        dir.File("a.txt", "a");
+
+        Assert.Equal("repo, branch (detached HEAD), 1 changed files", EnvironmentBlock.GitLine(dir.Path));
+    }
+
+    [Fact]
     public void Git_does_not_run_a_command_the_repository_config_names()
     {
         using var dir = new TempDir();

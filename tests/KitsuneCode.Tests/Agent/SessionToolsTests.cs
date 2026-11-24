@@ -673,4 +673,24 @@ public class SessionToolsTests
         var error = await Assert.ThrowsAsync<SessionException>(() => parent.Children!.StartAsync("no-such-agent", null, null, Token));
         Assert.Contains("no-such-agent", error.Message);
     }
+
+    [Fact]
+    public async Task The_real_launcher_gives_a_child_an_idle_timeout_and_stops_tracking_it_when_it_ends()
+    {
+        using var h = new SessionHarness();
+        List<string> arguments = [];
+        var launcher = new KcChildLauncher(info => { RunKcDll(info, h); arguments = [.. info.ArgumentList]; });
+        h.ChildLauncher = launcher;
+        using var parent = h.NewSession();
+        var control = new SessionControl(h.Paths, h.Store);
+
+        string id = await parent.Children!.StartAsync(null, null, "Idle child", Token);
+
+        Assert.Equal("30m", arguments[arguments.IndexOf("--idle-timeout") + 1]);
+        Assert.True(launcher.IsRunning(id));
+        await control.EndAsync(id, Token);
+        var tracked = (System.Collections.IDictionary)typeof(KcChildLauncher).GetField("_children", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(launcher)!;
+        for (int i = 0; i < 400 && tracked.Count > 0; i++) await Task.Delay(25, Token);
+        Assert.Empty(tracked);
+    }
 }

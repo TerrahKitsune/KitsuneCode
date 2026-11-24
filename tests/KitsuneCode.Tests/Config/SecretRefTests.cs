@@ -91,4 +91,18 @@ public class SecretRefTests
         Assert.Contains("connection.apiKey", error.Message);
         Assert.DoesNotContain(Value, error.Message);
     }
+
+    [Theory]
+    [InlineData("{env:USER}:{env:PASS}")]
+    [InlineData("{env:TOKEN:fallback}")]
+    [InlineData("Bearer {file:C:/x/key.txt}")]
+    public void Text_with_references_in_it_is_not_one_secret_reference(string text) =>
+        Assert.False(SecretRef.TryParse(text, out _));
+
+    [Fact]
+    public void A_file_reference_with_a_relative_path_is_refused_rather_than_read_from_wherever_kc_started()
+    {
+        var error = Assert.Throws<SecretException>(() => SecretRef.Parse("{file:key.txt}").Resolve());
+        Assert.Contains("absolute", error.Message);
+    }
 }

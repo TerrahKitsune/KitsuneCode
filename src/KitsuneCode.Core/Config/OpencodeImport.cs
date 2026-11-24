@@ -49,9 +49,7 @@ public static class OpencodeImport
         var skipped = new List<string>();
         foreach (var (name, node) in providers)
         {
-            if (node is not JsonObject entry || entry["options"] is not JsonObject options || options["baseURL"] is not JsonValue baseUrl
-                || baseUrl.GetValueKind() != JsonValueKind.String || entry["models"] is not JsonObject models)
-                throw new OpencodeImportException($"Not an opencode config: the provider '{name}' needs options.baseURL and models.");
+            if (node is not JsonObject entry) throw new OpencodeImportException($"Not an opencode config: the provider '{name}' isn't an object.");
             var type = (string?)entry["npm"] switch
             {
                 "@ai-sdk/anthropic" => (ProviderType?)ProviderType.Anthropic,
@@ -63,6 +61,10 @@ public static class OpencodeImport
                 skipped.Add($"{name}: the package {(string?)entry["npm"] ?? "(none)"} isn't one kc speaks; kc only speaks the openai and anthropic formats.");
                 continue;
             }
+            // Only a provider kc will import has to be complete.
+            if (entry["options"] is not JsonObject options || options["baseURL"] is not JsonValue baseUrl
+                || baseUrl.GetValueKind() != JsonValueKind.String || entry["models"] is not JsonObject models)
+                throw new OpencodeImportException($"Not an opencode config: the provider '{name}' needs options.baseURL and models.");
             imported.Add(new ImportedProvider(name, type.Value, ((string)baseUrl!).Trim(), [.. models.Select(m => Model(name, m.Key, m.Value))]));
         }
         return new OpencodeImportPlan(imported, skipped);
@@ -74,7 +76,7 @@ public static class OpencodeImport
         string id = model["id"] is JsonValue v && v.GetValueKind() == JsonValueKind.String ? (string)v! : key;
         var limit = model["limit"] as JsonObject;
         bool image = model["modalities"]?["input"] is JsonArray input && input.Any(i => i is JsonValue s && s.GetValueKind() == JsonValueKind.String && (string?)s == "image");
-        return new ModelEntryWithKey(id, new ModelEntry(id, ContextWindow: Positive(limit?["context"]), MaxOutputTokens: Positive(limit?["output"]), Vision: image, Disabled: true));
+        return new ModelEntryWithKey(id, new ModelEntry(id, ContextWindow: Positive(limit?["context"]), MaxOutputTokens: Positive(limit?["output"]), Vision: image ? true : null, Disabled: true));
     }
 
     static int? Positive(JsonNode? node) => node is JsonValue v && v.TryGetValue<int>(out int n) && n > 0 ? n : null;

@@ -56,7 +56,7 @@ public sealed partial class AgentSession
             var (text, _, finished, timer) = await SummarizeAsync(request, cancellationToken, modelConfig.Provider, maxAttempts: 1);
             _services.Store.AddUsage(UsageOf(finished, timer, model, purpose: TitlePurpose));
             string title = CleanTitle(text);
-            if (title.Length == 0 || Info.Title != firstPromptTitle) return;
+            if (title.Length == 0 || Info.Title != firstPromptTitle || cancellationToken.IsCancellationRequested) return; // a session that has closed is not written to
             Info.Title = title;
             _services.Store.UpdateSession(Info);
             Log.Write($"generated title: {title}");

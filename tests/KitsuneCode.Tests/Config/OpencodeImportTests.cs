@@ -39,9 +39,10 @@ public class OpencodeImportTests
         Assert.Equal("https://token-plan.maas.qwencloudapi.com/apps/anthropic/v1", provider.BaseUrl);
         var models = provider.Models.ToDictionary(m => m.Key, m => m.Entry);
         Assert.Equal(["auto", "glm-5.3-real", "qwen4-max"], models.Keys.Order()); // an id field is the key and id
-        Assert.Equal(("auto", 1000000, 393216, false), (models["auto"].Id, models["auto"].ContextWindow, models["auto"].MaxOutputTokens, models["auto"].Vision));
+        // A model without an image modality leaves vision unset, so kc goes on detecting it.
+        Assert.Equal(("auto", 1000000, 393216, null), (models["auto"].Id, models["auto"].ContextWindow, models["auto"].MaxOutputTokens, models["auto"].Vision));
         Assert.Equal((262144, true), (models["qwen4-max"].MaxOutputTokens, models["qwen4-max"].Vision));
-        Assert.Equal((202752, null, false), (models["glm-5.3-real"].ContextWindow, models["glm-5.3-real"].MaxOutputTokens, models["glm-5.3-real"].Vision));
+        Assert.Equal((202752, null, null), (models["glm-5.3-real"].ContextWindow, models["glm-5.3-real"].MaxOutputTokens, models["glm-5.3-real"].Vision));
         Assert.All(models.Values, m => Assert.Null(m.ReasoningLevels)); // reasoning options are dropped
         Assert.All(models.Values, m => Assert.True(m.Disabled)); // every imported model starts disabled
     }
@@ -81,27 +82,26 @@ public class OpencodeImportTests
         Assert.Equal(expected, OpencodeImport.CleanPath(typed));
 
     [Fact]
-    public void The_whole_import_works_on_the_users_example_file_pasted_with_quotes()
+    public void The_whole_import_works_on_an_example_file_pasted_with_quotes()
     {
-        string example = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "example.txt");
-        if (!File.Exists(example)) Assert.Skip("The example file isn't on this machine's desktop.");
         using var dir = new TempDir();
-        var paths = new KitsunePaths(dir.Path);
+        string example = dir.File("example.txt", Example);
+        var paths = new KitsunePaths(dir.Combine("config"));
 
         var plan = OpencodeImport.Parse(File.ReadAllText(OpencodeImport.CleanPath($"\"{example}\"")));
 
         Assert.Empty(plan.Skipped);
         var provider = Assert.Single(plan.Providers);
         Assert.Equal(ProviderType.Anthropic, provider.Type);
-        Assert.Equal(15, provider.Models.Count);
+        Assert.Equal(3, provider.Models.Count);
         var result = OpencodeImport.Apply(new ProviderStore(paths), paths, provider, provider.Name, "{env:QWEN_KEY}", null, _ => null);
-        Assert.Equal(15, result.Added.Count);
+        Assert.Equal(3, result.Added.Count);
         var app = ConfigLoader.Load(paths).App;
         Assert.All(app.Models.Values, m => Assert.True(m.Disabled));
         Assert.Equal(262144, app.Models["qwen4-max"].MaxOutputTokens);
         Assert.True(app.Models["qwen4-max"].Vision);
-        Assert.False(app.Models["glm-5.3"].Vision);
-        foreach (var file in Directory.GetFiles(dir.Path, "*", SearchOption.AllDirectories))
+        Assert.Null(app.Models["glm-5.3-real"].Vision);
+        foreach (var file in Directory.GetFiles(paths.Root, "*", SearchOption.AllDirectories))
             Assert.DoesNotContain("YOUR_API_KEY", File.ReadAllText(file));
     }
     [Fact]
@@ -220,5 +220,18 @@ public class OpencodeImportTests
 
         Assert.Contains("free", result.Added);
         Assert.Empty(answers);
+    }
+
+    [Fact]
+    public void A_provider_kc_does_not_speak_is_skipped_even_when_it_has_no_base_url()
+    {
+        var plan = OpencodeImport.Parse("""
+            { "provider": {
+                "local": { "npm": "@ai-sdk/google", "models": { "m": {} } },
+                "ok": { "npm": "@ai-sdk/openai-compatible", "options": { "baseURL": "http://127.0.0.1:1/v1" }, "models": { "m": {} } } } }
+            """);
+
+        Assert.Equal(["ok"], plan.Providers.Select(p => p.Name));
+        Assert.Contains("local", Assert.Single(plan.Skipped));
     }
 }

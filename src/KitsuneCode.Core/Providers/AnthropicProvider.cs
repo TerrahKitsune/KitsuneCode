@@ -128,6 +128,7 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         }
 
         public CallFinished Finished() =>
+            _stop == "refusal" ? throw new ProviderException(ProviderErrorKind.BadRequest, $"{provider.Name} declined to answer (stop reason: refusal).") :
             new(NormalizeFinish(_stop), new ProviderUsage(_input + _cacheRead + _cacheWrite, _cacheRead, _output, null, _cacheWrite, null));
     }
 
@@ -152,7 +153,8 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
     static string NormalizeFinish(string? stop) => stop switch
     {
         "tool_use" => "tool_calls",
-        "max_tokens" => "length",
+        // The window ran out before the reply did: for the loop that is the same as the output limit, and it checks which of the two it was.
+        "max_tokens" or "model_context_window_exceeded" => "length",
         _ => "stop",
     };
 
@@ -312,5 +314,6 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
 
     static bool IsContextOverflow(string message) =>
         message.Contains("prompt is too long", StringComparison.OrdinalIgnoreCase)
-        || message.Contains("context window", StringComparison.OrdinalIgnoreCase);
+        || message.Contains("context window", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("exceed context limit", StringComparison.OrdinalIgnoreCase);
 }

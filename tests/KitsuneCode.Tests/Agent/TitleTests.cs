@@ -197,4 +197,20 @@ public class TitleTests
         Assert.Null(reopened.GetSession("named"));
         Assert.NotNull(reopened.GetSession("written"));
     }
+
+    [Fact]
+    public async Task A_closed_session_does_not_write_its_live_pid_back_to_the_store()
+    {
+        using var h = Generated();
+        h.Provider.Text("Foxes are canids.").Text("Fox Facts");
+        var session = h.NewSession();
+        await session.RunAsync("Tell me about foxes in detail please", CancellationToken.None);
+        await session.TitleTask;
+        string id = session.Id;
+
+        session.Dispose();
+        h.Store.UpdateSession(session.Info);
+
+        Assert.Null(h.Store.GetSession(id)!.LivePid);
+    }
 }

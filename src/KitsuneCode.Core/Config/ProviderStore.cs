@@ -24,7 +24,22 @@ public sealed partial class ProviderStore(KitsunePaths paths)
     static string ManagedFile(string? file)
     {
         if (file is null) throw new ProviderStoreException("That provider has no file.");
-        return file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? throw new ProviderStoreException(HandManaged(file)) : file;
+        if (file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase)) throw new ProviderStoreException(HandManaged(file));
+        // kc writes the file again from its JSON, which has no place for comments.
+        if (File.Exists(file) && HasComments(File.ReadAllText(file)))
+            throw new ProviderStoreException($"{Path.GetFileName(file)} has comments that a change here would lose: edit it by hand, or rename it to .jsonc");
+        return file;
+    }
+
+    static bool HasComments(string json)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(json), new JsonReaderOptions { CommentHandling = JsonCommentHandling.Allow, AllowTrailingCommas = true });
+            while (reader.Read()) if (reader.TokenType == JsonTokenType.Comment) return true;
+        }
+        catch (JsonException) { }
+        return false;
     }
 
     /// <summary>The default model can't go: not removed, not disabled, and not by taking its provider away.</summary>
@@ -151,7 +166,7 @@ public sealed partial class ProviderStore(KitsunePaths paths)
 
     static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    static void Write(string file, JsonObject root) => File.WriteAllText(file, root.ToJsonString(Indented) + "\n");
+    static void Write(string file, JsonObject root) => AtomicFile.WriteAllText(file, root.ToJsonString(Indented) + "\n");
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]+$")]
     private static partial Regex NamePattern();

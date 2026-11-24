@@ -71,4 +71,23 @@ public class ChangeFolderTests : IDisposable
         Assert.Equal(home, session.ChangeFolder("~"), ignoreCase: true);
         Assert.Equal(home, session.ChangeFolder("%USERPROFILE%"), ignoreCase: true);
     }
+
+    [Fact]
+    public void Cd_leaves_the_session_where_it_was_when_the_agent_cannot_be_loaded_from_the_new_folder()
+    {
+        OnlyOn.Windows();
+        using var h = new SessionHarness();
+        string repo = Path.Combine(h.Dir, "repo");
+        Directory.CreateDirectory(repo);
+        using var session = h.NewSession("build");
+        string before = session.WorkingFolder;
+        // A context file that cannot be read (here: held open by another process) makes loading the agent from the new folder fail.
+        using var held = new FileStream(Path.Combine(repo, "AGENTS.md"), FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+
+        Assert.ThrowsAny<Exception>(() => session.ChangeFolder(repo));
+
+        Assert.Equal(before, session.WorkingFolder);
+        Assert.Equal(before, Directory.GetCurrentDirectory(), ignoreCase: true);
+        Assert.Equal(before, h.Store.GetSession(session.Id)!.Folder, ignoreCase: true);
+    }
 }

@@ -24,6 +24,8 @@ public class McpServerSelectionTests
     [InlineData("""{ "mcp__beta__*": "allow" }""", new[] { "beta" })]
     [InlineData("""{ "mcp__*": "allow" }""", new[] { "alpha", "beta" })]
     [InlineData("""{ "*": "allow" }""", new[] { "alpha", "beta" })]
+    [InlineData("""{ "*__get_*": "allow" }""", new[] { "alpha", "beta" })]
+    [InlineData("""{ "foo*": "allow" }""", new string[0])]
     [InlineData("""{ "read": "allow", "mcp__gamma__x": "allow" }""", new string[0])]
     public async Task A_tools_key_connects_the_servers_it_can_match(string tools, string[] expected)
     {

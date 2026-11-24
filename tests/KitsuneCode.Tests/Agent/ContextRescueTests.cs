@@ -133,4 +133,18 @@ public class ContextRescueTests
 
         Assert.Equal("length", result.Finish);
     }
+
+    [Fact]
+    public async Task A_summary_request_that_overflows_too_ends_the_run_as_context_not_error()
+    {
+        using var h = TinyWindow();
+        h.Provider.Reply(Step(100, 20)).Reply(Step(100, 20))
+            .Fail(new ProviderException(ProviderErrorKind.ContextOverflow, "request exceeds the available context size"))
+            .Fail(new ProviderException(ProviderErrorKind.ContextOverflow, "the summary request exceeds the available context size"));
+        using var session = h.NewSession("small");
+        var result = await session.RunAsync("go", CancellationToken.None);
+
+        Assert.Equal(("context", ExitCode.Context), (result.Finish, result.ExitCode));
+        Assert.Equal("context", h.Sink.Of<RunDone>().Single().Finish);
+    }
 }

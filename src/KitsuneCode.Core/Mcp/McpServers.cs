@@ -34,7 +34,7 @@ public sealed class FixedElicitationAnswer(string action) : IElicitationHandler
 /// connected for the session; stdio servers are children of this process and so live in the session's job.
 /// Tools are named <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.
 /// </summary>
-public sealed class McpServers(McpConfig config, Func<string> workingFolder, IElicitationHandler elicitation, FileLog log) : IAsyncDisposable
+public sealed partial class McpServers(McpConfig config, Func<string> workingFolder, IElicitationHandler elicitation, FileLog log) : IAsyncDisposable
 {
     public McpServers(McpConfig config, string workingFolder, IElicitationHandler elicitation, FileLog log)
         : this(config, () => workingFolder, elicitation, log) { }
@@ -55,10 +55,10 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         await _connecting.WaitAsync(cancellationToken);
         try
         {
-            foreach (var server in _servers.Values.Where(s => s.State == McpServerState.NotStarted && Wanted(agent, s.Name)))
+            foreach (var server in _servers.Values.Where(s => s.State == McpServerState.NotStarted && Wanted(agent, s.Alias)))
             {
-                _envRemove = agent.EnvRemove;
-                await ConnectAsync(server, agent.EnvRemove, cancellationToken);
+                server.EnvRemove = agent.EnvRemove;
+                await ConnectAsync(server, cancellationToken);
                 if (server.State == McpServerState.Failed) notice($"MCP server {server.Name} failed to start: {server.Error}");
             }
         }
@@ -67,9 +67,6 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
 
     /// <summary>One connect at a time, so two callers can't start the same server twice.</summary>
     readonly SemaphoreSlim _connecting = new(1, 1);
-
-    /// <summary>The environment variables the agent removes, as of the last connect, for starting a server again.</summary>
-    IReadOnlyCollection<string> _envRemove = [];
 
     /// <summary>
     /// Starts or reconnects a server that is down, for a call that found it so, once: callers that wait on the same lock find it
@@ -86,7 +83,7 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
             var tools = server.Tools;
             await server.DisposeClientAsync();
             server.Tools = tools; // still offered while it starts, so calls waiting on it find their tool
-            try { await ConnectAsync(server, _envRemove, cancellationToken); }
+            try { await ConnectAsync(server, cancellationToken); }
             catch (OperationCanceledException)
             {
                 server.Tools = tools;
@@ -117,9 +114,9 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         await _connecting.WaitAsync(cancellationToken);
         try
         {
-            _envRemove = agent.EnvRemove;
+            server.EnvRemove = agent.EnvRemove;
             await server.DisposeClientAsync();
-            await ConnectAsync(server, agent.EnvRemove, cancellationToken);
+            await ConnectAsync(server, cancellationToken);
         }
         finally { _connecting.Release(); }
         return Status().Single(st => st.Name == name);
@@ -133,13 +130,18 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         const string Prefix = "mcp__";
         if (key.StartsWith($"{Prefix}{server}__", StringComparison.Ordinal)) return true;
         if (!key.Contains('*')) return false;
-        if (!key.StartsWith(Prefix, StringComparison.Ordinal)) return PermissionRules.Wildcard(key).IsMatch($"{Prefix}{server}__x");
+        // A key that names no server could still match any of this server's tools: it can if what it fixes before its first * is not at odds with "mcp__server__".
+        if (!key.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            string fixedStart = key[..key.IndexOf('*')], candidate = $"{Prefix}{server}__";
+            return candidate.StartsWith(fixedStart, StringComparison.Ordinal);
+        }
         string rest = key[Prefix.Length..];
         int end = rest.IndexOf("__", StringComparison.Ordinal);
         return PermissionRules.Wildcard(end < 0 ? rest : rest[..end]).IsMatch(server);
     }
 
-    async Task ConnectAsync(Server server, IReadOnlyCollection<string> envRemove, CancellationToken cancellationToken)
+    async Task ConnectAsync(Server server, CancellationToken cancellationToken)
     {
         server.State = McpServerState.Connecting;
         server.Error = null;
@@ -155,8 +157,15 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
                 },
             };
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromMilliseconds(server.Config.TimeoutMs));
-            server.Client = await McpClient.CreateAsync(TransportFactory?.Invoke(server.Name) ?? Transport(server, envRemove), options, cancellationToken: timeout.Token);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Min(server.Config.TimeoutMs, ConnectTimeoutMs)));
+            server.Client = await McpClient.CreateAsync(TransportFactory?.Invoke(server.Name) ?? Transport(server), options, cancellationToken: timeout.Token);
+            if (_disposed)
+            {
+                // The session closed while this server was starting: nobody is left to dispose it.
+                await server.DisposeClientAsync();
+                server.State = McpServerState.NotStarted;
+                return;
+            }
             server.Client.RegisterNotificationHandler(NotificationMethods.ToolListChangedNotification, async (_, ct) => await RefreshToolsAsync(server, ct));
             await RefreshToolsAsync(server, timeout.Token);
             server.State = McpServerState.Connected;
@@ -178,6 +187,9 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         }
     }
 
+    /// <summary>How long a server may take to start and list its tools, whatever its calls are allowed to take.</summary>
+    public const int ConnectTimeoutMs = 60_000;
+
     /// <summary>Tests connect a server in-process instead of starting it.</summary>
     internal Func<string, IClientTransport>? TransportFactory { get; init; }
 
@@ -191,7 +203,7 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
         }
     }
 
-    IClientTransport Transport(Server server, IReadOnlyCollection<string> envRemove)
+    IClientTransport Transport(Server server)
     {
         var c = server.Config;
         if (c.Type == McpTransport.Http)
@@ -199,15 +211,16 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
             string url = EnvReference.Expand(c.Url!);
             if (!Uri.TryCreate(url, UriKind.Absolute, out var endpoint))
                 throw new SecretException($"The url of MCP server {server.Name} is not an absolute URL once {{env:…}} is filled in ({c.Url}).");
-            var headers = c.Headers.ToDictionary(h => h.Key, h => SecretRef.TryParse(h.Value, out var secret) ? secret!.Resolve() : EnvReference.Expand(h.Value));
+            var headers = c.Headers.ToDictionary(h => h.Key, h => EnvReference.Expand(h.Value));
             return new HttpClientTransport(
                 new HttpClientTransportOptions { Name = server.Name, Endpoint = endpoint, TransportMode = HttpTransportMode.StreamableHttp, AdditionalHeaders = headers },
                 new HttpClient(new ContentLengthHandler()) { Timeout = Timeout.InfiniteTimeSpan }, ownsHttpClient: true);
         }
 
         var env = new Dictionary<string, string?>();
-        foreach (var name in envRemove) env[name] = null;
+        foreach (var name in server.EnvRemove) env[name] = null;
         env[ToolProcess.Variable] = "1";
+        foreach (var name in ToolProcess.TempVariables) env[name] = KitsuneCode.Core.Tools.BuiltIn.ToolPaths.TempFolder;
         foreach (var (name, value) in c.Env) env[name] = SecretRef.TryParse(value, out var secret) ? secret!.Resolve() : value;
         return new StdioClientTransport(new StdioClientTransportOptions
         {
@@ -237,11 +250,41 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     {
         if (server.Client is not { } client) return;
         var tools = await client.ListToolsAsync(cancellationToken: cancellationToken);
-        server.Tools = tools.ToDictionary(t => $"mcp__{server.Name}__{t.Name}", t => new McpTool(this, server, t));
+        // The names go to the model API, which takes letters, digits, _ and - up to 64 characters; two tools may not end up with one name.
+        var taken = _servers.Values.Where(s => s != server).SelectMany(s => s.Tools.Keys).ToHashSet();
+        var named = new Dictionary<string, McpTool>();
+        foreach (var t in tools)
+        {
+            string name = UniqueName($"mcp__{server.Alias}__{Sanitized(t.Name)}", taken, named);
+            named[name] = new McpTool(this, server, t, name);
+        }
+        server.Tools = named;
     }
+
+    volatile bool _disposed;
+
+    const int MaxToolNameLength = 64;
+
+    internal static string Sanitized(string text) => UnsafeNameCharacters().Replace(text, "_");
+
+    static string UniqueName(string name, HashSet<string> taken, Dictionary<string, McpTool> named)
+    {
+        if (name.Length > MaxToolNameLength) name = name[..MaxToolNameLength];
+        string candidate = name;
+        for (int n = 2; taken.Contains(candidate) || named.ContainsKey(candidate); n++)
+        {
+            string suffix = $"_{n}";
+            candidate = name[..Math.Min(name.Length, MaxToolNameLength - suffix.Length)] + suffix;
+        }
+        return candidate;
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex("[^A-Za-z0-9_-]")]
+    private static partial System.Text.RegularExpressions.Regex UnsafeNameCharacters();
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         // Callers block on this from the UI thread (closing a session), so no await may resume on a captured context.
         foreach (var server in _servers.Values) await server.DisposeClientAsync().ConfigureAwait(false);
     }
@@ -249,10 +292,15 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     sealed class Server(string name, McpServerConfig config)
     {
         public string Name { get; } = name;
+        /// <summary>The name in tool names: <see cref="Name"/> with what a model API does not take replaced by <c>_</c>.</summary>
+        public string Alias { get; } = Sanitized(name);
         public McpServerConfig Config { get; } = config;
         public McpServerState State { get; set; }
         public string? Error { get; set; }
         public McpClient? Client { get; set; }
+
+        /// <summary>The variables the agent that connected this server removes from its environment; a server started again gets the same.</summary>
+        public IReadOnlyCollection<string> EnvRemove { get; set; } = [];
 
         /// <summary>A stdio server whose process has ended. (An http server is only known to be down by a failed call.)</summary>
         public bool HasExited => Config.Type == McpTransport.Stdio && State == McpServerState.Connected && Client is { } c && c.Completion.IsCompleted;
@@ -270,9 +318,9 @@ public sealed class McpServers(McpConfig config, Func<string> workingFolder, IEl
     }
 
     /// <summary>One MCP tool. Its result text is the concatenated text content; other content is named in brackets.</summary>
-    sealed class McpTool(McpServers owner, Server server, McpClientTool tool) : ITool
+    sealed class McpTool(McpServers owner, Server server, McpClientTool tool, string name) : ITool
     {
-        public string Name { get; } = $"mcp__{server.Name}__{tool.Name}";
+        public string Name { get; } = name;
         public string Description => tool.Description ?? "";
         public JsonElement Parameters => tool.JsonSchema;
 

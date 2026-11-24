@@ -111,13 +111,11 @@ public sealed class GatedToolBox(
         // Always allow remembers a bash command by the prefix of each chained command, plus whatever made it ask.
         var places = outside.Concat(scan.Unresolvable).Concat(scan.Writes.Select(w => $">{w}")).Concat(gitPlaces).ToList();
         var prefixes = command is null ? [] : PermissionRules.Prefixes(command, powershell);
-        var keys = command is null ? [$"{tool.Name}|{string.Join("|", places)}"]
-            : prefixes.Count == 0 ? [$"bash|{command}"]
-            : prefixes.Select(p => $"bash|{p}|{string.Join("|", places)}").ToList();
+        var keys = PermissionRules.RememberKeys("", tool.Name, command, prefixes, places);
         if (!controlsSessions && keys.All(_session.IsAlwaysAllowed)) return null;
         string? remembers = command is null ? null
             : string.Join(", ", prefixes.Select(p => $"`{p}`")) + (places.Count > 0 ? $" for {string.Join(", ", places)}" : "");
-        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason, remembers, places), cancellationToken))
+        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason, remembers, places, powershell), cancellationToken))
         {
             case PermissionAnswer.AlwaysAllow:
                 foreach (var key in keys) _session.AlwaysAllow(key);

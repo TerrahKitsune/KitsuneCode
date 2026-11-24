@@ -114,7 +114,7 @@ public sealed partial class AgentSession
     /// <summary>The share of the context (by size) that compacting a turn in progress must free, or fewer steps are kept.</summary>
     const double MinFreedShare = 0.2;
 
-    /// <summary>The usage <see cref="UsageRecord.Purpose"/> of a summary request that did not produce the summary.</summary>
+    /// <summary>The usage <see cref="UsageRecord.Purpose"/> of every summary request, so none counts as the conversation's own call.</summary>
     public const string CompactionPurpose = "compaction";
     const string TextOnlyReminder = "Reply with the summary as plain text only. Do not call any tool.";
 
@@ -195,7 +195,9 @@ public sealed partial class AgentSession
             totals?.Add(usage);
             _sink.Emit(new UsageReported(usage));
             bool toolCall = finished.Finish == "tool_calls";
-            if (!toolCall && summary.Length > 0) break;
+            // A summary cut off by the output limit would drop the rest of what it had to keep.
+            bool cutOff = finished.Finish == "length";
+            if (!toolCall && !cutOff && summary.Length > 0) break;
             _services.Store.AddUsage(usage);
             if (toolCall && attempt == 1)
             {
@@ -205,6 +207,7 @@ public sealed partial class AgentSession
             }
             CompactionFailed(trigger, toolCall
                 ? "Compaction failed: the model called a tool instead of writing the summary, twice. The history is kept as it is."
+                : cutOff ? "Compaction failed: the summary was cut off by the output limit. The history is kept as it is."
                 : "Compaction failed: the model wrote an empty summary. The history is kept as it is.");
             return false;
         }
@@ -222,9 +225,18 @@ public sealed partial class AgentSession
         });
         _services.Store.AppendMessage(marker);
         lock (_messagesLock) _messages.Add(marker);
-        _services.Store.AddUsage(UsageOf(finished, timer, Model, marker.Id));
+        _services.Store.AddUsage(UsageOf(finished, timer, Model, marker.Id, CompactionPurpose));
         Log.Write($"compacted ({trigger}): {context.Count} messages → summary of {summary.Length} chars + {context.Count - keepFrom} kept");
         _sink.Emit(new CompactionHappened(trigger, summary));
+
+        // The state follows the marker at once: the hooks below can be cancelled, and the history is compacted either way.
+        // A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.
+        if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true, source: "compaction");
+        _autoCompactionFailures = 0;
+        _autoCompactionPaused = false;
+        _skippedAtMessages = -1;
+        RefreshEnvironment();
+        ResetContextEstimate();
 
         if (Hooks.Has("PostCompact"))
         {
@@ -233,16 +245,20 @@ public sealed partial class AgentSession
             input["compact_summary"] = summary;
             await Hooks.RunAsync("PostCompact", input, null, cancellationToken);
         }
-        // A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.
-        if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true, source: "compaction");
-        _autoCompactionFailures = 0;
-        _autoCompactionPaused = false;
-        _skippedAtMessages = -1;
-        RefreshEnvironment();
-        await StartAsync("compact", cancellationToken);
+        // The session's SessionStart hooks belong to the session; a sub-agent keeps the context it was given.
+        if (!IsSubAgent)
+        {
+            await StartAsync("compact", cancellationToken);
+            ResetContextEstimate(); // the hooks may have added context
+        }
+        return true;
+    }
+
+    /// <summary>After a compaction nothing is known of the context's size but its text.</summary>
+    void ResetContextEstimate()
+    {
         _contextTokens = 0;
         _pendingChars = SystemPrompt.Length + Context().Sum(MessageChars);
-        return true;
     }
 
     public const string ContinueMessage = "Context was compacted. Continue with the task where you left off.";

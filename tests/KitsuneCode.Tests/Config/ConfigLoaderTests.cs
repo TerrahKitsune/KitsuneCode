@@ -150,4 +150,15 @@ public class ConfigLoaderTests
     [InlineData("99999999999h")]
     [InlineData("100001s")]
     public void Zero_and_overflowing_durations_are_refused(string text) => Assert.False(Duration.TryParse(text, out _));
+
+    [Fact]
+    public void An_MCP_server_timeout_that_is_not_above_zero_is_a_config_error()
+    {
+        using var dir = new TempDir();
+        dir.File("mcp.json", """{ "servers": { "x": { "type": "stdio", "command": "x", "timeoutMs": 0 } } }""");
+
+        var e = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+
+        Assert.Contains("servers.x.timeoutMs", e.Message);
+    }
 }

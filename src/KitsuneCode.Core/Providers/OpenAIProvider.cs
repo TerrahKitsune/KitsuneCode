@@ -46,6 +46,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
 
             var events = Sse.ReadAsync(body, cancellationToken).GetAsyncEnumerator(cancellationToken);
             var splitter = request.Config.ThinkTags ? new ThinkTagSplitter() : null;
+            var toolCalls = new ToolCallTracker();
             string? finish = null;
             JsonNode? usage = null, timings = null;
             bool done = false;
@@ -63,7 +64,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
                     }
                     string data = events.Current.Data;
                     if (data == "[DONE]") { done = true; break; }
-                    foreach (var e in ReadChunk(data, splitter, ref finish, ref usage, ref timings)) yield return e;
+                    foreach (var e in ReadChunk(data, splitter, toolCalls, ref finish, ref usage, ref timings)) yield return e;
                 }
             }
             finally
@@ -129,7 +130,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
     }
 
     /// <summary>One <c>data:</c> chunk's events. A chunk that can't be read is a retryable provider error.</summary>
-    List<ProviderEvent> ReadChunk(string data, ThinkTagSplitter? splitter, ref string? finish, ref JsonNode? usage, ref JsonNode? timings)
+    List<ProviderEvent> ReadChunk(string data, ThinkTagSplitter? splitter, ToolCallTracker toolCalls, ref string? finish, ref JsonNode? usage, ref JsonNode? timings)
     {
         try
         {
@@ -139,7 +140,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             if (chunk["timings"] is { } t && t.GetValueKind() == JsonValueKind.Object) timings = t;
             if (chunk["choices"] is not JsonArray { Count: > 0 } choices) return [];
             var choice = choices[0]!;
-            List<ProviderEvent> events = choice["delta"] is JsonObject delta ? [.. DeltaEvents(delta, splitter)] : [];
+            List<ProviderEvent> events = choice["delta"] is JsonObject delta ? [.. DeltaEvents(delta, splitter, toolCalls)] : [];
             if (choice["finish_reason"] is { } f && f.GetValueKind() == JsonValueKind.String) finish = (string)f!;
             return events;
         }
@@ -149,9 +150,10 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         }
     }
 
-    static IEnumerable<ProviderEvent> DeltaEvents(JsonObject delta, ThinkTagSplitter? splitter)
+    static IEnumerable<ProviderEvent> DeltaEvents(JsonObject delta, ThinkTagSplitter? splitter, ToolCallTracker toolCalls)
     {
-        if (delta["reasoning_content"] is { } r && r.GetValueKind() == JsonValueKind.String && ((string)r!).Length > 0)
+        // llama.cpp sends reasoning_content; other servers that speak the same protocol send reasoning.
+        if ((delta["reasoning_content"] ?? delta["reasoning"]) is { } r && r.GetValueKind() == JsonValueKind.String && ((string)r!).Length > 0)
             yield return new ReasoningChunk((string)r!);
         if (delta["content"] is { } c && c.GetValueKind() == JsonValueKind.String && ((string)c!).Length > 0)
         {
@@ -162,13 +164,42 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         {
             foreach (var call in calls)
             {
-                int index = (int?)call!["index"] ?? 0;
-                var function = call["function"];
-                if (call["id"] is { } id && function?["name"] is { } fname)
-                    yield return new ToolCallBegun(index, (string)id!, (string)fname!);
-                if (function?["arguments"] is { } args && ((string?)args)?.Length > 0)
-                    yield return new ToolCallArguments(index, (string)args!);
+                var function = call!["function"];
+                string? id = call["id"] is { } i && i.GetValueKind() == JsonValueKind.String ? (string)i! : null;
+                string? functionName = function?["name"] is { } n && n.GetValueKind() == JsonValueKind.String ? (string)n! : null;
+                int? sourceIndex = call["index"] is { } x && x.GetValueKind() == JsonValueKind.Number ? (int)x! : null;
+                int slot = toolCalls.Slot(sourceIndex, id, functionName, out var begun);
+                if (begun is { } started) yield return new ToolCallBegun(slot, started.Id, started.Name);
+                if (function?["arguments"] is { } args && args.GetValueKind() == JsonValueKind.String && ((string)args!).Length > 0)
+                    yield return new ToolCallArguments(slot, (string)args!);
             }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the calls of one stream apart. Servers differ in how they send them: an <c>index</c> per call, or none; the id and name once, or
+    /// on every delta; a name without an id. Each call gets a slot of its own, and a delta that only continues a call goes to it.
+    /// </summary>
+    sealed class ToolCallTracker
+    {
+        readonly Dictionary<int, (string Id, int Slot)> _bySourceIndex = [];
+        int _next, _last = -1;
+        string? _lastId;
+
+        /// <param name="begun">The id and name of a call that starts with this delta, else null.</param>
+        public int Slot(int? sourceIndex, string? id, string? name, out (string Id, string Name)? begun)
+        {
+            begun = null;
+            bool starts = id is not null || name is not null;
+            if (sourceIndex is { } index && _bySourceIndex.TryGetValue(index, out var known) && (id is null || id == known.Id)) return _last = known.Slot;
+            if (sourceIndex is null && _last >= 0 && (!starts || id == _lastId)) return _last;
+
+            int slot = _next++;
+            string callId = id ?? $"call_{slot}";
+            begun = (callId, name ?? "");
+            if (sourceIndex is { } source) _bySourceIndex[source] = (callId, slot);
+            _lastId = callId;
+            return _last = slot;
         }
     }
 

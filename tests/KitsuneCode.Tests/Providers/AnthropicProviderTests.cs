@@ -300,4 +300,47 @@ public class AnthropicProviderTests
         await Collect(plain, Request(tools: [ping]));
         Assert.Null(System.Text.Json.Nodes.JsonNode.Parse(plain.Bodies[0])!["tool_choice"]);
     }
+
+    static string StopStream(string stopReason) => """
+        event: message_start
+        data: {"type":"message_start","message":{"id":"msg_01","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":0}}}
+
+        event: content_block_start
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}
+
+        event: content_block_stop
+        data: {"type":"content_block_stop","index":0}
+
+        event: message_delta
+        data: {"type":"message_delta","delta":{"stop_reason":"STOP"},"usage":{"output_tokens":5}}
+
+        event: message_stop
+        data: {"type":"message_stop"}
+
+
+        """.Replace("STOP", stopReason);
+
+    [Fact]
+    public async Task A_window_that_ran_out_ends_the_reply_as_length_and_a_refusal_is_an_error_not_a_plain_stop()
+    {
+        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
+        var events = await Collect(new FakeHttp().Sse(StopStream("model_context_window_exceeded")), Request());
+        Assert.Equal("length", Assert.IsType<CallFinished>(events[^1]).Finish);
+
+        var refused = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Sse(StopStream("refusal")), Request()));
+        Assert.Equal(ProviderErrorKind.BadRequest, refused.Kind);
+        Assert.Contains("refusal", refused.Message);
+    }
+
+    [Fact]
+    public async Task The_error_that_input_and_max_tokens_exceed_the_context_limit_is_an_overflow()
+    {
+        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
+        var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Respond(HttpStatusCode.BadRequest,
+            """{"error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000"}}"""), Request()));
+        Assert.Equal(ProviderErrorKind.ContextOverflow, error.Kind);
+    }
 }

@@ -84,6 +84,13 @@ public sealed partial class AgentSession : IDisposable
         lock (_messagesLock)
             return _messages.LastOrDefault(m => m.Role == Role.Assistant && m.State != MessageState.Streaming && m.Text.Length > 0)?.Text;
     }
+    /// <summary>The text of the last reply of the run, or null when that reply wrote none (earlier steps' text is not its answer).</summary>
+    public string? FinalReply()
+    {
+        lock (_messagesLock)
+            return _messages.LastOrDefault(m => m.Role == Role.Assistant && m.State != MessageState.Streaming && !IsCompaction(m))?.Text is { Length: > 0 } text ? text : null;
+    }
+
     public IReadOnlyList<ToolDefinition> OfferedTools => _tools.Definitions;
     public UsageRecord? LastUsage { get; private set; }
     /// <summary>"Always allow" answers and the repeat guard, for the life of this session. A sub-agent has its own repeat guard and also honours its parent's answers.</summary>
@@ -201,12 +208,14 @@ public sealed partial class AgentSession : IDisposable
         _services.Store.Release(Id, _services.ProcessId);
         _lock?.Dispose();
         _lock = null;
+        Info.LivePid = null;
     }
 
     public void Dispose()
     {
         if (IsSubAgent) return;
         _titleCancel?.Cancel();
+        _titleCancel?.Dispose();
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
         ReleaseClaim();
         // A session in which nothing was ever sent is not kept.
@@ -250,8 +259,14 @@ public sealed partial class AgentSession : IDisposable
 
         Directory.SetCurrentDirectory(target);
         Info.Folder = target;
-        _services.Store.UpdateSession(Info);
-        Select(Agent.Name, Model.Name, ReasoningEffort);
+        try { Select(Agent.Name, Model.Name, ReasoningEffort); }
+        catch
+        {
+            // The agent can't be loaded from the new folder: the session stays where it was.
+            Info.Folder = old;
+            Directory.SetCurrentDirectory(old);
+            throw;
+        }
         AddUserMessage($"Working folder changed from {old} to {target}.", synthetic: true, source: "working folder");
         Log.Write($"working folder changed from {old} to {target}");
         _ = Mcp.NotifyRootsChangedAsync();
@@ -288,9 +303,10 @@ public sealed partial class AgentSession : IDisposable
         ModelConfig = modelConfig;
         Model = new ModelRef(model, modelConfig.Provider, modelConfig.Id);
         ReasoningEffort = effort;
-        _tools = _services.Tools(Agent, this);
         Hooks = new HookRunner(agentConfig, Log, () => WorkingFolder);
+        // The loaded-model facts are reset for the new model before the tools describe it.
         LookUpLoadedModel(model);
+        _tools = _services.Tools(Agent, this);
         RefreshEnvironment();
         _services.Store.SaveAgentSnapshot(Id, Agent.Snapshot);
         Info.LastAgent = Agent.Name;
@@ -355,7 +371,7 @@ public sealed partial class AgentSession : IDisposable
                 catch (ProviderException e) when (e.Kind == ProviderErrorKind.ContextOverflow)
                 {
                     Log.Write("context overflow; compacting and retrying once", e);
-                    if (!await CompactAsync("overflow", token, totals)) throw new ContextFullException(e.Message);
+                    if (!await CompactOnOverflowAsync(totals, token)) throw new ContextFullException(e.Message);
                     BeginStep(totals, effective);
                     try { reply = await CallModelAsync(totals, token); }
                     catch (ProviderException again) when (again.Kind == ProviderErrorKind.ContextOverflow) { throw new ContextFullException(again.Message); }
@@ -365,7 +381,7 @@ public sealed partial class AgentSession : IDisposable
                 {
                     // Cut off by the window, not by the output limit: the same as an overflow, compact and carry on.
                     Log.Write("the reply was cut off by the context window; compacting");
-                    if (!await CompactAsync("overflow", token, totals)) throw new ContextFullException("The reply was cut off because the context window is full.");
+                    if (!await CompactOnOverflowAsync(totals, token)) throw new ContextFullException("The reply was cut off because the context window is full.");
                     continue;
                 }
                 if (finish == "length" && !reply.ToolCalls.Any() && TryRetryAfterOutputLimit(reply)) continue;
@@ -439,10 +455,20 @@ public sealed partial class AgentSession : IDisposable
         {
             ReportProgress(totals, done: true);
             CloseQueue();
+            // Messages a cancelled turn never reached are not the next turn's: they would arrive after its prompt as the newest instruction.
+            if (reason == "cancelled" && UnqueueAll() is { Count: > 0 } dropped)
+                Notify($"The run was cancelled; {dropped.Count} queued message{(dropped.Count == 1 ? "" : "s")} not yet sent to the model {(dropped.Count == 1 ? "was" : "were")} dropped.");
             var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
             _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
             return result;
         }
+    }
+
+    /// <summary>Compacts for an overflow; a summary request that overflows too ends the run as <c>context</c>, like an overflow nothing can fix.</summary>
+    async Task<bool> CompactOnOverflowAsync(Totals totals, CancellationToken cancellationToken)
+    {
+        try { return await CompactAsync("overflow", cancellationToken, totals); }
+        catch (ProviderException e) when (e.Kind == ProviderErrorKind.ContextOverflow) { throw new ContextFullException(e.Message); }
     }
 
     // ---- steering: messages sent during a run
@@ -754,7 +780,7 @@ public sealed partial class AgentSession : IDisposable
 
     async Task<string?> StopHookAsync(Message reply, bool active, CancellationToken cancellationToken)
     {
-        if (!Hooks.Has("Stop")) return null;
+        if (IsSubAgent || !Hooks.Has("Stop")) return null; // the Stop hooks are the session's, run once for its own turn
         var input = ContextHookInput("Stop");
         input["last_assistant_message"] = reply.Text;
         input["stop_hook_active"] = active;
@@ -899,10 +925,10 @@ public sealed partial class AgentSession : IDisposable
                 var result = await RunToolAsync(call, cancellationToken);
                 Finish(call, result, watch.ElapsedMilliseconds);
             }
-            catch (Exception e) when (e is OperationCanceledException or LimitReachedException)
+            catch (Exception e)
             {
                 // Every call of the reply needs a result, or the next request is malformed.
-                string why = e is LimitReachedException limit ? $"the run limit {limit.Limit} was reached" : "the run was stopped";
+                string why = e is LimitReachedException limit ? $"the run limit {limit.Limit} was reached" : e is OperationCanceledException ? "the run was stopped" : $"it failed: {e.Message}";
                 foreach (var unfinished in calls.Skip(i))
                     Finish(unfinished, ToolResult.Error($"Not completed: {why}."), unfinished.StartedAt is { } at ? (long)(DateTimeOffset.UtcNow - at).TotalMilliseconds : 0);
                 throw;

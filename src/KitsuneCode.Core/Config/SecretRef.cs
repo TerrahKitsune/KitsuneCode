@@ -26,7 +26,7 @@ public sealed partial class SecretRef
     {
         var match = ReferencePattern().Match(text.Trim());
         secret = match.Success
-            ? new SecretRef(text.Trim(), match.Groups[1].Value == "file" ? SecretKind.File : SecretKind.Env, match.Groups[2].Value)
+            ? new SecretRef(text.Trim(), match.Groups["file"].Success ? SecretKind.File : SecretKind.Env, match.Groups["file"].Success ? match.Groups["file"].Value : match.Groups["env"].Value)
             : null;
         return secret is not null;
     }
@@ -41,6 +41,8 @@ public sealed partial class SecretRef
         {
             case SecretKind.File:
                 string path = KitsunePaths.Expand(Target);
+                // A relative path would be read from wherever kc was started.
+                if (!Path.IsPathRooted(path)) throw new SecretException($"The path of {Reference} must be absolute, or start with ~ or %USERPROFILE%.");
                 if (!File.Exists(path)) throw new SecretException($"Secret file not found for {Reference}.");
                 try { return File.ReadAllText(path).Trim(); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -56,7 +58,8 @@ public sealed partial class SecretRef
 
     public override string ToString() => Reference;
 
-    [GeneratedRegex(@"^\{(file|env):(.+)\}$")]
+    // A whole value that is one reference. {env:A}:{env:B} and {env:NAME:default} are text with references in it, which EnvReference fills in.
+    [GeneratedRegex(@"^\{(?:file:(?<file>[^{}]+)|env:(?<env>[^:{}]+))\}$")]
     private static partial Regex ReferencePattern();
 }
 

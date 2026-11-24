@@ -52,14 +52,19 @@ public static class EnvironmentBlock
 
     public static string GitLine(string folder)
     {
-        var inside = Git(folder, "rev-parse", "--is-inside-work-tree");
-        if (inside is null) return "git not available";
-        if (inside.Value.Exit != 0 || inside.Value.Output.Trim() != "true")
+        // One process for all of it: this runs on the thread that switches agent or model.
+        var status = Git(folder, "status", "--porcelain=v2", "--branch");
+        if (status is null) return "git not available";
+        if (status.Value.Exit != 0)
             return "not a repository (no version control; deleted or overwritten files can't be restored)";
-        string branch = Git(folder, "branch", "--show-current")?.Output.Trim() is { Length: > 0 } b ? b : "(detached HEAD)";
-        int changed = Git(folder, "status", "--porcelain")?.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length ?? 0;
+        var lines = status.Value.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string head = lines.FirstOrDefault(l => l.StartsWith("# branch.head "))?["# branch.head ".Length..].Trim() ?? "(detached)";
+        string branch = head == "(detached)" ? "(detached HEAD)" : head;
+        int changed = lines.Count(l => !l.StartsWith('#'));
         return $"repo, branch {branch}, {(changed == 0 ? "clean" : $"{changed} changed files")}";
     }
+
+    static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(3);
 
     static string NullDevice => OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
 
@@ -75,7 +80,7 @@ public static class EnvironmentBlock
             using var process = Process.Start(start)!;
             var output = process.StandardOutput.ReadToEndAsync();
             _ = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(10000))
+            if (!process.WaitForExit(GitTimeout))
             {
                 process.Kill(true);
                 return null;

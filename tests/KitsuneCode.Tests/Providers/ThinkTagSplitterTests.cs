@@ -20,4 +20,18 @@ public class ThinkTagSplitterTests
 
     [Fact]
     public void A_dangling_partial_tag_is_flushed_as_text() => Assert.Equal(("", "end <thi"), Split("end <thi"));
+
+    [Fact]
+    public void A_think_tag_after_the_reasoning_has_closed_or_the_answer_has_begun_is_part_of_the_answer()
+    {
+        static string Text(params string[] chunks)
+        {
+            var splitter = new ThinkTagSplitter();
+            var events = chunks.SelectMany(splitter.Feed).Concat(splitter.Flush()).ToList();
+            return string.Concat(events.OfType<TextChunk>().Select(e => e.Text));
+        }
+
+        Assert.Equal("Use the <think> tag for that.", Text("Use the <think> tag ", "for that."));
+        Assert.Equal("answer <think>x</think> more", Text("<think>reasoning</think>answer <think>x</think> more"));
+    }
 }

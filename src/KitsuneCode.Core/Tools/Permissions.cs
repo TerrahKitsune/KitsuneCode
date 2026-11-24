@@ -11,7 +11,7 @@ public enum PermissionAnswer { AllowOnce, AlwaysAllow, Deny }
 /// A tool call that needs the user's approval, and why. <paramref name="Remembers"/> is what "Always allow" will remember;
 /// <paramref name="Places"/> are the paths outside the working folder (and redirect targets that can't be checked) that made it ask.
 /// </summary>
-public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null, IReadOnlyList<string>? Places = null);
+public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null, IReadOnlyList<string>? Places = null, bool PowerShell = false);
 
 /// <summary>Asks the user about a call whose permission is <c>ask</c>.</summary>
 public interface IPermissionPrompt
@@ -173,6 +173,17 @@ public static partial class PermissionRules
     public static bool ControlsSessions(string command, bool powershell = false) =>
         CommandSegments(command, powershell).Select(s => Normalize(s).Split(' ', StringSplitOptions.RemoveEmptyEntries))
             .Any(words => words.Length > 1 && words[0].Equals("kc", StringComparison.OrdinalIgnoreCase) && words[1] is "answer" or "agent" or "model" or "effort" or "end");
+
+    /// <summary>
+    /// The keys "Always allow" remembers a call by: a tool by the places that made it ask, a bash command by each chained command's prefix and those
+    /// places. <paramref name="scope"/> tells whose answers they are (the session's own, or those it gives for children).
+    /// </summary>
+    public static IReadOnlyList<string> RememberKeys(string scope, string tool, string? command, IReadOnlyList<string> prefixes, IReadOnlyList<string> places)
+    {
+        string where = string.Join("|", places);
+        if (command is null) return [$"{scope}{tool}|{where}"];
+        return prefixes.Count == 0 ? [$"{scope}bash|{command}"] : [.. prefixes.Select(p => $"{scope}bash|{p}|{where}")];
+    }
 
     public static Permission Stricter(Permission a, Permission b) => (Permission)Math.Max((int)a, (int)b);
 

@@ -32,11 +32,11 @@ public static class FirstRunSetup
     static void WriteIfMissing(string path, Func<string> content, List<string> created)
     {
         if (File.Exists(path)) return;
+        // The content is built before the file exists: a failure in building it leaves no empty file behind.
+        string text = content();
         try
         {
-            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
-            using var writer = new StreamWriter(stream);
-            writer.Write(content());
+            AtomicFile.CreateNew(path, text);
             created.Add(path);
         }
         catch (IOException) when (File.Exists(path)) { } // another kc created it first

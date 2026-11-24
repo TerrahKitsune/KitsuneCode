@@ -13,6 +13,8 @@ public sealed class ThinkTagSplitter
 
     readonly StringBuilder _pending = new();
     bool _inside;
+    // Reasoning comes first. A tag after the reasoning has closed or the answer has begun is part of the answer ("use the <think> tag").
+    bool _reasoningOver;
 
     /// <summary>Feeds a chunk of content; returns what is reasoning and what is text so far.</summary>
     public IEnumerable<ProviderEvent> Feed(string chunk)
@@ -21,12 +23,20 @@ public sealed class ThinkTagSplitter
         while (true)
         {
             string buffer = _pending.ToString();
+            if (_reasoningOver)
+            {
+                _pending.Clear();
+                if (buffer.Length > 0) yield return new TextChunk(buffer);
+                yield break;
+            }
             string tag = _inside ? Close : Open;
             int at = buffer.IndexOf(tag, StringComparison.Ordinal);
             if (at >= 0)
             {
                 if (at > 0) yield return Emit(buffer[..at]);
+                if (_reasoningOver) { _pending.Remove(0, at); continue; } // the text just emitted began the answer: the tag is part of it
                 _pending.Remove(0, at + tag.Length);
+                if (_inside) _reasoningOver = true;
                 _inside = !_inside;
                 continue;
             }
@@ -45,7 +55,12 @@ public sealed class ThinkTagSplitter
         _pending.Clear();
     }
 
-    ProviderEvent Emit(string text) => _inside ? new ReasoningChunk(text) : new TextChunk(text);
+    ProviderEvent Emit(string text)
+    {
+        if (_inside) return new ReasoningChunk(text);
+        if (!string.IsNullOrWhiteSpace(text)) _reasoningOver = true;
+        return new TextChunk(text);
+    }
 
     static int PartialTagLength(string buffer, string tag)
     {

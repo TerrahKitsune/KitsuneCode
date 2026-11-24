@@ -505,6 +505,38 @@ public class PermissionTests
             Assert.StartsWith(context.SessionLogDir, result.FullOutputPath);
         }
     }
+    [Fact]
+    public async Task The_system_temp_folder_is_shared_with_other_programs_so_only_the_processs_own_temp_folder_is_free()
+    {
+        var prompt = new ScriptedPrompt(PermissionAnswer.Deny);
+        var (box, context, dir) = Box(Agent("""{ "read": "allow" }""", externalPaths: "ask"), prompt);
+        using (dir)
+        {
+            var work = OutsideTempContext(context);
+            string shared = Path.Combine(Path.GetTempPath(), "kc-not-ours-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
+
+            var result = await box.RunAsync("read", Args(new { filePath = shared }), work, CancellationToken.None);
+
+            Assert.True(result.Denied);
+            Assert.Single(prompt.Asked);
+            Assert.StartsWith(Path.Combine(Path.GetTempPath(), "kitsunecode"), Core.Tools.BuiltIn.ToolPaths.TempFolder, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task A_started_process_has_the_own_temp_folder_as_its_temp_folder()
+    {
+        var agent = Agent("""{ "bash": "allow" }""");
+        var bash = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Single(t => t.Name == "bash");
+        using var dir = new TempDir();
+        var context = new ToolContext { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c" };
+
+        var result = await bash.ExecuteAsync(Args(new { command = "echo \"[$TMPDIR]\"" }), context, CancellationToken.None);
+
+        // Git Bash shows the folder as /tmp/…: it is the one the file tools call the temp folder too.
+        string own = Path.GetFileName(Core.Tools.BuiltIn.ToolPaths.TempFolder.TrimEnd(Path.DirectorySeparatorChar));
+        Assert.Contains("kitsunecode/" + own, result.Output.Replace(Path.DirectorySeparatorChar, '/'), StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 public class RunLimitTests
@@ -553,4 +585,5 @@ public class RunLimitTests
         Assert.Equal(("limit", 3), (result.Finish, result.ExitCode));
         Assert.Equal("maxWallTime", h.Sink.Of<LimitHit>().Single().Limit);
     }
+
 }

@@ -39,7 +39,9 @@ public sealed class SkillCatalog
             {
                 string file = Path.Combine(dir, "SKILL.md");
                 if (!File.Exists(file)) continue;
-                var skill = Parse(file);
+                Skill skill;
+                try { skill = Parse(file); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; } // one unreadable skill is not a reason to load none
                 if (source.Names is { } names && !names.Contains(skill.Name, StringComparer.OrdinalIgnoreCase)) continue;
                 if (skills.Any(s => s.Name.Equals(skill.Name, StringComparison.OrdinalIgnoreCase))) continue;
                 skills.Add(skill);

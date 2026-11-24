@@ -24,6 +24,9 @@ public sealed partial class AgentSession
     /// <summary>The usage <see cref="UsageRecord.Purpose"/> of every model call a sub-agent makes (compaction included).</summary>
     public const string SubagentPurpose = "subagent";
 
+    /// <summary>How many sub-agent tasks of one call run at a time when the server's slot count is not known: the rest wait their turn.</summary>
+    public const int MaxParallelSubAgents = 4;
+
     /// <summary>The totals and limits of the run in progress, which a sub-agent's counts and limits belong to.</summary>
     Totals? _runTotals;
     RunLimits? _runLimits;
@@ -53,11 +56,19 @@ public sealed partial class AgentSession
         Interlocked.Increment(ref _subAgentsRunning);
         try
         {
+            // A model server with one slot gains nothing from two tasks at once but twice the wait for each.
+            using var slots = new SemaphoreSlim(model == Model.Name && ServerSlots is { } known ? Math.Max(1, known) : MaxParallelSubAgents);
             var runs = prompts.Select((prompt, i) =>
             {
                 int task = i + 1;
                 string id = prompts.Count == 1 ? callId : $"{callId}#{task}";
-                return Task.Run(() => RunSubAgentAsync(task, id, prompt, model, effort, limits, totals, cancellationToken), CancellationToken.None);
+                return Task.Run(async () =>
+                {
+                    try { await slots.WaitAsync(cancellationToken); }
+                    catch (OperationCanceledException) { return new SubAgentOutcome(task, id, "cancelled", null, "cancelled"); }
+                    try { return await RunSubAgentAsync(task, id, prompt, model, effort, limits, totals, cancellationToken); }
+                    finally { slots.Release(); }
+                }, CancellationToken.None);
             }).ToArray();
             return await Task.WhenAll(runs);
         }
@@ -80,7 +91,7 @@ public sealed partial class AgentSession
                 "cancelled" => "cancelled",
                 _ => observer.Error ?? "the run failed",
             };
-            return new SubAgentOutcome(task, id, result.Finish, sub.LastAnswer(), problem);
+            return new SubAgentOutcome(task, id, result.Finish, result.Finish == "stop" ? sub.FinalReply() : sub.LastAnswer(), problem);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -105,6 +116,7 @@ public sealed partial class AgentSession
         Model = new ModelRef(model, modelConfig.Provider, modelConfig.Id);
         ReasoningEffort = effort;
         Hooks = parent.Hooks;
+        HookContext = parent.HookContext;
         _tools = _services.Tools(Agent, this);
         if (model == parent.Model.Name) InheritLoadedModel(parent);
         else LookUpLoadedModel(model);

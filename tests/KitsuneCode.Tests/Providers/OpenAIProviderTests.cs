@@ -287,4 +287,60 @@ public class OpenAIProviderTests
         await Collect(plain, Request() with { Tools = [Ping] });
         Assert.Null(System.Text.Json.Nodes.JsonNode.Parse(plain.Bodies[0])!["tool_choice"]);
     }
+
+    static string Chunk(string delta, string? finish = null) =>
+        $"data: {{\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{(finish is null ? "null" : $"\"{finish}\"")}}}]}}\n\n";
+
+    static async Task<(List<ToolCallBegun> Begun, Dictionary<int, string> Arguments)> ToolCalls(params string[] chunks)
+    {
+        var events = await Collect(new FakeHttp().Sse(string.Concat(chunks) + "data: [DONE]\n\n"), Request());
+        var arguments = new Dictionary<int, string>();
+        foreach (var a in events.OfType<ToolCallArguments>()) arguments[a.Index] = arguments.GetValueOrDefault(a.Index, "") + a.Fragment;
+        return ([.. events.OfType<ToolCallBegun>()], arguments);
+    }
+
+    [Fact]
+    public async Task A_server_that_repeats_the_id_and_name_on_every_delta_still_sends_one_call()
+    {
+        var (begun, arguments) = await ToolCalls(
+            Chunk("""{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{\"fi"}}]}"""),
+            Chunk("""{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"le\":1}"}}]}"""));
+
+        var call = Assert.Single(begun);
+        Assert.Equal(("a", "read"), (call.CallId, call.Name));
+        Assert.Equal("""{"file":1}""", arguments[call.Index]);
+    }
+
+    [Fact]
+    public async Task Calls_without_an_index_are_told_apart_by_their_ids()
+    {
+        var (begun, arguments) = await ToolCalls(
+            Chunk("""{"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{\"n\":1}"}}]}"""),
+            Chunk("""{"tool_calls":[{"id":"b","function":{"name":"list","arguments":"{\"n\":2}"}}]}"""));
+
+        Assert.Equal(["a", "b"], begun.Select(b => b.CallId));
+        Assert.Equal(2, begun.Select(b => b.Index).Distinct().Count());
+        Assert.Equal(["""{"n":1}""", """{"n":2}"""], begun.Select(b => arguments[b.Index]));
+    }
+
+    [Fact]
+    public async Task A_call_with_a_name_and_no_id_is_kept_under_an_id_of_its_own()
+    {
+        var (begun, arguments) = await ToolCalls(
+            Chunk("""{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{}"}}]}"""));
+
+        var call = Assert.Single(begun);
+        Assert.Equal("read", call.Name);
+        Assert.False(string.IsNullOrEmpty(call.CallId));
+        Assert.Equal("{}", arguments[call.Index]);
+    }
+
+    [Fact]
+    public async Task Reasoning_is_read_from_either_field_a_server_uses()
+    {
+        var events = await Collect(new FakeHttp().Sse(Chunk("""{"reasoning":"thinking "}""") + Chunk("""{"reasoning_content":"on","content":"hi"}""", "stop") + "data: [DONE]\n\n"), Request());
+
+        Assert.Equal("thinking on", string.Concat(events.OfType<ReasoningChunk>().Select(e => e.Text)));
+        Assert.Equal("hi", string.Concat(events.OfType<TextChunk>().Select(e => e.Text)));
+    }
 }

@@ -179,8 +179,8 @@ public class FileToolTests : IDisposable
     public void Git_Bash_tmp_resolves_to_the_temp_folder_for_the_file_tools()
     {
         OnlyOn.Windows();
-        Assert.Equal(Path.Combine(Path.GetTempPath(), "image_files_final.txt"), ToolPaths.Resolve("/tmp/image_files_final.txt", _dir.Path));
-        Assert.Equal(Path.GetTempPath().TrimEnd('\\'), ToolPaths.Resolve("/tmp", _dir.Path).TrimEnd('\\'));
+        Assert.Equal(Path.Combine(ToolPaths.TempFolder, "image_files_final.txt"), ToolPaths.Resolve("/tmp/image_files_final.txt", _dir.Path));
+        Assert.Equal(ToolPaths.TempFolder.TrimEnd(Path.DirectorySeparatorChar), ToolPaths.Resolve("/tmp", _dir.Path).TrimEnd(Path.DirectorySeparatorChar));
     }
 
     [Fact]

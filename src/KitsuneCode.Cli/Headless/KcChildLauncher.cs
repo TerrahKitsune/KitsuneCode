@@ -16,6 +16,9 @@ namespace KitsuneCode.Cli.Headless;
 sealed class KcChildLauncher(Action<ProcessStartInfo>? configure = null) : IChildLauncher
 {
     static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
+
+    /// <summary>A child that has had no turn for this long ends; a message to it starts it again where it was.</summary>
+    public const string IdleTimeout = "30m";
     readonly Dictionary<string, Process> _children = [];
 
     public bool IsRunning(string sessionId)
@@ -32,7 +35,7 @@ sealed class KcChildLauncher(Action<ProcessStartInfo>? configure = null) : IChil
             WorkingDirectory = Directory.Exists(start.Folder) ? start.Folder : Directory.GetCurrentDirectory(),
         };
         foreach (var arg in prefix) info.ArgumentList.Add(arg);
-        foreach (var arg in new[] { "run", "--cli-interactive", "--parent", start.ParentId }) info.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "run", "--cli-interactive", "--idle-timeout", IdleTimeout, "--parent", start.ParentId }) info.ArgumentList.Add(arg);
         if (start.ResumeId is { } resume) { info.ArgumentList.Add("--session"); info.ArgumentList.Add(resume); }
         else { info.ArgumentList.Add("--cwd"); info.ArgumentList.Add(start.Folder); }
         if (start.Agent is { Length: > 0 } agent) { info.ArgumentList.Add("--agent"); info.ArgumentList.Add(agent); }
@@ -58,7 +61,10 @@ sealed class KcChildLauncher(Action<ProcessStartInfo>? configure = null) : IChil
                 var json = ParseOrNull(line);
                 if (json?["type"]?.GetValue<string>() != "session") { otherLines.AppendLine(line); continue; }
                 string id = json["id"]!.GetValue<string>();
+                process.EnableRaisingEvents = true;
+                process.Exited += (_, _) => Forget(id, process);
                 lock (_children) _children[id] = process;
+                if (process.HasExited) Forget(id, process); // it ended before the handler was attached
                 _ = Task.Run(async () => { while (await process.StandardOutput.ReadLineAsync() is not null) { } }, CancellationToken.None);
                 return id;
             }
@@ -73,6 +79,16 @@ sealed class KcChildLauncher(Action<ProcessStartInfo>? configure = null) : IChil
         string why;
         lock (stderr) why = (stderr.ToString() + otherLines).Trim();
         throw new SessionException($"The child process ended before it started a session (exit {process.ExitCode}){(why.Length > 0 ? ": " + why : ".")}");
+    }
+
+    /// <summary>A child that has ended is no longer tracked.</summary>
+    void Forget(string id, Process process)
+    {
+        lock (_children)
+        {
+            if (!_children.TryGetValue(id, out var tracked) || !ReferenceEquals(tracked, process)) return;
+            _children.Remove(id);
+        }
     }
 
     static JsonNode? ParseOrNull(string line)

@@ -30,7 +30,7 @@ public sealed class SubAgentTool : ITool
         Description = $"""
             Runs tasks as sub-agents and returns their answers. Each task is a fresh agent loop with your agent's system prompt, tools (without subagent and question) and permission rules, its own empty context and the same working folder. It can't see this conversation and can't ask anyone, so put everything it needs in the task; a permission your rules don't allow is declined for it. Use it for work whose steps would only fill your context: searching the project, reading many files, checking something, summarising.
 
-            All tasks start at once and the call returns when every task has finished, with each task's final answer under its own heading. Their steps, tool calls and time count toward this run's limits.
+            Tasks run in parallel, a few at a time (as many as the model server has slots, else 4; the rest wait their turn), and the call returns when every task has finished, with each task's final answer under its own heading. Their steps, tool calls and time count toward this run's limits.
 
             Leave model and effort out unless the user asked for a specific model; the default is your own model ({session.Model.Name}) at your current effort.
             Models for the optional model parameter:
