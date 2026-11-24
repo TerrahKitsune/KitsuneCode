@@ -3,11 +3,24 @@ using System.Text.Json.Serialization;
 
 namespace KitsuneCode.Core.Config;
 
-/// <summary><c>config.json</c>: providers, models, defaults, shell and retries.</summary>
+/// <summary><c>config.json</c>: the defaults, shell, retries and the other general settings. Providers and models are in <c>providers</c>.</summary>
 public sealed class AppConfig
 {
-    public Dictionary<string, ProviderConfig> Providers { get; set; } = [];
-    public Dictionary<string, ModelConfig> Models { get; set; } = [];
+    /// <summary>The providers, read from <c>providers\*.json</c> (the file's name is the provider's name); never from this file.</summary>
+    [JsonIgnore] public Dictionary<string, ProviderConfig> Providers { get; set; } = [];
+    /// <summary>Every model of every provider file by its key (unique across the files), disabled ones included.</summary>
+    [JsonIgnore] public Dictionary<string, ModelConfig> Models { get; set; } = [];
+    /// <summary>The file each provider was read from, by provider name.</summary>
+    [JsonIgnore] public Dictionary<string, string> ProviderFiles { get; set; } = [];
+
+    /// <summary>Whether the model exists and is not disabled.</summary>
+    public bool IsAvailable(string model) => Models.TryGetValue(model, out var m) && !m.Disabled;
+
+    /// <summary>The keys of the models that can be used.</summary>
+    public IEnumerable<string> AvailableModels => Models.Where(m => !m.Value.Disabled).Select(m => m.Key).Order(StringComparer.Ordinal);
+
+    /// <summary>The default model: the configured one, else the first available; null when there is none.</summary>
+    public string? DefaultModelName => Defaults.Model ?? AvailableModels.FirstOrDefault();
     public DefaultsConfig Defaults { get; set; } = new();
     public ShellConfig? Shell { get; set; }
     public int Retries { get; set; } = 3;
@@ -41,6 +54,7 @@ public enum ProviderType { [JsonStringEnumMemberName("openai")] OpenAI, [JsonStr
 
 public sealed class ModelConfig
 {
+    /// <summary>The provider's name, the name of the file the model is in; not written in the provider files.</summary>
     public string Provider { get; set; } = "";
     public string Id { get; set; } = "";
     /// <summary>The model's own name for the environment block, first in the name order; llama.cpp then asks the server, Anthropic uses the id.</summary>
@@ -55,6 +69,8 @@ public sealed class ModelConfig
     public ReasoningLevels? ReasoningLevels { get; set; }
     public string? ReasoningEffort { get; set; }
     public double? CompactAt { get; set; }
+    /// <summary>A disabled model keeps its entry but can't be picked: not by <c>/model</c>, <c>--model</c>, <c>session_start</c> or <c>subagent</c>.</summary>
+    public bool Disabled { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<PreserveReasoning>))]

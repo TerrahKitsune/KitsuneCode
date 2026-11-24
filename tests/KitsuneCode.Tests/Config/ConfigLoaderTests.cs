@@ -67,15 +67,8 @@ public class ConfigLoaderTests
     }
 
     [Theory]
-    [InlineData("""{ "providers": { "llama": { "type": "openai" } } }""", "providers.llama.baseUrl")]
-    [InlineData("""{ "providers": { "llama": { "type": "gopher", "baseUrl": "x" } } }""", "providers.llama.type")]
-    [InlineData("""{ "models": { "m": { "provider": "nope", "id": "x" } } }""", "models.m.provider")]
-    [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "contextWindow": "big" } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.contextWindow")]
     [InlineData("""{ "defaults": { "model": "ghost" } }""", "defaults.model")]
     [InlineData("""{ "retriez": 3 }""", "retriez")]
-    [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "contextWindow": 0 } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.contextWindow")]
-    [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "maxOutputTokens": -1 } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.maxOutputTokens")]
-    [InlineData("""{ "models": { "m": { "provider": "p", "id": "x", "compactAt": 1.5 } }, "providers": { "p": { "type": "anthropic" } } }""", "models.m.compactAt")]
     public void Config_errors_name_the_file_and_field(string json, string field)
     {
         using var dir = new TempDir();
@@ -87,11 +80,27 @@ public class ConfigLoaderTests
     }
 
     [Theory]
+    [InlineData("""{ "connection": { "type": "openai" } }""", "connection.baseUrl")]
+    [InlineData("""{ "connection": { "type": "gopher", "baseUrl": "x" } }""", "connection.type")]
+    [InlineData("""{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "x", "contextWindow": "big" } } }""", "models.m.contextWindow")]
+    [InlineData("""{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "x", "contextWindow": 0 } } }""", "models.m.contextWindow")]
+    [InlineData("""{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "x", "maxOutputTokens": -1 } } }""", "models.m.maxOutputTokens")]
+    [InlineData("""{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "x", "compactAt": 1.5 } } }""", "models.m.compactAt")]
+    [InlineData("""{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "" } } }""", "models.m.id")]
+    public void Provider_file_errors_name_the_file_and_field(string json, string field)
+    {
+        using var dir = new TempDir();
+        string file = dir.File("providers/p.json", json);
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+        Assert.Equal(file, error.File);
+        Assert.Contains(field, error.Message);
+    }
+
+    [Theory]
     [InlineData("""{ "description": "no name" }""", "name")]
     [InlineData("""{ "name": "a", "limits": { "maxWallTime": "soon" } }""", "limits.maxWallTime")]
     [InlineData("""{ "name": "a", "tools": { "read": "maybe" } }""", "tools.read")]
     [InlineData("""{ "name": "a", "hooks": { "OnTuesday": [] } }""", "hooks.OnTuesday")]
-    [InlineData("""{ "name": "a", "model": "ghost" }""", "model")]
     [InlineData("""{ "name": "a", "compaction": { "prompt": "x", "promptFile": "y.md" } }""", "compaction.promptFile")]
     [InlineData("""{ "name": "a", "limits": { "maxSteps": 0 } }""", "limits.maxSteps")]
     [InlineData("""{ "name": "a", "limits": { "maxToolCalls": -2 } }""", "limits.maxToolCalls")]

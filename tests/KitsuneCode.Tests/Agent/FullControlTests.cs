@@ -451,6 +451,8 @@ public class FullControlTests
 
     static Process StartKc(string home, params string[] args)
     {
+        var paths = new Core.Config.KitsunePaths(Path.Combine(home, ".config", "kitsunecode"));
+        if (!Directory.Exists(paths.ProvidersDir)) KitsuneCode.Tests.Config.TestProviders.Bootstrap(paths);
         var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), .. args])
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,

@@ -12,6 +12,11 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
     readonly SessionServices _services = services;
 
     public LoadedConfig Config => _services.Config;
+    /// <summary>The HTTP client for provider calls that are not model calls (the model list).</summary>
+    public HttpClient Http { get; init; } = new();
+
+    /// <summary>Reads the config again (after <c>/providers</c> changed something). Open sessions carry on; they see it the next time they look.</summary>
+    public void ReloadConfig() => _services.Config = ConfigLoader.Load(_services.Config.Paths);
     public ISessionStore Store => _services.Store;
     /// <summary>Move, delete and re-point stored sessions, with the checks <c>kc sessions</c> makes too.</summary>
     public SessionAdmin Admin { get; } = new(services.Config.Paths, services.Store);

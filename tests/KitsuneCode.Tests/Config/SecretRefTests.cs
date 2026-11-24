@@ -88,7 +88,7 @@ public class SecretRefTests
 
         dir.File("config.json", $$"""{ "providers": { "x": { "type": "anthropic", "apiKey": "{{Value}}" } } }""");
         var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
-        Assert.Contains("providers.x.apiKey", error.Message);
+        Assert.Contains("connection.apiKey", error.Message);
         Assert.DoesNotContain(Value, error.Message);
     }
 }

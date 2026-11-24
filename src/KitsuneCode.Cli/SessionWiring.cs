@@ -31,17 +31,20 @@ static class SessionWiring
         return Build(config, store, http, prompt, elicitation, generateTitles, webClient, searchProvider, questions);
     }
 
-    static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions) => new()
+    static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions)
+    {
+        SessionServices services = null!;
+        services = new()
     {
         Config = config,
         GenerateTitles = generateTitles && config.App.Titles == TitleMode.Generated,
         Elicitation = elicitation,
         Store = store,
-        Providers = new ProviderFactory(config.App, http),
+        Providers = new ProviderFactory(() => services.Config.App, http),
         ChildLauncher = new KcChildLauncher(),
         Tools = (profile, session) =>
         {
-            var shell = BuiltInTools.ResolveShell(profile.Config, config.App, ShellDetector.Detect);
+            var shell = BuiltInTools.ResolveShell(profile.Config, services.Config.App, ShellDetector.Detect);
             // A sub-agent can't ask anyone: it has no question tool, and what its rules would ask about is declined.
             var asker = session.IsSubAgent ? null : questions;
             IPermissionPrompt asks = session.IsSubAgent ? new DenyingPermissionPrompt() : prompt;
@@ -52,12 +55,14 @@ static class SessionWiring
                 : (null, null);
             // A session that runs as a child is not given the session tools: one level only.
             if (session.Children is { } children && session.ParentSessionId is null)
-                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, config, Detected));
+                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, services.Config, Detected));
             // Neither a sub-agent nor a child session is given the subagent tool.
             if (!session.IsSubAgent && session.ParentSessionId is null)
-                builtIn.Add(new SubAgentTool(session, config, Detected));
+                builtIn.Add(new SubAgentTool(session, services.Config, Detected));
             return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, asks,
                 ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders);
         },
     };
+        return services;
+    }
 }

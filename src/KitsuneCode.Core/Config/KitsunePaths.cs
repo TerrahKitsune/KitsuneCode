@@ -5,9 +5,10 @@ public sealed class KitsunePaths(string root)
 {
     public string Root { get; } = Path.GetFullPath(root);
     /// <summary>The config file as it exists (<c>config.jsonc</c> or <c>config.json</c>), else where first-run setup writes it. Both existing is a config error.</summary>
-    public string ConfigFile => Existing(Root, "config") ?? Path.Combine(Root, "config.jsonc");
+    public string ConfigFile => Existing(Root, "config") ?? Path.Combine(Root, "config.json");
     public string McpFile => Existing(Root, "mcp") ?? Path.Combine(Root, "mcp.json");
     public string AgentsDir => Path.Combine(Root, "agents");
+    public string ProvidersDir => Path.Combine(Root, "providers");
     public string SkillsDir => Path.Combine(Root, "skills");
     public string LogsDir => Path.Combine(Root, "logs");
     public string Database => Path.Combine(Root, "sessions.db");

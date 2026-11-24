@@ -52,13 +52,13 @@ static class Dialogs
         protected override bool OnKeyDown(Key key) => Intercept?.Invoke(key) == true || base.OnKeyDown(key);
     }
 
-    /// <summary>One line of text; null when cancelled.</summary>
-    public static string? Ask(IApplication app, string title, string prompt, string initial = "")
+    /// <summary>One line of text; null when cancelled. A secret is shown as asterisks.</summary>
+    public static string? Ask(IApplication app, string title, string prompt, string initial = "", bool secret = false)
     {
         string? result = null;
         using var dialog = new Dialog { Title = title, Width = Dim.Percent(70), Height = 7 };
         var label = new Label { Text = prompt, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
-        var field = new TextField { Text = initial, X = 0, Y = 1, Width = Dim.Fill() };
+        var field = new TextField { Text = initial, X = 0, Y = 1, Width = Dim.Fill(), Secret = secret };
         field.KeyDown += (_, key) =>
         {
             if (key != Key.Enter) return;

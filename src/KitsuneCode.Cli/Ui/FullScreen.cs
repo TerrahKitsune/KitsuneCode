@@ -56,11 +56,13 @@ static class FullScreen
         var (session, agent, model, driver, resumeLatest) = options;
 
         LoadedConfig config;
+        string? agentFile = null;
         try
         {
             config = ConfigLoader.Load(paths);
             if (agent is { } file && AgentFile.IsPath(file))
             {
+                agentFile = file;
                 config = AgentFile.Add(config, file, out string name);
                 agent = name;
             }
@@ -75,10 +77,33 @@ static class FullScreen
         store.DeleteAbandonedSessions();
         using var http = ProviderFactory.CreateHttpClient();
         using IApplication app = Application.Create();
+        bool initialized = false;
+        if (!config.App.AvailableModels.Any())
+        {
+            // No provider or model yet: the window starts by walking through adding one, then carries on with the config it wrote.
+            app.Init(driver);
+            initialized = true;
+            var dialogs = new ProviderDialogs(app, paths, http, text => Dialogs.Choose(app, "KitsuneCode", text, "OK"), () => { });
+            if (!dialogs.Bootstrap())
+            {
+                Console.Error.WriteLine($"kc: {ConfigLoader.NoProvidersMessage}");
+                return ExitCode.Usage;
+            }
+            try
+            {
+                config = ConfigLoader.Load(paths);
+                if (agentFile is not null) config = AgentFile.Add(config, agentFile, out _);
+            }
+            catch (ConfigException e)
+            {
+                Console.Error.WriteLine($"kc: {e.Message}");
+                return ExitCode.Usage;
+            }
+        }
         var sink = new UiSink(app);
         var events = new EventBroadcaster(sink);
         var pending = new PendingInput();
-        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), generateTitles: true, questions: new DialogQuestions(new DialogElicitation(app)), pending: pending), events);
+        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), generateTitles: true, questions: new DialogQuestions(new DialogElicitation(app)), pending: pending), events) { Http = http };
 
         string folder = Directory.GetCurrentDirectory();
         string source = "startup";
@@ -98,7 +123,7 @@ static class FullScreen
             return e is ConfigException or Core.Storage.SessionLockedException ? ExitCode.Usage : ExitCode.Failure;
         }
 
-        app.Init(driver);
+        if (!initialized) app.Init(driver);
         using var window = new ChatWindow(app, host, sink);
         host.EnableControl(session => window.ControlTargetFor(session, pending), events);
         window.ShowSession();

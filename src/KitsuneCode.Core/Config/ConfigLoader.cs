@@ -18,7 +18,7 @@ public sealed class LoadedConfig(KitsunePaths paths, AppConfig app, McpConfig mc
 
     public ModelConfig Model(string name) =>
         App.Models.TryGetValue(name, out var model) ? model
-        : throw new ConfigException(Paths.ConfigFile, "models", $"no model named '{name}' (models: {string.Join(", ", App.Models.Keys.Order())})");
+        : throw new ConfigException(Paths.ProvidersDir, "models", $"no model named '{name}' (models: {string.Join(", ", App.Models.Keys.Order())})");
 }
 
 /// <summary>A config problem, naming the file and, when known, the field.</summary>
@@ -27,6 +27,13 @@ public sealed class ConfigException(string file, string? field, string problem)
 {
     public string File { get; } = file;
     public string? Field { get; } = field;
+}
+
+/// <summary>The shape of a provider file: how to reach the provider, and its models by key (without a <c>provider</c>: the file is the provider).</summary>
+public sealed class ProviderFileShape
+{
+    public ProviderConfig Connection { get; set; } = new();
+    public Dictionary<string, ModelConfig> Models { get; set; } = [];
 }
 
 public static class ConfigLoader
@@ -45,9 +52,13 @@ public static class ConfigLoader
         WriteIndented = true,
     };
 
+    public const string NoProvidersMessage = "no providers: run kc to add one, or add providers/<name>.json";
+
     public static LoadedConfig Load(KitsunePaths paths)
     {
+        ProviderMove.Run(paths);
         var app = Read<AppConfig>(paths.ConfigFile) ?? new AppConfig();
+        ReadProviders(paths, app);
         Validate(paths.ConfigFile, app);
         var mcp = Read<McpConfig>(paths.McpFile) ?? new McpConfig();
         Validate(paths.McpFile, mcp);
@@ -55,10 +66,7 @@ public static class ConfigLoader
         var agents = new Dictionary<string, AgentConfig>(StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(paths.AgentsDir))
         {
-            var files = Directory.EnumerateFiles(paths.AgentsDir).Where(KitsunePaths.IsConfigFile).Order().ToList();
-            foreach (var twin in files.GroupBy(f => Path.GetFileNameWithoutExtension(f), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
-                throw new ConfigException(twin.First(), null, $"{Path.GetFileName(twin.Last())} exists too; keep only one of the two");
-            foreach (var file in files)
+            foreach (var file in ConfigFiles(paths.AgentsDir))
             {
                 var agent = ReadAgent(file, app);
                 if (!agents.TryAdd(agent.Name, agent))
@@ -66,6 +74,64 @@ public static class ConfigLoader
             }
         }
         return new LoadedConfig(paths, app, mcp, agents);
+    }
+
+    /// <summary>The <c>.json</c> and <c>.jsonc</c> files of a folder in name order; one name with both extensions is an error naming both.</summary>
+    internal static List<string> ConfigFiles(string folder)
+    {
+        if (!Directory.Exists(folder)) return [];
+        var files = Directory.EnumerateFiles(folder).Where(KitsunePaths.IsConfigFile).Order().ToList();
+        foreach (var twin in files.GroupBy(f => Path.GetFileNameWithoutExtension(f), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            throw new ConfigException(twin.First(), null, $"{Path.GetFileName(twin.Last())} exists too; keep only one of the two");
+        return files;
+    }
+
+    /// <summary>
+    /// Reads <c>providers\*.json|jsonc</c>: each file is a provider named after it, with its models. Model keys are unique across
+    /// the files; a clash names both.
+    /// </summary>
+    static void ReadProviders(KitsunePaths paths, AppConfig app)
+    {
+        var owner = new Dictionary<string, string>();
+        foreach (var file in ConfigFiles(paths.ProvidersDir))
+        {
+            string name = Path.GetFileNameWithoutExtension(file);
+            var shape = Read<ProviderFileShape>(file)!;
+            ValidateProvider(file, shape);
+            app.Providers[name] = shape.Connection;
+            app.ProviderFiles[name] = file;
+            foreach (var (key, model) in shape.Models)
+            {
+                if (owner.TryGetValue(key, out var first))
+                    throw new ConfigException(file, $"models.{key}", $"the model key '{key}' is already used in {first}; keys are unique across provider files");
+                owner[key] = file;
+                model.Provider = name;
+                app.Models[key] = model;
+            }
+        }
+    }
+
+    static void ValidateProvider(string file, ProviderFileShape shape)
+    {
+        if (shape.Connection.Type == ProviderType.OpenAI && string.IsNullOrWhiteSpace(shape.Connection.BaseUrl))
+            throw new ConfigException(file, "connection.baseUrl", "is required for an openai provider");
+        foreach (var (name, model) in shape.Models)
+        {
+            if (string.IsNullOrWhiteSpace(model.Id))
+                throw new ConfigException(file, $"models.{name}.id", "is required");
+            if (model.ContextWindow is <= 0)
+                throw new ConfigException(file, $"models.{name}.contextWindow", "must be above 0");
+            if (model.MaxOutputTokens <= 0)
+                throw new ConfigException(file, $"models.{name}.maxOutputTokens", "must be above 0");
+            if (model.CompactAt is <= 0 or > 1)
+                throw new ConfigException(file, $"models.{name}.compactAt", "must be a share of the context window, above 0 and at most 1");
+            if (model.ReasoningLevels?.Budgets is { } budgets)
+                foreach (var (level, budget) in budgets)
+                    if (budget < 1024 || budget >= model.MaxOutputTokens)
+                        throw new ConfigException(file, $"models.{name}.reasoningLevels.{level}", $"a thinking budget must be at least 1024 and below maxOutputTokens ({model.MaxOutputTokens})");
+            if (model.ReasoningEffort is { } effort && model.ReasoningLevels is { } levels && !levels.Names.Contains(effort))
+                throw new ConfigException(file, $"models.{name}.reasoningEffort", $"'{effort}' is not one of reasoningLevels ({string.Join(", ", levels.Names)})");
+        }
     }
 
     /// <summary>Reads and validates one agent file.</summary>
@@ -76,40 +142,19 @@ public static class ConfigLoader
         return agent;
     }
 
-    static T? Read<T>(string file) where T : class
+    /// <summary>Reads a config file. Both extensions are read leniently: comments and trailing commas are skipped, whoever wrote the file.</summary>
+    internal static T? Read<T>(string file) where T : class
     {
         if (!File.Exists(file)) return null;
-        string text = File.ReadAllText(file);
-        bool jsonc = file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase);
         try
         {
-            return JsonSerializer.Deserialize<T>(text, jsonc ? JsonOptions : StrictOptions)
+            return JsonSerializer.Deserialize<T>(File.ReadAllText(file), JsonOptions)
                 ?? throw new ConfigException(file, null, "the file is empty or null");
         }
         catch (JsonException e)
         {
-            if (!jsonc && FirstCommentLine(text) is { } line)
-                throw new ConfigException(file, null, $"line {line}: a .json file can't have comments; rename it to .jsonc to keep comments");
             throw new ConfigException(file, FieldOf(e.Path), Describe(e));
         }
-    }
-
-    /// <summary>A <c>.json</c> file is plain JSON: no comments, no trailing commas.</summary>
-    static JsonSerializerOptions StrictOptions { get; } = new(JsonOptions) { ReadCommentHandling = JsonCommentHandling.Disallow, AllowTrailingCommas = false };
-
-    /// <summary>The line (from 1) of the first comment in the text, or null when it has none or isn't JSON at all.</summary>
-    static int? FirstCommentLine(string text)
-    {
-        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-        var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Allow, AllowTrailingCommas = true });
-        try
-        {
-            while (reader.Read())
-                if (reader.TokenType == JsonTokenType.Comment)
-                    return 1 + bytes.Take((int)reader.TokenStartIndex).Count(b => b == (byte)'\n');
-        }
-        catch (JsonException) { }
-        return null;
     }
 
     static string? FieldOf(string? jsonPath) =>
@@ -126,30 +171,13 @@ public static class ConfigLoader
 
     static void Validate(string file, AppConfig app)
     {
-        foreach (var (name, provider) in app.Providers)
-            if (provider.Type == ProviderType.OpenAI && string.IsNullOrWhiteSpace(provider.BaseUrl))
-                throw new ConfigException(file, $"providers.{name}.baseUrl", "is required for an openai provider");
-        foreach (var (name, model) in app.Models)
+        if (app.Defaults.Model is { } defaultModel && !app.IsAvailable(defaultModel))
         {
-            if (!app.Providers.ContainsKey(model.Provider))
-                throw new ConfigException(file, $"models.{name}.provider", $"unknown provider '{model.Provider}'");
-            if (string.IsNullOrWhiteSpace(model.Id))
-                throw new ConfigException(file, $"models.{name}.id", "is required");
-            if (model.ContextWindow is <= 0)
-                throw new ConfigException(file, $"models.{name}.contextWindow", "must be above 0");
-            if (model.MaxOutputTokens <= 0)
-                throw new ConfigException(file, $"models.{name}.maxOutputTokens", "must be above 0");
-            if (model.CompactAt is <= 0 or > 1)
-                throw new ConfigException(file, $"models.{name}.compactAt", "must be a share of the context window, above 0 and at most 1");
-            if (model.ReasoningLevels?.Budgets is { } budgets)
-                foreach (var (level, budget) in budgets)
-                    if (budget < 1024 || budget >= model.MaxOutputTokens)
-                        throw new ConfigException(file, $"models.{name}.reasoningLevels.{level}", $"a thinking budget must be at least 1024 and below maxOutputTokens ({model.MaxOutputTokens})");
-            if (model.ReasoningEffort is { } effort && model.ReasoningLevels is { } levels && !levels.Names.Contains(effort))
-                throw new ConfigException(file, $"models.{name}.reasoningEffort", $"'{effort}' is not one of reasoningLevels ({string.Join(", ", levels.Names)})");
+            string where = !app.Models.TryGetValue(defaultModel, out var model)
+                ? $"no file in {Path.GetDirectoryName(file)}{Path.DirectorySeparatorChar}providers defines it"
+                : $"it is disabled in {app.ProviderFiles[model.Provider]}";
+            throw new ConfigException(file, "defaults.model", $"the default model '{defaultModel}' is not available: {where}");
         }
-        if (app.Defaults.Model is { } defaultModel && !app.Models.ContainsKey(defaultModel))
-            throw new ConfigException(file, "defaults.model", $"unknown model '{defaultModel}'");
         if (app.Search is { } search)
         {
             if (!string.Equals(search.Provider, "tavily", StringComparison.OrdinalIgnoreCase))
@@ -178,11 +206,7 @@ public static class ConfigLoader
     {
         if (string.IsNullOrWhiteSpace(agent.Name))
             throw new ConfigException(file, "name", "is required");
-        if (agent.Model is { } model && !app.Models.ContainsKey(model))
-            throw new ConfigException(file, "model", $"unknown model '{model}'");
-        for (int i = 0; i < (agent.Subagent?.Models.Count ?? 0); i++)
-            if (!app.Models.ContainsKey(agent.Subagent!.Models[i]))
-                throw new ConfigException(file, $"subagent.models[{i}]", $"unknown model '{agent.Subagent.Models[i]}'");
+        // An agent's model, and the models in subagent.models, may be gone or disabled: the session then uses the default model, with a notice.
         if (agent.SystemPrompt is not null && agent.SystemPromptFile is not null)
             throw new ConfigException(file, "systemPromptFile", "give either systemPrompt or systemPromptFile, not both");
         foreach (var (hookEvent, hooks) in agent.Hooks)

@@ -8,16 +8,22 @@ public interface IProviderFactory
     IChatProvider For(string providerName);
 }
 
-public sealed class ProviderFactory(AppConfig config, HttpClient http) : IProviderFactory
+public sealed class ProviderFactory(Func<AppConfig> config, HttpClient http) : IProviderFactory
 {
+    public ProviderFactory(AppConfig config, HttpClient http) : this(() => config, http) { }
+
     readonly Dictionary<string, IChatProvider> _providers = [];
+    AppConfig? _built;
 
     public IChatProvider For(string providerName)
     {
         lock (_providers)
         {
+            var app = config();
+            // A new config (after /providers changed something) gets new adapters: their connection may have changed.
+            if (!ReferenceEquals(app, _built)) { _providers.Clear(); _built = app; }
             if (_providers.TryGetValue(providerName, out var provider)) return provider;
-            var providerConfig = config.Providers[providerName];
+            var providerConfig = app.Providers[providerName];
             provider = providerConfig.Type switch
             {
                 ProviderType.Anthropic => new AnthropicProvider(providerName, providerConfig, http),

@@ -37,6 +37,7 @@ static class KcApp
         if (args is ["run", ..]) return await Headless.RunCommand.RunAsync(paths, args[1..]);
         if (args is ["status" or "read" or "stats" or "send" or "wait" or "pending" or "answer" or "agent" or "model" or "effort" or "cancel" or "end" or "events", ..] || args is ["sessions", ..] && args.Contains("--live"))
             return await Commands.ControlCommands.RunAsync(paths, args);
+        if (args is ["providers" or "models", ..]) return Commands.ProviderCommands.Run(paths, args);
         if (args is ["sessions" or "projects" or "export" or "compact", ..]) return await Commands.SessionCommands.RunAsync(paths, args);
         Console.Error.WriteLine("kc: unknown command. See kc --help.");
         return ExitCode.Usage;

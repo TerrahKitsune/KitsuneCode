@@ -26,7 +26,7 @@ public class SubAgentTests
         }
         """;
 
-    static void Configure(KitsunePaths paths)
+    static void Configure(KitsunePaths paths, string worker)
     {
         string models = """
             "models": {
@@ -34,7 +34,7 @@ public class SubAgentTests
                 "plain": { "provider": "llama", "id": "plain-id" },
             """;
         File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"models\": {", models).Replace("\"retries\": 3", "\"retries\": 3, \"titles\": \"generated\""));
-        File.WriteAllText(Path.Combine(paths.AgentsDir, "worker.json"), Worker);
+        File.WriteAllText(Path.Combine(paths.AgentsDir, "worker.json"), worker);
     }
 
     sealed class NoQuestions : IQuestionAsker
@@ -56,14 +56,15 @@ public class SubAgentTests
     /// <summary>A harness whose sessions are wired as <c>kc</c> wires them (the real tool set), on a scripted provider unless another is given.</summary>
     sealed class Rig : IDisposable
     {
-        public SessionHarness H { get; } = new(Configure);
+        public SessionHarness H { get; }
         public CountingPrompt Prompt { get; } = new();
         readonly IProviderFactory? _providers;
         readonly bool _titles;
         public AgentSession Parent { get; }
 
-        public Rig(IProviderFactory? providers = null, bool titles = false)
+        public Rig(IProviderFactory? providers = null, bool titles = false, string workerJson = Worker)
         {
+            H = new SessionHarness(paths => Configure(paths, workerJson));
             _providers = providers;
             _titles = titles;
             Parent = AgentSession.Create(Services(), H.Sink, H.Folder, "worker", null);
@@ -291,16 +292,16 @@ public class SubAgentTests
     }
 
     [Fact]
-    public void The_agent_file_lists_models_that_exist()
+    public async Task A_missing_model_in_subagent_models_is_left_out_with_a_notice_and_the_agent_still_loads()
     {
-        using var h = new SessionHarness(paths =>
-        {
-            Configure(paths);
-            File.WriteAllText(Path.Combine(paths.AgentsDir, "worker.json"), Worker.Replace("[\"other\"]", "[\"other\", \"missing\"]"));
-        });
-        var e = Assert.Throws<ConfigException>(() => ConfigLoader.Load(h.Paths));
-        Assert.Equal("subagent.models[1]", e.Field);
-        Assert.Contains("unknown model 'missing'", e.Message);
+        using var rig = new Rig(workerJson: Worker.Replace("[\"other\"]", "[\"other\", \"missing\"]"));
+        rig.Provider.Text("hi");
+        await rig.Parent.RunAsync("go", Token);
+
+        string description = rig.Provider.Requests[0].Tools.Single(t => t.Name == "subagent").Description;
+        Assert.Contains("- other:", description);
+        Assert.DoesNotContain("missing:", description);
+        Assert.Contains(rig.H.Sink.Of<Notice>(), n => n.Message.Contains("'missing'") && n.Message.Contains("missing or disabled"));
     }
 
     // ---- permissions

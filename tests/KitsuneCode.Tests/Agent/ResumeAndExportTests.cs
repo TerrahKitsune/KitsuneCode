@@ -138,6 +138,7 @@ public class ResumeAndExportTests
         string root = profile.Combine(".config", "kitsunecode");
         var paths = new Core.Config.KitsunePaths(root);
         Core.Setup.FirstRunSetup.Ensure(paths, Core.Setup.ShellDetector.Detect);
+        KitsuneCode.Tests.Config.TestProviders.Bootstrap(paths);
         string work = profile.Combine("work");
         string moved = profile.Combine("moved");
         Directory.CreateDirectory(work);

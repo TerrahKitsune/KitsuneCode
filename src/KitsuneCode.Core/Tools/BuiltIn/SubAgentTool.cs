@@ -24,7 +24,10 @@ public sealed class SubAgentTool : ITool
     {
         _session = session;
         _config = config;
-        _allowed = [session.Model.Name, .. (session.Agent.Config.Subagent?.Models ?? []).Where(m => m != session.Model.Name).Distinct()];
+        var wanted = (session.Agent.Config.Subagent?.Models ?? []).Where(m => m != session.Model.Name).Distinct().ToList();
+        var gone = wanted.Where(m => !config.App.IsAvailable(m)).ToList();
+        if (gone.Count > 0) session.Notify($"subagent.models names {string.Join(", ", gone.Select(m => $"'{m}'"))}, which {(gone.Count == 1 ? "is" : "are")} missing or disabled; the sub-agents use your own model instead.");
+        _allowed = [session.Model.Name, .. wanted.Except(gone)];
         Description = $"""
             Runs tasks as sub-agents and returns their answers. Each task is a fresh agent loop with your agent's system prompt, tools (without subagent and question) and permission rules, its own empty context and the same working folder. It can't see this conversation and can't ask anyone, so put everything it needs in the task; a permission your rules don't allow is declined for it. Use it for work whose steps would only fill your context: searching the project, reading many files, checking something, summarising.
 

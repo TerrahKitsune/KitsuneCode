@@ -108,9 +108,9 @@ public static class SessionTools
             var text = new StringBuilder("Agents (default: " + config.App.Defaults.Agent + "):\n");
             foreach (var (name, agent) in config.Agents.OrderBy(a => a.Key, StringComparer.Ordinal))
                 text.Append("- ").Append(name).Append(agent.Description is { Length: > 0 } d ? ": " + d : "").Append(agent.Model is { } m ? $" (model {m})" : "").Append('\n');
-            string defaultModel = config.App.Defaults.Model ?? config.App.Models.Keys.FirstOrDefault() ?? "";
+            string defaultModel = config.App.DefaultModelName ?? "";
             text.Append("\nModels (default: ").Append(defaultModel).Append("):\n");
-            text.Append(ModelLines(config, config.App.Models.Keys, detected));
+            text.Append(ModelLines(config, config.App.AvailableModels, detected));
             return text.ToString().TrimEnd();
         }
 
@@ -119,12 +119,12 @@ public static class SessionTools
         {
             if (agent is { Length: > 0 } && !config.Agents.ContainsKey(agent))
                 throw new ToolArgumentException($"No agent named '{agent}'. Agents: {string.Join(", ", config.Agents.Keys.Order(StringComparer.Ordinal))}.");
-            if (model is { Length: > 0 } && !config.App.Models.ContainsKey(model))
-                throw new ToolArgumentException($"No model named '{model}'. Models: {string.Join(", ", config.App.Models.Keys.Order(StringComparer.Ordinal))}.");
+            if (model is { Length: > 0 } && !config.App.IsAvailable(model))
+                throw new ToolArgumentException($"No model named '{model}'. Models: {string.Join(", ", config.App.AvailableModels)}.");
             if (string.IsNullOrWhiteSpace(effort)) return;
             string modelName = model is { Length: > 0 } ? model
                 : agent is { Length: > 0 } && config.Agents[agent].Model is { } agentModel ? agentModel
-                : config.App.Defaults.Model ?? config.App.Models.Keys.First();
+                : config.App.DefaultModelName!;
             var levels = config.App.Models[modelName].ReasoningLevels;
             if (levels is null)
                 throw new ToolArgumentException($"Model '{modelName}' has no effort levels, so effort '{effort}' can't be set. Leave effort out.");

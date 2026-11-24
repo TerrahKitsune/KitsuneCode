@@ -15,6 +15,8 @@ static class Help
           kc sessions [--folder <path> | --all] [--json]   kc sessions delete <id>        kc sessions move <id> <folder>
           kc projects                                  kc projects move <old folder> <new folder>
           kc export <id> [--out file.json]             kc compact <id>
+          kc providers [--json]                        the providers, their models, which are enabled and the default
+          kc models enable <key> | disable <key>       turn a model on or off (not the default; not in a .jsonc file)
 
         Running sessions (every command takes --json; the output then has a formatVersion):
           kc sessions --live [--all]                   live sessions of this folder (--all: every folder)

@@ -18,7 +18,8 @@ namespace KitsuneCode.Core.Agent;
 /// <summary>What a session needs from the outside world.</summary>
 public sealed class SessionServices
 {
-    public required LoadedConfig Config { get; init; }
+    /// <summary>The config as last read; the window replaces it after <c>/providers</c> changes something, and sessions pick the change up the next time they look.</summary>
+    public required LoadedConfig Config { get; set; }
     public required ISessionStore Store { get; init; }
     public required IProviderFactory Providers { get; init; }
     public required Func<AgentProfile, AgentSession, ToolBox> Tools { get; init; }
@@ -223,7 +224,13 @@ public sealed partial class AgentSession : IDisposable
 
     public void SwitchAgent(string name) => Select(name, null, ReasoningEffort);
 
-    public void SwitchModel(string name) => Select(Agent.Name, name, ReasoningEffort);
+    /// <summary>Switches to an enabled model; a missing or disabled one is refused (unlike a stored reference, which falls back to the default).</summary>
+    public void SwitchModel(string name)
+    {
+        if (!_services.Config.App.IsAvailable(name))
+            throw new SessionException($"Model '{name}' is not available. Models: {string.Join(", ", _services.Config.App.AvailableModels)}.");
+        Select(Agent.Name, name, ReasoningEffort);
+    }
 
     /// <summary>
     /// Moves the session to another folder (<c>/cd</c>): the process's working folder, the session's folder in the
@@ -267,8 +274,15 @@ public sealed partial class AgentSession : IDisposable
     {
         var config = _services.Config;
         var agentConfig = config.Agent(agentName);
-        string model = modelName ?? agentConfig.Model ?? config.App.Defaults.Model
-            ?? config.App.Models.Keys.FirstOrDefault() ?? throw new SessionException("No model is configured in config.json.");
+        string wanted = modelName ?? agentConfig.Model ?? config.App.DefaultModelName
+            ?? throw new SessionException("No model is configured: add a provider and a model with /providers, or put a provider file in providers/.");
+        string model = wanted;
+        if (!config.App.IsAvailable(wanted))
+        {
+            // Gone from the provider files or disabled: the default model takes its place, and the user is told.
+            model = config.App.DefaultModelName ?? throw new SessionException($"Model '{wanted}' is not available and there is no default model.");
+            Notify($"Model '{wanted}' is not available (it is missing or disabled); using the default model '{model}'.");
+        }
         var modelConfig = config.Model(model);
         Agent = AgentProfile.Load(agentConfig, WorkingFolder);
         ModelConfig = modelConfig;

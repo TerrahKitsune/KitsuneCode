@@ -113,8 +113,15 @@ sealed class SessionHarness : IDisposable
     {
         Paths = new KitsunePaths(_dir.Combine("config"));
         FirstRunSetup.Ensure(Paths, () => OperatingSystem.IsWindows() ? new ShellConfig { Kind = ShellKind.Bash, Path = @"C:\Program Files\Git\bin\bash.exe" } : ShellDetector.Detect());
-        // The first-run config leaves the context window to the server; most tests want a configured one.
-        File.WriteAllText(Paths.ConfigFile, File.ReadAllText(Paths.ConfigFile).Replace("\"id\": \"local\",", "\"id\": \"local\", \"contextWindow\": 131072,"));
+        // Providers and models live in providers\ now; the tests write them where every config used to have them, in config.json, and the
+        // one-time move (ConfigLoader.Load) puts them in place, so it runs under all of them. The context window is configured: most tests want one.
+        const string Legacy = """
+            "providers": { "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" } },
+            "models": { "local": { "provider": "llama", "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
+              "preserveReasoning": "currentTurn", "thinkTags": false, "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low" } },
+            """;
+        string first = File.ReadAllText(Paths.ConfigFile);
+        File.WriteAllText(Paths.ConfigFile, first.Insert(first.IndexOf('{') + 1, Legacy).Replace("\"defaults\": { \"agent\": \"build\",", "\"defaults\": { \"agent\": \"build\", \"model\": \"local\","));
         configure?.Invoke(Paths);
         Store = new SqliteSessionStore(Paths.Database);
         Folder = _dir.Combine("work");

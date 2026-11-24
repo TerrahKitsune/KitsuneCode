@@ -19,7 +19,8 @@ sealed partial class ChatWindow
     [
         new("/help", "list commands and keys"),
         new("/agent", "switch agent (picker without a name)"),
-        new("/model", "switch model (picker without an id)"),
+        new("/model", "switch model (picker without an id; enabled models only)"),
+        new("/providers", "providers and their models: add, remove, enable, disable"),
         new("/effort", "set reasoning effort"),
         new("/new", "new session in this folder"),
         new("/clear", "empty this session (asks first), keeping its id and title"),
@@ -69,6 +70,7 @@ sealed partial class ChatWindow
                 case "/help": Notice(string.Join("\n", Commands.Select(c => $"{c.Name,-10} {c.Help}")) + "\n\n" + Keys); break;
                 case "/agent": SwitchAgent(arg); break;
                 case "/model": SwitchModel(arg); break;
+                case "/providers": ManageProviders(); break;
                 case "/effort": SetEffort(arg); break;
                 case "/new": NewSession(); break;
                 case "/clear": ClearSession(); break;
@@ -145,17 +147,31 @@ sealed partial class ChatWindow
     void SwitchModel(string name)
     {
         if (RefuseWhileRunning()) return;
-        if (name.Length == 0)
+        bool picked = name.Length == 0;
+        if (picked)
         {
-            var models = _host.Config.App.Models.Keys.Order().ToList();
-            var pick = Dialogs.Pick(_app, "Model", "Enter switches. Esc closes.", [.. models.Select(m => $"{m,-16} {_host.Config.App.Models[m].Provider}/{_host.Config.App.Models[m].Id}")],
+            var models = _host.Config.App.AvailableModels.ToList();
+            if (models.Count == 0) { Notice("No enabled models. /providers adds or enables one."); return; }
+            var pick = Dialogs.Pick(_app, "Model", "Enter switches (enabled models only). Esc closes.", [.. models.Select(m => $"{m,-16} {_host.Config.App.Models[m].Provider}/{_host.Config.App.Models[m].Id}")],
                 selected: models.IndexOf(_host.Session!.Model.Name));
             if (pick is null) { Notice(ModelSummary()); return; }
             name = models[pick.Value.Index];
         }
         _host.Controller!.Execute(new SwitchModel(name));
+        // A model with reasoning levels asks for one, since the right level depends on the model.
+        if (picked && _host.Session!.ModelConfig.ReasoningLevels?.Names.ToList() is { Count: > 0 } levels
+            && Dialogs.Pick(_app, "Reasoning effort", $"{name}: Enter sets the level. Esc keeps {_host.Session.EffectiveEffort ?? "its default"}.", levels, selected: Math.Max(0, levels.IndexOf(_host.Session.EffectiveEffort ?? ""))) is { } level)
+            _host.Controller!.Execute(new SetEffort(levels[level.Index]));
         Notice(ModelSummary());
         UpdateInfo();
+    }
+
+    void ManageProviders()
+    {
+        if (RefuseWhileRunning()) return;
+        new ProviderDialogs(_app, _host.Config.Paths, _host.Http,
+            text => { Notice(text); Dialogs.Choose(_app, "Providers", text, "OK"); },
+            () => { _host.ReloadConfig(); UpdateInfo(); }).Menu();
     }
 
     /// <summary>The current model and whether it sees images, with where that answer came from (config, server, Anthropic or default).</summary>
@@ -173,7 +189,7 @@ sealed partial class ChatWindow
         if (level.Length == 0)
         {
             var levels = session.ModelConfig.ReasoningLevels?.Names.ToList() ?? [];
-            if (levels.Count == 0) { Notice($"{session.Model.Name} has no reasoningLevels in config.json."); return; }
+            if (levels.Count == 0) { Notice($"{session.Model.Name} has no reasoningLevels."); return; }
             var pick = Dialogs.Pick(_app, "Reasoning effort", "Enter sets. Esc closes.", levels, selected: levels.IndexOf(session.EffectiveEffort ?? ""));
             if (pick is null) return;
             level = levels[pick.Value.Index];

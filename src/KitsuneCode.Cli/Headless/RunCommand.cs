@@ -53,6 +53,11 @@ static class RunCommand
             stderr.WriteLine($"kc run: {e.Message}");
             return ExitCode.Usage;
         }
+        if (config.App.Providers.Count == 0)
+        {
+            stderr.WriteLine($"kc run: {ConfigLoader.NoProvidersMessage}");
+            return ExitCode.Usage;
+        }
 
         using var cancel = new CancellationTokenSource();
         if (!options.Interactive) Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };

@@ -20,10 +20,13 @@ public class FirstRunSetupTests
         foreach (var path in new[] { paths.SkillsDir, paths.LogsDir })
             Assert.True(Directory.Exists(path), path);
         Assert.Contains(paths.ConfigFile, created);
+        Assert.EndsWith("config.json", paths.ConfigFile);
+        Assert.True(Directory.Exists(paths.ProvidersDir));
+        Assert.Empty(ConfigLoader.Load(paths).App.Providers);
 
         var config = ConfigLoader.Load(paths);
         Assert.Equal(@"C:\Git\bin\bash.exe", config.App.Shell!.Path);
-        Assert.Equal("local", config.App.Defaults.Model);
+        Assert.Null(config.App.Defaults.Model); // providers and models are added by the window or provider files
         var build = config.Agent("build");
         Assert.Equal(["AGENTS.md"], build.ContextFiles);
         Assert.Equal(Permission.Allow, build.Tools["read"].Default);
