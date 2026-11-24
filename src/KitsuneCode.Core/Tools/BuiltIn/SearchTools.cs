@@ -162,9 +162,8 @@ public sealed class GrepTool : ITool, IPathTool
         catch (ArgumentException e) { return Task.FromResult(ToolResult.Error($"Invalid regex: {e.Message}")); }
         var include = ToolArgs.OptionalString(input, "include") is { } inc ? ToolPaths.Glob(inc) : null;
 
-        IEnumerable<string> files = File.Exists(root) ? [root]
-            : Directory.Exists(root) ? ToolPaths.Files(root)
-            : throw new ToolArgumentException($"Path not found: {root}");
+        if (!File.Exists(root) && !Directory.Exists(root)) return Task.FromResult(ToolResult.Error($"Path not found: {root}"));
+        IEnumerable<string> files = File.Exists(root) ? [root] : ToolPaths.Files(root);
         var hits = new List<(string File, DateTime Time, List<(int Line, string Text)> Lines)>();
         int total = 0;
         foreach (var file in files)

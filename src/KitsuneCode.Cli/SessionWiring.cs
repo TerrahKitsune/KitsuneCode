@@ -15,7 +15,7 @@ namespace KitsuneCode.Cli;
 /// <summary>Builds the services a session runs on, the same for the full-screen view and headless mode.</summary>
 static class SessionWiring
 {
-    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive = false, IQuestionAsker? questions = null, PendingInput? pending = null, bool remoteAnswersOnly = false)
+    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles = false, IQuestionAsker? questions = null, PendingInput? pending = null, bool remoteAnswersOnly = false)
     {
         if (pending is not null)
         {
@@ -26,13 +26,13 @@ static class SessionWiring
         }
         var webClient = WebFetchTool.CreateHttpClient();
         ISearchProvider? searchProvider = config.App.Search is { ApiKey: { } key } ? new TavilySearchProvider(key, webClient) : null;
-        return Build(config, store, http, prompt, elicitation, interactive, webClient, searchProvider, questions);
+        return Build(config, store, http, prompt, elicitation, generateTitles, webClient, searchProvider, questions);
     }
 
-    static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool interactive, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions) => new()
+    static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions) => new()
     {
         Config = config,
-        GenerateTitles = interactive && config.App.Titles == TitleMode.Generated,
+        GenerateTitles = generateTitles && config.App.Titles == TitleMode.Generated,
         Elicitation = elicitation,
         Store = store,
         Providers = new ProviderFactory(config.App, http),

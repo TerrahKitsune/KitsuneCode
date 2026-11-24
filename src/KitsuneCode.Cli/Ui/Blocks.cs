@@ -5,10 +5,10 @@ using KitsuneCode.Core.Events;
 
 namespace KitsuneCode.Cli.Ui;
 
-public enum BlockKind { User, Reasoning, Tool, Answer, Notice, Error, Compaction }
+internal enum BlockKind { User, Reasoning, Tool, Answer, Notice, Error, Compaction }
 
 /// <summary>One block of the transcript. Reasoning, tool and compaction blocks collapse to their header line.</summary>
-public sealed class Block(BlockKind kind, string title = "")
+internal sealed class Block(BlockKind kind, string title = "")
 {
     public BlockKind Kind { get; } = kind;
     public string Title { get; set; } = title;
@@ -20,7 +20,7 @@ public sealed class Block(BlockKind kind, string title = "")
 }
 
 /// <summary>Turns run events (live) and stored messages (on resume) into transcript blocks.</summary>
-public sealed class TranscriptBuilder(List<Block> blocks)
+internal sealed class TranscriptBuilder(List<Block> blocks)
 {
     /// <summary>Tool output beyond this is cut in the expanded block; the model's copy is unaffected.</summary>
     const int DisplayLines = 400;

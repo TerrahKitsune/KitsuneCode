@@ -294,6 +294,7 @@ public sealed partial class AgentSession : IDisposable
                 {
                     Log.Write("context overflow; compacting and retrying once", e);
                     if (!await CompactAsync("overflow", token, totals)) throw;
+                    if (totals.Steps >= effective.MaxSteps) throw new LimitReachedException("maxSteps");
                     totals.Steps++;
                     reply = await CallModelAsync(totals, token);
                 }
@@ -766,16 +767,22 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
-    void RecordUsage(Message message, CallFinished finished, CallTimer timer, Totals totals)
+    /// <summary>The usage record of one model call; <paramref name="purpose"/> is empty for the conversation's own calls.</summary>
+    UsageRecord UsageOf(CallFinished finished, CallTimer timer, ModelRef model, string? messageId = null, string purpose = "")
     {
         var u = finished.Usage;
-        var usage = new UsageRecord
+        return new UsageRecord
         {
-            SessionId = Id, MessageId = message.Id, Model = Model, AgentHash = Agent.Snapshot.Hash,
+            SessionId = Id, MessageId = messageId, Model = model, AgentHash = Agent.Snapshot.Hash, Purpose = purpose,
             PromptTokens = u.Prompt, CachedTokens = u.Cached, OutputTokens = u.Output, ReasoningTokens = u.Reasoning,
             CacheWriteTokens = u.CacheWrite, Finish = finished.Finish, DurationMs = timer.ElapsedMs,
             TimeToFirstTokenMs = timer.FirstTokenMs, Timings = u.Timings,
         };
+    }
+
+    void RecordUsage(Message message, CallFinished finished, CallTimer timer, Totals totals)
+    {
+        var usage = UsageOf(finished, timer, Model, message.Id);
         _services.Store.AddUsage(usage);
         LastUsage = usage;
         _contextTokens = usage.PromptTokens + usage.OutputTokens;

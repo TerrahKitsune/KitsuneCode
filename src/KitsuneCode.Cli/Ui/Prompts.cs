@@ -18,7 +18,8 @@ sealed class DialogPermissionPrompt(IApplication app) : IPermissionPrompt
     public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
     {
         var answer = new TaskCompletionSource<PermissionAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
-        cancellationToken.Register(() => answer.TrySetResult(PermissionAnswer.Deny));
+        var registration = cancellationToken.Register(() => answer.TrySetResult(PermissionAnswer.Deny));
+        _ = answer.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
         app.Invoke(() =>
         {
             if (answer.Task.IsCompleted) return;
@@ -45,7 +46,8 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
     {
         var answer = new TaskCompletionSource<ElicitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         app.Invoke(() => { if (!answer.Task.IsCompleted) answer.TrySetResult(Show(heading, message, schema, cancellationToken)); });
-        cancellationToken.Register(() => answer.TrySetResult(new ElicitResult { Action = "cancel" }));
+        var registration = cancellationToken.Register(() => answer.TrySetResult(new ElicitResult { Action = "cancel" }));
+        _ = answer.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
         return answer.Task;
     }
 

@@ -168,6 +168,7 @@ sealed partial class ChatWindow
 
     void SetEffort(string level)
     {
+        if (RefuseWhileRunning()) return;
         var session = _host.Session!;
         if (level.Length == 0)
         {

@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Agent;
 
@@ -28,8 +29,12 @@ public static class ControlClient
     static async Task<JsonObject> ReadReplyAsync(StreamReader reader, CancellationToken cancellationToken)
     {
         string line = await reader.ReadLineAsync(cancellationToken) ?? throw new SessionException("The session closed its control pipe without answering.");
-        var reply = JsonNode.Parse(line) as JsonObject ?? throw new SessionException("The session sent an answer that is not a JSON object.");
-        if (reply["ok"]?.GetValue<bool>() != true) throw new SessionException(reply["error"]?.GetValue<string>() ?? "The session refused the request.");
+        JsonObject? reply;
+        try { reply = JsonNode.Parse(line) as JsonObject; }
+        catch (JsonException) { reply = null; }
+        if (reply is null) throw new SessionException("The session sent an answer that is not a JSON object.");
+        if (reply["ok"] is not JsonValue ok || !ok.TryGetValue(out bool accepted) || !accepted)
+            throw new SessionException(reply["error"] is JsonValue error && error.TryGetValue(out string? message) ? message : "The session refused the request.");
         return reply;
     }
 

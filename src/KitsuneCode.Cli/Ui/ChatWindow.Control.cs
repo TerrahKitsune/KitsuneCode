@@ -15,7 +15,8 @@ sealed partial class ChatWindow
     Task<string> OnUi(Func<string> action, CancellationToken cancellationToken)
     {
         var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        cancellationToken.Register(() => done.TrySetCanceled(cancellationToken));
+        var registration = cancellationToken.Register(() => done.TrySetCanceled(cancellationToken));
+        _ = done.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
         _app.Invoke(() =>
         {
             try { done.TrySetResult(action()); }

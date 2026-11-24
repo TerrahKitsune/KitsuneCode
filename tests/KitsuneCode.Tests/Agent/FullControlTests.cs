@@ -406,11 +406,9 @@ public class FullControlTests
         Assert.Equal(0, await running.WaitAsync(Patience, Token));
     }
 
-    static Task<bool> ControlServerAnswersAsync(SessionControl control, string id) => Task.FromResult(true);
-
     static async Task<bool> ReachableAsync(SessionControl control, string id)
     {
-        try { return (await control.StatusAsync(id, Token)).Live && await ControlServerAnswersAsync(control, id); }
+        try { return (await control.StatusAsync(id, Token)).Live; }
         catch (SessionException) { return false; }
     }
 

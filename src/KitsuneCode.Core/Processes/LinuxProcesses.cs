@@ -77,13 +77,13 @@ internal static partial class LinuxProcesses
 
     static readonly List<PosixSignalRegistration> Registrations = [];
 
+    /// <summary>Set by a front end that ends cleanly on SIGTERM and SIGHUP (<c>kc run --cli-interactive</c>): it returns true when it took the signal, and the process then exits by itself.</summary>
+    public static Func<bool>? GracefulStop { get; set; }
+
     /// <summary>
     /// Ends the children on exit, SIGTERM and SIGHUP (what an SSH disconnect sends); the signals then end the process
     /// with the conventional 128 + signal status.
     /// </summary>
-    /// <summary>Set by a front end that ends cleanly on SIGTERM and SIGHUP (<c>kc run --cli-interactive</c>): it returns true when it took the signal, and the process then exits by itself.</summary>
-    public static Func<bool>? GracefulStop { get; set; }
-
     public static void Install()
     {
         // Orphans (a background job whose shell exited, a grandchild of an MCP server that quit) then come to kc instead

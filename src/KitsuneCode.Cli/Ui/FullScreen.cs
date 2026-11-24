@@ -1,3 +1,4 @@
+using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
@@ -7,40 +8,52 @@ using Terminal.Gui.App;
 
 namespace KitsuneCode.Cli.Ui;
 
-/// <summary><c>kc [--continue | --session &lt;id&gt;] [--agent &lt;name or .json file&gt;]| --session &lt;id&gt;] [--agent &lt;name&gt;] [--model &lt;id&gt;]</c>: the full-screen view.</summary>
+/// <summary><c>kc [--continue | --session &lt;id&gt;] [--agent &lt;name or .json file&gt;] [--model &lt;id&gt;]</c>: the full-screen view.</summary>
 static class FullScreen
 {
     public const string Usage = "Usage: kc [--continue | --session <id>] [--agent <name or .json file>] [--model <id>] [--driver ansi|windows|dotnet]";
 
+    /// <summary>What the command line asked for. Throws <see cref="UsageException"/> for a bad one.</summary>
+    internal sealed record Options(string? Session, string? Agent, string? Model, string? Driver, bool ResumeLatest)
+    {
+        public static Options Parse(string[] args)
+        {
+            string? session = null, agent = null, model = null, driver = null;
+            bool resumeLatest = false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                string? value = null;
+                if (arg is "--session" or "--agent" or "--model" or "--driver")
+                {
+                    if (i + 1 >= args.Length || args[i + 1].StartsWith("--")) throw new UsageException($"{arg} needs a value.");
+                    value = args[++i];
+                }
+                switch (arg)
+                {
+                    case "--continue": resumeLatest = true; break;
+                    case "--session": session = value; break;
+                    case "--agent": agent = value; break;
+                    case "--model": model = value; break;
+                    case "--driver": driver = value; break;
+                    default: throw new UsageException($"unknown argument {arg}.");
+                }
+            }
+            if (resumeLatest && session is not null) throw new UsageException("give --session or --continue, not both.");
+            return new Options(session, agent, model, driver, resumeLatest);
+        }
+    }
+
     public static int Run(KitsunePaths paths, string[] args)
     {
-        string? session = null, agent = null, model = null, driver = null;
-        bool resumeLatest = false;
-        for (int i = 0; i < args.Length; i++)
+        Options options;
+        try { options = Options.Parse(args); }
+        catch (UsageException e)
         {
-            string arg = args[i];
-            string? value = null;
-            if (arg is "--session" or "--agent" or "--model" or "--driver")
-            {
-                if (i + 1 >= args.Length || args[i + 1].StartsWith("--"))
-                {
-                    Console.Error.WriteLine($"kc: {arg} needs a value.\n{Usage}");
-                    return ExitCode.Usage;
-                }
-                value = args[++i];
-            }
-            switch (arg)
-            {
-                case "--continue": resumeLatest = true; break;
-                case "--session": session = value; break;
-                case "--agent": agent = value; break;
-                case "--model": model = value; break;
-                case "--driver": driver = value; break;
-                default:
-                    Console.Error.WriteLine($"kc: unknown argument {arg}.\n{Usage}");
-                    return ExitCode.Usage;
-            }
+            Console.Error.WriteLine($"kc: {e.Message}\n{Usage}");
+            return ExitCode.Usage;
         }
+        var (session, agent, model, driver, resumeLatest) = options;
 
         LoadedConfig config;
         try
@@ -65,7 +78,7 @@ static class FullScreen
         var sink = new UiSink(app);
         var events = new EventBroadcaster(sink);
         var pending = new PendingInput();
-        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), interactive: true, questions: new DialogQuestions(new DialogElicitation(app)), pending: pending), events);
+        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), generateTitles: true, questions: new DialogQuestions(new DialogElicitation(app)), pending: pending), events);
 
         string folder = Directory.GetCurrentDirectory();
         string source = "startup";
@@ -82,7 +95,7 @@ static class FullScreen
         catch (Exception e) when (e is SessionException or ConfigException)
         {
             Console.Error.WriteLine($"kc: {e.Message}");
-            return e is ConfigException ? ExitCode.Usage : ExitCode.Failure;
+            return e is ConfigException or Core.Storage.SessionLockedException ? ExitCode.Usage : ExitCode.Failure;
         }
 
         app.Init(driver);

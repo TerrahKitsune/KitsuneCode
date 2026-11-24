@@ -9,10 +9,6 @@ namespace KitsuneCode.Cli.Ui;
 /// <summary>Modal dialogs on the UI thread: pick from a list (with action keys), type a line, confirm.</summary>
 static class Dialogs
 {
-    /// <summary>
-    /// A list to pick from. Enter picks (action "open"); each of <paramref name="actionKeys"/> (e.g. 'd' → "delete")
-    /// picks with that action, in either case. Esc closes with null.
-    /// </summary>
     /// <summary>The action a key stands for, in either case; null for other keys and for Ctrl or Alt combinations.</summary>
     internal static string? ActionFor(Key key, IReadOnlyDictionary<char, string>? actionKeys) =>
         actionKeys is not null && !key.IsCtrl && !key.IsAlt && key.AsRune.Value is var rune and < 128

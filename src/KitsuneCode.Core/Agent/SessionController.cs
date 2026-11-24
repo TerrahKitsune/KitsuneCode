@@ -1,6 +1,6 @@
 namespace KitsuneCode.Core.Agent;
 
-/// <summary>What a front end (or later a control channel) can ask of a live session.</summary>
+/// <summary>What a front end, including the control pipe, can ask of a live session.</summary>
 public abstract record SessionCommand;
 
 public sealed record SendMessage(string Text, IReadOnlyList<Tools.ToolImage>? Images = null) : SessionCommand;

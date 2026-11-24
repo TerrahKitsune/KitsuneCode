@@ -375,7 +375,7 @@ public class PermissionTests
     [Fact]
     public async Task Always_allow_lasts_for_the_session()
     {
-        var prompt = new ScriptedPrompt(PermissionAnswer.AlwaysAllow);
+        var prompt = new ScriptedPrompt(PermissionAnswer.AlwaysAllow, PermissionAnswer.Deny);
         var session = new SessionPermissions();
         var (box, context, dir) = Box(Agent("""{ "glob": "ask" }""", repeatLimit: 0), prompt, session);
         using (dir)
@@ -384,7 +384,12 @@ public class PermissionTests
             await box.RunAsync("glob", Args(new { pattern = "*.cs" }), context, CancellationToken.None);
             Assert.Single(prompt.Asked);
             var (other, _, dir2) = Box(Agent("""{ "glob": "ask" }"""), prompt, new SessionPermissions());
-            using (dir2) await Assert.ThrowsAsync<InvalidOperationException>(() => other.RunAsync("glob", Args(new { pattern = "*" }), context, CancellationToken.None));
+            using (dir2)
+            {
+                // Another session has its own answers: it asks again, and this time the user says no.
+                Assert.True((await other.RunAsync("glob", Args(new { pattern = "*" }), context, CancellationToken.None)).Denied);
+                Assert.Equal(2, prompt.Asked.Count);
+            }
         }
     }
 

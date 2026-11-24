@@ -67,12 +67,7 @@ public sealed partial class AgentSession
     static Message WithoutSignedReasoning(Message m)
     {
         if (!m.Parts.Any(p => p is ReasoningPart { Signature: not null } or ReasoningPart { Redacted: not null })) return m;
-        return new Message
-        {
-            Id = m.Id, SessionId = m.SessionId, Seq = m.Seq, Role = m.Role, AgentHash = m.AgentHash, Model = m.Model,
-            CreatedAt = m.CreatedAt, CompletedAt = m.CompletedAt, State = m.State, Synthetic = m.Synthetic, Finish = m.Finish, Error = m.Error,
-            Parts = [.. m.Parts.Where(p => p is not ReasoningPart { Signature: not null } and not ReasoningPart { Redacted: not null })],
-        };
+        return CopyWithParts(m, m.Parts.Where(p => p is not ReasoningPart { Signature: not null } and not ReasoningPart { Redacted: not null }));
     }
 
     static Message SummaryMessage(CompactionPart compaction) => new()
@@ -181,17 +176,11 @@ public sealed partial class AgentSession
         string summary, reasoning;
         CallFinished finished;
         UsageRecord usage;
+        CallTimer timer;
         for (int attempt = 1; ; attempt++)
         {
-            CallTimer timer;
             (summary, reasoning, finished, timer) = await SummarizeAsync(SummaryRequest(asked), cancellationToken);
-            usage = new UsageRecord
-            {
-                SessionId = Id, Model = Model, AgentHash = Agent.Snapshot.Hash, Purpose = CompactionPurpose,
-                PromptTokens = finished.Usage.Prompt, CachedTokens = finished.Usage.Cached, OutputTokens = finished.Usage.Output,
-                ReasoningTokens = finished.Usage.Reasoning, CacheWriteTokens = finished.Usage.CacheWrite, Finish = finished.Finish,
-                DurationMs = timer.ElapsedMs, TimeToFirstTokenMs = timer.FirstTokenMs, Timings = finished.Usage.Timings,
-            };
+            usage = UsageOf(finished, timer, Model, purpose: CompactionPurpose);
             totals?.Add(usage);
             _sink.Emit(new UsageReported(usage));
             bool toolCall = finished.Finish == "tool_calls";
@@ -222,13 +211,7 @@ public sealed partial class AgentSession
         });
         _services.Store.AppendMessage(marker);
         lock (_messagesLock) _messages.Add(marker);
-        _services.Store.AddUsage(new UsageRecord
-        {
-            SessionId = usage.SessionId, MessageId = marker.Id, Model = usage.Model, AgentHash = usage.AgentHash,
-            PromptTokens = usage.PromptTokens, CachedTokens = usage.CachedTokens, OutputTokens = usage.OutputTokens,
-            ReasoningTokens = usage.ReasoningTokens, CacheWriteTokens = usage.CacheWriteTokens, Finish = usage.Finish,
-            DurationMs = usage.DurationMs, TimeToFirstTokenMs = usage.TimeToFirstTokenMs, Timings = usage.Timings,
-        });
+        _services.Store.AddUsage(UsageOf(finished, timer, Model, marker.Id));
         Log.Write($"compacted ({trigger}): {context.Count} messages → summary of {summary.Length} chars + {context.Count - keepFrom} kept");
         _sink.Emit(new CompactionHappened(trigger, summary));
 
@@ -239,7 +222,7 @@ public sealed partial class AgentSession
             input["compact_summary"] = summary;
             await Hooks.RunAsync("PostCompact", input, null, cancellationToken);
         }
-        // 3. A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.
+        // A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.
         if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true, source: "compaction");
         _autoCompactionFailures = 0;
         _autoCompactionPaused = false;

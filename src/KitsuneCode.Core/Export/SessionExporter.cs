@@ -17,8 +17,8 @@ public static class SessionExporter
     public static JsonObject Export(ISessionStore store, string sessionId, int? lastMessages = null)
     {
         var session = store.GetSession(sessionId) ?? throw new ArgumentException($"No session {sessionId}.");
-        var messages = store.Messages(sessionId);
-        if (lastMessages is { } keep) messages = [.. messages.Skip(Math.Max(0, messages.Count - keep))];
+        var all = store.Messages(sessionId);
+        var messages = lastMessages is { } keep ? [.. all.Skip(Math.Max(0, all.Count - keep))] : all;
         var usage = store.Usage(sessionId).Where(u => u.MessageId is not null).ToDictionary(u => u.MessageId!);
         var snapshots = store.AgentSnapshots(sessionId);
         var names = snapshots.ToDictionary(s => s.Hash, s => s.Name);
@@ -36,8 +36,8 @@ public static class SessionExporter
                 ["folder"] = session.Folder,
                 ["title"] = session.Title,
                 ["createdAt"] = Timestamps.Utc(session.CreatedAt),
-                ["startedAt"] = messages.Count > 0 ? Timestamps.Utc(messages[0].CreatedAt) : null,
-                ["endedAt"] = messages.Count > 0 ? Timestamps.Utc(messages.Max(m => m.CompletedAt ?? m.CreatedAt)) : null,
+                ["startedAt"] = all.Count > 0 ? Timestamps.Utc(all[0].CreatedAt) : null,
+                ["endedAt"] = all.Count > 0 ? Timestamps.Utc(all.Max(m => m.CompletedAt ?? m.CreatedAt)) : null,
                 ["lastAgent"] = session.LastAgent,
                 ["lastModel"] = session.LastModel,
             },

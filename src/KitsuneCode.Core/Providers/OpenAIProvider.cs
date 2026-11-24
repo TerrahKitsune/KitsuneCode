@@ -290,11 +290,11 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         int status = (int)response.StatusCode;
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             return new ProviderException(ProviderErrorKind.Auth, $"API key rejected for provider {name}.");
-        string detail = ErrorMessage(body) ?? $"HTTP {status}";
+        string detail = ProviderHttp.ErrorMessage(body) ?? $"HTTP {status}";
         if (status == 429)
-            return new ProviderException(ProviderErrorKind.RateLimited, $"{name} is rate limiting: {detail}", RetryAfter(response));
+            return new ProviderException(ProviderErrorKind.RateLimited, $"{name} is rate limiting: {detail}", ProviderHttp.RetryAfter(response));
         if (status >= 500)
-            return new ProviderException(ProviderErrorKind.Server, $"{name} failed with HTTP {status}: {detail}", RetryAfter(response));
+            return new ProviderException(ProviderErrorKind.Server, $"{name} failed with HTTP {status}: {detail}", ProviderHttp.RetryAfter(response));
         if (IsContextOverflow(body))
             return new ProviderException(ProviderErrorKind.ContextOverflow, detail);
         return new ProviderException(ProviderErrorKind.BadRequest, detail);
@@ -308,61 +308,8 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             : new ProviderException(ProviderErrorKind.Server, $"{name} reported an error mid-stream: {detail}");
     }
 
-    static string? ErrorMessage(string body)
-    {
-        try { return (string?)JsonNode.Parse(body)?["error"]?["message"] ?? (body.Length > 0 ? body : null); }
-        catch (JsonException) { return body.Length > 0 ? body : null; }
-    }
-
     static bool IsContextOverflow(string body) =>
         body.Contains("exceed_context_size", StringComparison.OrdinalIgnoreCase)
         || body.Contains("context_length_exceeded", StringComparison.OrdinalIgnoreCase)
         || body.Contains("exceeds the available context size", StringComparison.OrdinalIgnoreCase);
-
-    static TimeSpan? RetryAfter(HttpResponseMessage response)
-    {
-        var wait = response.Headers.RetryAfter is { } r ? r.Delta ?? (r.Date is { } d ? d - DateTimeOffset.UtcNow : null) : null;
-        return wait is { } w && w < TimeSpan.Zero ? TimeSpan.Zero : wait;
-    }
-}
-
-/// <summary>Creates the provider adapter for a configured model.</summary>
-public interface IProviderFactory
-{
-    IChatProvider For(string providerName);
-}
-
-public sealed class ProviderFactory(AppConfig config, HttpClient http) : IProviderFactory
-{
-    readonly Dictionary<string, IChatProvider> _providers = [];
-
-    public IChatProvider For(string providerName)
-    {
-        lock (_providers)
-        {
-            if (_providers.TryGetValue(providerName, out var provider)) return provider;
-            var providerConfig = config.Providers[providerName];
-            provider = providerConfig.Type switch
-            {
-                ProviderType.Anthropic => new AnthropicProvider(providerName, providerConfig, http),
-                _ => new OpenAIProvider(providerName, providerConfig, http),
-            };
-            _providers[providerName] = provider;
-            return provider;
-        }
-    }
-
-    public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10) })
-    {
-        Timeout = Timeout.InfiniteTimeSpan,
-    };
-}
-
-/// <summary>Measures a call: duration and time to the first streamed token.</summary>
-public sealed class CallTimer
-{
-    readonly Stopwatch _watch = Stopwatch.StartNew();
-    public long? FirstTokenMs { get; private set; }
-    public void Token() => FirstTokenMs ??= _watch.ElapsedMilliseconds;
-    public long ElapsedMs => _watch.ElapsedMilliseconds;
 }

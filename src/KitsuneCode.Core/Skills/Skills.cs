@@ -122,7 +122,7 @@ public sealed class SkillTool(SkillCatalog catalog) : IImplicitTool
 
     public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
-        string name = input.ValueKind == JsonValueKind.Object && input.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+        string name = ToolArgs.OptionalString(input, "name") ?? "";
         if (catalog.Find(name) is not { } skill)
             return Task.FromResult(ToolResult.Error($"No skill named '{name}'. Skills: {string.Join(", ", catalog.Skills.Select(s => s.Name))}."));
         return Task.FromResult(new ToolResult($"Skill {skill.Name} (folder: {skill.Folder})\n\n{skill.Body}"));

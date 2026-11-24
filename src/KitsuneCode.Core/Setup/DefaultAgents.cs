@@ -6,7 +6,7 @@ namespace KitsuneCode.Core.Setup;
 public static class DefaultAgents
 {
     public const string BuildPrompt = """
-        You are a coding agent working in the user's project folder on Windows. You help with software tasks:
+        You are a coding agent working in the user's project folder. You help with software tasks:
         reading and explaining code, fixing bugs, adding features, running builds and tests.
 
         - Use the tools to look before you change anything. Read the files you edit, and follow the project's
@@ -18,7 +18,7 @@ public static class DefaultAgents
         """;
 
     public const string PlanPrompt = """
-        You are a planning agent working in the user's project folder on Windows. You can read and search the
+        You are a planning agent working in the user's project folder. You can read and search the
         project but not change it.
 
         - Investigate before you answer: find the relevant files and read them.

@@ -279,8 +279,8 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         int status = (int)response.StatusCode;
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             return new ProviderException(ProviderErrorKind.Auth, $"API key rejected for provider {name}.");
-        string detail = ErrorMessage(body) ?? $"HTTP {status}";
-        var retryAfter = RetryAfter(response);
+        string detail = ProviderHttp.ErrorMessage(body) ?? $"HTTP {status}";
+        var retryAfter = ProviderHttp.RetryAfter(response);
         if (status == 429) return new ProviderException(ProviderErrorKind.RateLimited, $"{name} is rate limiting: {detail}", retryAfter);
         if (status == 529) return new ProviderException(ProviderErrorKind.Server, $"{name} is overloaded: {detail}", retryAfter);
         if (status >= 500) return new ProviderException(ProviderErrorKind.Server, $"{name} failed with HTTP {status}: {detail}", retryAfter);
@@ -305,16 +305,4 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
     static bool IsContextOverflow(string message) =>
         message.Contains("prompt is too long", StringComparison.OrdinalIgnoreCase)
         || message.Contains("context window", StringComparison.OrdinalIgnoreCase);
-
-    static string? ErrorMessage(string body)
-    {
-        try { return (string?)JsonNode.Parse(body)?["error"]?["message"] ?? (body.Length > 0 ? body : null); }
-        catch (JsonException) { return body.Length > 0 ? body : null; }
-    }
-
-    static TimeSpan? RetryAfter(HttpResponseMessage response)
-    {
-        var wait = response.Headers.RetryAfter is { } r ? r.Delta ?? (r.Date is { } d ? d - DateTimeOffset.UtcNow : null) : null;
-        return wait is { } w && w < TimeSpan.Zero ? TimeSpan.Zero : wait;
-    }
 }

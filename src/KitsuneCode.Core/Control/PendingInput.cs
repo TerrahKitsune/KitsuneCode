@@ -42,6 +42,7 @@ public sealed class PendingInput
     readonly Lock _gate = new();
     readonly List<Item> _open = [];
     readonly HashSet<string> _finished = [];
+    readonly Queue<string> _finishedOrder = new();
     int _next;
 
     sealed class Item(PendingInfo info, Action<JsonObject> apply)
@@ -103,7 +104,8 @@ public sealed class PendingInput
         {
             if (!_open.Remove(item)) return;
             _finished.Add(item.Info.Id);
-            if (_finished.Count > FinishedKept) _finished.Remove(_finished.First());
+            _finishedOrder.Enqueue(item.Info.Id);
+            if (_finishedOrder.Count > FinishedKept) _finished.Remove(_finishedOrder.Dequeue());
         }
     }
 

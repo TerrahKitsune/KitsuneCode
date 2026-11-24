@@ -54,13 +54,7 @@ public sealed partial class AgentSession
             };
             var request = new ChatRequest(model, modelConfig, TitleSystemPrompt, [message], [], null);
             var (text, _, finished, timer) = await SummarizeAsync(request, cancellationToken, modelConfig.Provider, maxAttempts: 1);
-            _services.Store.AddUsage(new UsageRecord
-            {
-                SessionId = Id, Model = model, AgentHash = Agent.Snapshot.Hash, Purpose = TitlePurpose,
-                PromptTokens = finished.Usage.Prompt, CachedTokens = finished.Usage.Cached, OutputTokens = finished.Usage.Output,
-                ReasoningTokens = finished.Usage.Reasoning, CacheWriteTokens = finished.Usage.CacheWrite, Finish = finished.Finish,
-                DurationMs = timer.ElapsedMs, TimeToFirstTokenMs = timer.FirstTokenMs, Timings = finished.Usage.Timings,
-            });
+            _services.Store.AddUsage(UsageOf(finished, timer, model, purpose: TitlePurpose));
             string title = CleanTitle(text);
             if (title.Length == 0 || Info.Title != firstPromptTitle) return;
             Info.Title = title;

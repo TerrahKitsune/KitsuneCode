@@ -15,7 +15,7 @@ public sealed partial class AgentSession
     static Message CopyWithParts(Message m, IEnumerable<Part> parts) => new()
     {
         Id = m.Id, SessionId = m.SessionId, Seq = m.Seq, Role = m.Role, AgentHash = m.AgentHash, Model = m.Model,
-        CreatedAt = m.CreatedAt, CompletedAt = m.CompletedAt, State = m.State, Synthetic = m.Synthetic, Finish = m.Finish, Error = m.Error,
+        CreatedAt = m.CreatedAt, CompletedAt = m.CompletedAt, State = m.State, Synthetic = m.Synthetic, Finish = m.Finish, Error = m.Error, Source = m.Source,
         Parts = [.. parts],
     };
 

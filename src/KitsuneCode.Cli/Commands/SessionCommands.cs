@@ -55,7 +55,7 @@ static class SessionCommands
         catch (Exception e) when (e is SessionException or ConfigException or IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"kc: {e.Message}");
-            return e is ConfigException ? ExitCode.Usage : ExitCode.Failure;
+            return e is ConfigException or SessionLockedException ? ExitCode.Usage : ExitCode.Failure;
         }
     }
 

@@ -257,16 +257,22 @@ public class ControlTests
         using var h = new SessionHarness();
         h.Provider.Hang();
         var events = new EventBroadcaster(h.Sink);
-        using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
         using var cancel = new CancellationTokenSource();
-        using var server = RunCommand.StartControl(session, events, cancel)!;
+        var server = RunCommand.StartControl(session, events, cancel)!;
         var control = new SessionControl(h.Paths, h.Store);
 
         var run = session.RunAsync("go", cancel.Token);
         for (int i = 0; i < 200 && h.Provider.Requests.Count == 0; i++) await Task.Delay(25, Timeout);
-        Assert.Equal(ControlTarget.Cancelled, await control.CancelAsync(session.Id, Timeout));
+        // A plain run ends with its cancel, so the command waits for the session to be gone, which it is once the process lets go of the lock.
+        var cancelling = control.CancelAsync(session.Id, Timeout);
         var result = await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal(ExitCode.Cancelled, result.ExitCode);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.False(cancelling.IsCompleted);
+        server.Dispose();
+        session.Dispose();
+        Assert.Equal(ControlTarget.Cancelled, await cancelling.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
     }
 
     [Fact]

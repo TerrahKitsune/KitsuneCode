@@ -130,7 +130,7 @@ public class SessionLockTests
         using var h = new SessionHarness();
         using var open = await StartedSession(h);
         int exit = await KitsuneCode.Cli.Commands.SessionCommands.RunAsync(h.Paths, ["sessions", "delete", open.Id]);
-        Assert.Equal(ExitCode.Failure, exit);
+        Assert.Equal(ExitCode.Usage, exit);
         Assert.NotNull(h.Store.GetSession(open.Id));
     }
 
