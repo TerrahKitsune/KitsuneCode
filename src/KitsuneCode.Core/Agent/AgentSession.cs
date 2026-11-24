@@ -85,7 +85,8 @@ public sealed partial class AgentSession : IDisposable
     public UsageRecord? LastUsage { get; private set; }
     /// <summary>"Always allow" answers and the repeat guard, for the life of this session.</summary>
     public SessionPermissions Permissions { get; } = new();
-    public FileReadTracker FilesRead { get; } = new();
+    /// <summary>The files the model has read or written, kept with the session so a resume counts them as read.</summary>
+    public FileReadTracker FilesRead { get; }
     public McpServers Mcp { get; }
     public HookRunner Hooks { get; private set; } = null!;
     /// <summary>What SessionStart hooks added; sent after the system prompt.</summary>
@@ -98,6 +99,7 @@ public sealed partial class AgentSession : IDisposable
         Info = info;
         _messages = messages;
         Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
+        FilesRead = new FileReadTracker((path, stamp) => services.Store.SaveFileRead(info.Id, path, stamp));
         LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
         Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, services.Elicitation, Log);
     }
@@ -128,6 +130,7 @@ public sealed partial class AgentSession : IDisposable
     {
         var info = services.Store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
         var session = new AgentSession(services, info, sink, [.. services.Store.Messages(sessionId)]);
+        session.FilesRead.Restore(services.Store.FileReads(sessionId));
         session.Claim();
         try
         {

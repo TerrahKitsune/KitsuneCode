@@ -138,6 +138,20 @@ public sealed class SqliteSessionStore : ISessionStore
         }
     }
 
+    public void SaveFileRead(string sessionId, string path, DateTime lastWriteUtc)
+    {
+        lock (_gate)
+            Exec("INSERT INTO file_reads (session_id, path, mtime_ticks) VALUES ($s, $p, $t) ON CONFLICT (session_id, path) DO UPDATE SET mtime_ticks = $t",
+                ("$s", sessionId), ("$p", path), ("$t", lastWriteUtc.Ticks));
+    }
+
+    public IReadOnlyList<(string Path, DateTime LastWriteUtc)> FileReads(string sessionId)
+    {
+        lock (_gate)
+            return Query("SELECT path, mtime_ticks FROM file_reads WHERE session_id = $s",
+                r => (r.GetString(0), new DateTime(r.GetInt64(1), DateTimeKind.Utc)), ("$s", sessionId));
+    }
+
     public void Release(string sessionId, int pid)
     {
         lock (_gate) Exec("UPDATE sessions SET live_pid = NULL WHERE id = $id AND live_pid = $pid", ("$id", sessionId), ("$pid", pid));

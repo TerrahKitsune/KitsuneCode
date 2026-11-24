@@ -22,7 +22,7 @@ public class SqliteSessionStoreTests
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT group_concat(version) FROM schema_version";
-        Assert.Equal("1,2,3,4,5,6", command.ExecuteScalar());
+        Assert.Equal("1,2,3,4,5,6,7", command.ExecuteScalar());
     }
 
     static void SetLivePid(SqliteSessionStore store, string id, int pid)
@@ -142,6 +142,24 @@ public class SqliteSessionStoreTests
         Assert.Equal(["a"], store.ListSessions(dir.Path + "\\moved").Select(s => s.Id));
         store.DeleteSession("a");
         Assert.Null(store.GetSession("a"));
+    }
+
+    [Fact]
+    public void File_reads_are_kept_per_session_updated_in_place_and_deleted_with_the_session()
+    {
+        using var dir = new TempDir();
+        using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        store.CreateSession(new SessionInfo { Id = "s", Folder = dir.Path });
+        store.CreateSession(new SessionInfo { Id = "other", Folder = dir.Path });
+        var first = new DateTime(2026, 11, 24, 1, 2, 3, DateTimeKind.Utc).AddTicks(1234567);
+        store.SaveFileRead("s", "C:\a.txt", first);
+        store.SaveFileRead("s", "C:\a.txt", first.AddMinutes(1));
+        store.SaveFileRead("other", "C:\b.txt", first);
+
+        Assert.Equal([("C:\a.txt", first.AddMinutes(1))], store.FileReads("s"));
+        store.DeleteSession("s");
+        Assert.Empty(store.FileReads("s"));
+        Assert.Single(store.FileReads("other"));
     }
 
     [Fact]

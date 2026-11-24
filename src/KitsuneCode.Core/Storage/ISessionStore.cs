@@ -29,6 +29,11 @@ public interface ISessionStore : IDisposable
     /// </summary>
     void Release(string sessionId, int pid);
 
+    /// <summary>Remembers that the model read or wrote <paramref name="path"/> when its modification time (UTC) was <paramref name="lastWriteUtc"/>.</summary>
+    void SaveFileRead(string sessionId, string path, DateTime lastWriteUtc);
+    /// <summary>The files the model has read or written in the session, with the modification time it saw.</summary>
+    IReadOnlyList<(string Path, DateTime LastWriteUtc)> FileReads(string sessionId);
+
     void SaveAgentSnapshot(string sessionId, AgentSnapshot snapshot);
     IReadOnlyList<AgentSnapshot> AgentSnapshots(string sessionId);
 

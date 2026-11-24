@@ -1,13 +1,25 @@
 namespace KitsuneCode.Core.Tools.BuiltIn;
 
-/// <summary>Remembers which files the model has read this session, so write and edit can insist on it.</summary>
-public sealed class FileReadTracker
+/// <summary>
+/// Remembers which files the model has read or written, and the modification time it saw, so write and edit can
+/// insist on a read. <paramref name="persist"/> is told of every change so the session can keep it for a resume.
+/// </summary>
+public sealed class FileReadTracker(Action<string, DateTime>? persist = null)
 {
     readonly Dictionary<string, DateTime> _read = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     public void MarkRead(string path)
     {
-        lock (_read) _read[path] = File.GetLastWriteTimeUtc(path);
+        var stamp = File.GetLastWriteTimeUtc(path);
+        lock (_read) _read[path] = stamp;
+        persist?.Invoke(path, stamp);
+    }
+
+    /// <summary>Takes what an earlier run of the session saw; a file that has changed since still fails <see cref="CheckCanChange"/>.</summary>
+    public void Restore(IEnumerable<(string Path, DateTime LastWriteUtc)> seen)
+    {
+        lock (_read)
+            foreach (var (path, stamp) in seen) _read[path] = stamp;
     }
 
     /// <summary>Null when the file may be changed; otherwise why not.</summary>

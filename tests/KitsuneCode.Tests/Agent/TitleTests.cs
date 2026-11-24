@@ -176,7 +176,8 @@ public class TitleTests
             Run("ALTER TABLE usage DROP COLUMN purpose");
             Run("ALTER TABLE sessions DROP COLUMN started");
             Run("ALTER TABLE messages DROP COLUMN source");
-            Run("DELETE FROM schema_version WHERE version IN (2, 3, 4, 5, 6)");
+            Run("DROP TABLE file_reads");
+            Run("DELETE FROM schema_version WHERE version IN (2, 3, 4, 5, 6, 7)");
             string Row(string id, string title) => $"INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at) VALUES ('{id}', 'C:\\f', 'c:\\f', '{title}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')";
             Run(Row("empty", ""));
             Run(Row("named", "mine"));
