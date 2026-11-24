@@ -24,7 +24,7 @@ public class StepCompactionTests
     /// <summary>A 10,000-token window compacting at 50%, an agent keeping the last <paramref name="keepSteps"/> steps.</summary>
     static SessionHarness Window(int keepSteps) => new(paths =>
     {
-        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"contextWindow\": 131072", "\"contextWindow\": 10000"));
+        File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 10000"));
         File.WriteAllText(Path.Combine(paths.AgentsDir, "long.json"), $$"""
             { "name": "long", "systemPrompt": "sys", "environment": false, "compaction": { "at": 0.5, "keepTurns": 1, "keepSteps": {{keepSteps}} } }
             """);

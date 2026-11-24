@@ -56,9 +56,9 @@ public class AnthropicReasoningRulesTests
     public void Thinking_budgets_must_be_at_least_1024_and_below_max_output_tokens()
     {
         using var dir = new TempDir();
-        dir.File("config.json", """
-            { "providers": { "a": { "type": "anthropic" } },
-              "models": { "haiku": { "provider": "a", "id": "claude-haiku-4-5", "maxOutputTokens": 8000, "reasoningLevels": { "low": 512, "high": 4000 } } } }
+        dir.File("providers/a.json", """
+            { "connection": { "type": "anthropic" },
+              "models": { "haiku": { "id": "claude-haiku-4-5", "maxOutputTokens": 8000, "reasoningLevels": { "low": 512, "high": 4000 } } } }
             """);
         var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
         Assert.Contains("models.haiku.reasoningLevels.low", error.Message);

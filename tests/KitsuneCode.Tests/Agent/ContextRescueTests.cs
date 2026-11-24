@@ -24,7 +24,7 @@ public class ContextRescueTests
     {
         var h = new SessionHarness(paths =>
         {
-            File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
+            File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
             File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), """
                 { "name": "small", "systemPrompt": "sys", "environment": false, "tools": { "bulk": "allow" }, "compaction": { "at": 0.5, "keepTurns": 1 } }
                 """);

@@ -236,13 +236,16 @@ public class AnthropicProviderTests
     public async Task A_session_on_anthropic_keeps_the_key_out_of_events_the_database_and_the_export()
     {
         Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
-        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, $$"""
-            {
-              "providers": { "anthropic": { "type": "anthropic", "apiKey": "{env:{{KeyVariable}}}" } },
-              "models": { "opus": { "provider": "anthropic", "id": "claude-opus-5-5", "reasoningLevels": ["low", "high"], "reasoningEffort": "low" } },
-              "defaults": { "agent": "build", "model": "opus" }
-            }
-            """));
+        using var h = new SessionHarness(paths =>
+        {
+            SessionHarness.AddProviderFile(paths, "anthropic", $$"""
+                {
+                  "connection": { "type": "anthropic", "apiKey": "{env:{{KeyVariable}}}" },
+                  "models": { "opus": { "id": "claude-opus-5-5", "reasoningLevels": ["low", "high"], "reasoningEffort": "low" } }
+                }
+                """);
+            File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"model\": \"local\"", "\"model\": \"opus\""));
+        });
         var http = new FakeHttp().Fixture("anthropic/tool-use.sse").Fixture("anthropic/thinking-text.sse");
         var services = h.Services();
         var anthropic = new ProviderFactory(services.Config.App, http.Client());

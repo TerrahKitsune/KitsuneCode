@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace KitsuneCode.Core.Config;
@@ -56,7 +57,7 @@ public static class ConfigLoader
 
     public static LoadedConfig Load(KitsunePaths paths)
     {
-        ProviderMove.Run(paths);
+        RejectOldShape(paths.ConfigFile);
         var app = Read<AppConfig>(paths.ConfigFile) ?? new AppConfig();
         ReadProviders(paths, app);
         Validate(paths.ConfigFile, app);
@@ -74,6 +75,19 @@ public static class ConfigLoader
             }
         }
         return new LoadedConfig(paths, app, mcp, agents);
+    }
+
+    /// <summary>Providers and models moved to <c>providers\</c>; a config that still has them is an error, not read.</summary>
+    static void RejectOldShape(string file)
+    {
+        if (!File.Exists(file)) return;
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(file), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) is JsonObject config
+                && (config.ContainsKey("providers") || config.ContainsKey("models")))
+                throw new ConfigException(file, config.ContainsKey("providers") ? "providers" : "models", "providers and models now live in providers\\<name>.json; move them there");
+        }
+        catch (JsonException) { } // the normal read reports it, naming the line
     }
 
     /// <summary>The <c>.json</c> and <c>.jsonc</c> files of a folder in name order; one name with both extensions is an error naming both.</summary>

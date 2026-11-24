@@ -6,19 +6,27 @@ public class ConfigLoaderTests
 {
     const string ValidConfig = """
         {
-          "providers": {
-            "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" },
-            "anthropic": { "type": "anthropic", "apiKey": "{env:ANTHROPIC_API_KEY}" }
-          },
-          "models": {
-            "local": { "provider": "llama", "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
-                       "preserveReasoning": "currentTurn", "thinkTags": false,
-                       "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low" },
-            "sonnet": { "provider": "anthropic", "id": "claude-sonnet-5-5", "reasoningLevels": { "low": 2048, "high": 16000 } }
-          },
           "defaults": { "agent": "build", "model": "local", "compactAt": 0.85 },
           "shell": { "kind": "bash", "path": "C:\\Program Files\\Git\\bin\\bash.exe" },
           "retries": 3
+        }
+        """;
+
+    const string LlamaProvider = """
+        {
+          "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" },
+          "models": {
+            "local": { "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
+                       "preserveReasoning": "currentTurn", "thinkTags": false,
+                       "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low" }
+          }
+        }
+        """;
+
+    const string AnthropicProvider = """
+        {
+          "connection": { "type": "anthropic", "apiKey": "{env:ANTHROPIC_API_KEY}" },
+          "models": { "sonnet": { "id": "claude-sonnet-5-5", "reasoningLevels": { "low": 2048, "high": 16000 } } }
         }
         """;
 
@@ -27,6 +35,8 @@ public class ConfigLoaderTests
     {
         using var dir = new TempDir();
         dir.File("config.json", ValidConfig);
+        dir.File("providers/llama.json", LlamaProvider);
+        dir.File("providers/anthropic.json", AnthropicProvider);
         dir.File("mcp.json", """
             { "servers": {
                 "kitsune-lua": { "type": "stdio", "command": "C:\\k\\Kitsune.exe", "args": ["main.lua"], "env": {}, "timeoutMs": 300000 },

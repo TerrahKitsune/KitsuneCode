@@ -175,8 +175,7 @@ public class AgentLoopTests
     [Fact]
     public async Task Switching_agent_and_model_keeps_history_and_records_both()
     {
-        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
-            "\"models\": {", "\"models\": {\n    \"other\": { \"provider\": \"llama\", \"id\": \"other-id\" },")));
+        using var h = new SessionHarness(paths => SessionHarness.AddModel(paths, "other", """{ "id": "other-id" }"""));
         h.Provider.Text("one").Text("two");
         using var session = h.NewSession("build");
         await session.RunAsync("first", CancellationToken.None);

@@ -3,7 +3,7 @@ using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Tests.Config;
 
-/// <summary>Provider files, the one-time move out of the config, and what <see cref="ProviderStore"/> may write.</summary>
+/// <summary>Provider files, a config that still has the old shape, and what <see cref="ProviderStore"/> may write.</summary>
 public class ProviderFileTests
 {
     const string Llama = """
@@ -71,76 +71,25 @@ public class ProviderFileTests
         Assert.Contains("'ghost'", gone.Message);
     }
 
-    // ---- the one-time move
+    // ---- the old shape
 
-    const string Old = """
-        {
-          // the old shape
-          "providers": { "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" },
-                         "cloud": { "type": "openai", "baseUrl": "https://cloud/v1" } },
-          "models": { "local": { "provider": "llama", "id": "local", "contextWindow": 1000 }, "qwen": { "provider": "cloud", "id": "qwen-max" } },
-          "defaults": { "agent": "build", "model": "local" }, "retries": 4
-        }
-        """;
-
-    [Fact]
-    public void A_json_config_is_moved_into_provider_files_after_a_backup_and_a_second_run_finds_nothing_to_move()
+    [Theory]
+    [InlineData("config.json", "providers")]
+    [InlineData("config.jsonc", "providers")]
+    [InlineData("config.json", "models")]
+    public void Providers_or_models_in_the_config_are_an_error_naming_the_provider_files_and_nothing_is_written(string name, string key)
     {
         using var dir = new TempDir();
-        string config = dir.File("config.json", Old);
+        string text = "// old\n{ \"" + key + "\": {}, \"defaults\": { \"agent\": \"build\" } }";
+        string config = dir.File(name, text);
 
-        var app = ConfigLoader.Load(Home(dir)).App;
-
-        Assert.Equal(["local", "qwen"], app.AvailableModels);
-        Assert.Equal(4, app.Retries);
-        Assert.Equal("llama", app.Models["local"].Provider);
-        Assert.Equal(Old, File.ReadAllText(config + ".bak"));
-        var moved = JsonNode.Parse(File.ReadAllText(dir.Combine("providers", "llama.json")))!.AsObject();
-        Assert.Equal("http://127.0.0.1:9931/v1", (string?)moved["connection"]!["baseUrl"]);
-        Assert.Null(moved["models"]!["local"]!["provider"]); // the file is the provider
-        var rewritten = JsonNode.Parse(File.ReadAllText(config))!.AsObject();
-        Assert.False(rewritten.ContainsKey("providers"));
-        Assert.False(rewritten.ContainsKey("models"));
-        Assert.Equal("local", (string?)rewritten["defaults"]!["model"]);
-
-        string before = File.ReadAllText(config);
-        ConfigLoader.Load(Home(dir));
-        Assert.Equal(before, File.ReadAllText(config));
-        Assert.Single(Directory.GetFiles(dir.Path, "config.json.bak*"));
-    }
-
-    [Fact]
-    public void A_jsonc_config_is_left_untouched_and_the_move_stops_with_the_message_every_time()
-    {
-        using var dir = new TempDir();
-        string config = dir.File("config.jsonc", Old);
-
-        var first = Assert.Throws<ConfigException>(() => ConfigLoader.Load(Home(dir)));
-        Assert.Contains("providers and models now live in providers", first.Message);
-        Assert.Contains("remove them from config.jsonc", first.Message);
-        Assert.Equal(Old, File.ReadAllText(config));
-        Assert.Empty(Directory.GetFiles(dir.Path, "*.bak*"));
-        Assert.Equal(["cloud.json", "llama.json"], Directory.GetFiles(dir.Combine("providers")).Select(Path.GetFileName).Order());
-        string moved = File.ReadAllText(dir.Combine("providers", "llama.json"));
-
-        var again = Assert.Throws<ConfigException>(() => ConfigLoader.Load(Home(dir)));
-        Assert.Equal(first.Message, again.Message);
-        Assert.Equal(moved, File.ReadAllText(dir.Combine("providers", "llama.json")));
-        Assert.Equal(Old, File.ReadAllText(config));
-
-        // once the user has removed them from the file, it loads
-        File.WriteAllText(config, "// mine\n{ \"defaults\": { \"model\": \"local\" } }");
-        Assert.Equal(["local", "qwen"], ConfigLoader.Load(Home(dir)).App.AvailableModels);
-    }
-
-    [Fact]
-    public void A_model_that_names_a_provider_the_config_lacks_is_an_error_and_nothing_is_moved()
-    {
-        using var dir = new TempDir();
-        dir.File("config.json", """{ "providers": {}, "models": { "m": { "provider": "nope", "id": "x" } } }""");
         var e = Assert.Throws<ConfigException>(() => ConfigLoader.Load(Home(dir)));
-        Assert.Contains("models.m.provider", e.Message);
-        Assert.False(Directory.Exists(dir.Combine("providers")) && Directory.GetFiles(dir.Combine("providers")).Length > 0);
+
+        Assert.Equal(config, e.File);
+        Assert.Contains("providers and models now live in providers\\<name>.json; move them there", e.Message);
+        Assert.Equal(text, File.ReadAllText(config));
+        Assert.False(Directory.Exists(dir.Combine("providers")));
+        Assert.Empty(Directory.GetFiles(dir.Path, "*.bak*"));
     }
 
     // ---- writing

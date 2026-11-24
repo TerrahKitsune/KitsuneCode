@@ -53,10 +53,14 @@ public class EnvironmentBlockTests
     [Fact]
     public async Task Switching_model_rebuilds_the_model_line()
     {
-        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
-            "\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\",").Replace(
-            "\"providers\": {", "\"providers\": {\n    \"anthropic\": { \"type\": \"anthropic\", \"apiKey\": \"{env:KC_TEST_UNUSED_KEY}\" },").Replace(
-            "\"models\": {", "\"models\": {\n    \"opus\": { \"provider\": \"anthropic\", \"id\": \"claude-opus-5-5\", \"name\": \"Claude Opus 5.5\" },")));
+        using var h = new SessionHarness(paths =>
+        {
+            SessionHarness.EditLlama(paths, text => text.Replace("\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\","));
+            SessionHarness.AddProviderFile(paths, "anthropic", """
+                { "connection": { "type": "anthropic", "apiKey": "{env:KC_TEST_UNUSED_KEY}" },
+                  "models": { "opus": { "id": "claude-opus-5-5", "name": "Claude Opus 5.5" } } }
+                """);
+        });
         h.Provider.Text("a").Text("b");
         using var session = h.NewSession("build", "local");
         await session.RunAsync("x", CancellationToken.None);
@@ -70,8 +74,7 @@ public class EnvironmentBlockTests
 
     static SessionHarness Unnamed(string? loadedModel, bool lookupFails = false)
     {
-        var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
-            "\"models\": {", "\"models\": {\n    \"other\": { \"provider\": \"llama\", \"id\": \"other\" },")));
+        var h = new SessionHarness(paths => SessionHarness.AddModel(paths, "other", """{ "id": "other" }"""));
         h.Provider.LoadedModel = loadedModel;
         h.Provider.LookupFails = lookupFails;
         return h;
@@ -91,7 +94,7 @@ public class EnvironmentBlockTests
     [Fact]
     public void A_configured_name_wins_and_the_server_is_not_asked()
     {
-        using var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\", \"vision\": false,")));
+        using var h = new SessionHarness(paths => SessionHarness.EditLlama(paths, text => text.Replace("\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\", \"vision\": false,")));
         h.Provider.LoadedModel = "Server-Model";
         using var session = h.NewSession("build", "local");
 

@@ -30,10 +30,12 @@ public class SubAgentTests
     {
         string models = """
             "models": {
-                "other": { "provider": "llama", "id": "other-id", "contextWindow": 50000, "reasoningLevels": ["a", "b"] },
-                "plain": { "provider": "llama", "id": "plain-id" },
+                "other": { "id": "other-id", "contextWindow": 50000, "reasoningLevels": ["a", "b"] },
+                "plain": { "id": "plain-id" },
             """;
-        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"models\": {", models).Replace("\"retries\": 3", "\"retries\": 3, \"titles\": \"generated\""));
+        string llama = Path.Combine(paths.ProvidersDir, "llama.json");
+        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", models));
+        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"retries\": 3", "\"retries\": 3, \"titles\": \"generated\""));
         File.WriteAllText(Path.Combine(paths.AgentsDir, "worker.json"), worker);
     }
 

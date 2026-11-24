@@ -12,9 +12,11 @@ public class TitleTests
 {
     static SessionHarness Generated(bool interactive = true, string extra = "")
     {
-        var h = new SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
-            "\"defaults\":", $"\"titles\": \"generated\", {extra}\"defaults\":").Replace(
-            "\"models\": {", "\"models\": {\n    \"other\": { \"provider\": \"llama\", \"id\": \"other\" },")));
+        var h = new SessionHarness(paths =>
+        {
+            File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"defaults\":", $"\"titles\": \"generated\", {extra}\"defaults\":"));
+            SessionHarness.AddModel(paths, "other", """{ "id": "other" }""");
+        });
         h.GenerateTitles = interactive;
         return h;
     }

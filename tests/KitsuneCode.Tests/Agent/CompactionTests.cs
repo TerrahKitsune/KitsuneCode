@@ -13,7 +13,7 @@ public class CompactionTests
     /// <summary>A harness whose model has a 1000-token window, compacting at 50% and keeping one turn.</summary>
     static SessionHarness TinyWindow(string hooks = "{}") => new(paths =>
     {
-        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
+        File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
         File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), $$"""
             { "name": "small", "systemPrompt": "sys", "environment": false, "compaction": { "at": 0.5, "keepTurns": 1 }, "hooks": {{hooks}} }
             """);

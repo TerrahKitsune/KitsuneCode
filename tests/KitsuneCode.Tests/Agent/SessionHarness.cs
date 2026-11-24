@@ -109,19 +109,37 @@ sealed class SessionHarness : IDisposable
     /// <summary>Starts the children of the session tools; without one a session has no <see cref="AgentSession.Children"/>.</summary>
     public KitsuneCode.Core.Sessions.IChildLauncher? ChildLauncher { get; set; }
 
+    /// <summary>Adds a model entry (<c>{ "id": … }</c>, no provider field) to the harness's llama provider file.</summary>
+    public static void AddModel(KitsunePaths paths, string key, string json) =>
+        EditLlama(paths, text => text.Replace("\"models\": {", $"\"models\": {{ \"{key}\": {json},"));
+
+    /// <summary>Changes the text of the harness's llama provider file (the connection and the <c>local</c> model).</summary>
+    public static void EditLlama(KitsunePaths paths, Func<string, string> edit)
+    {
+        string file = Path.Combine(paths.ProvidersDir, "llama.json");
+        File.WriteAllText(file, edit(File.ReadAllText(file)));
+    }
+
+    /// <summary>Writes another provider file.</summary>
+    public static void AddProviderFile(KitsunePaths paths, string name, string json) =>
+        File.WriteAllText(Path.Combine(paths.ProvidersDir, name + ".json"), json);
+
     public SessionHarness(Action<KitsunePaths>? configure = null)
     {
         Paths = new KitsunePaths(_dir.Combine("config"));
         FirstRunSetup.Ensure(Paths, () => OperatingSystem.IsWindows() ? new ShellConfig { Kind = ShellKind.Bash, Path = @"C:\Program Files\Git\bin\bash.exe" } : ShellDetector.Detect());
-        // Providers and models live in providers\ now; the tests write them where every config used to have them, in config.json, and the
-        // one-time move (ConfigLoader.Load) puts them in place, so it runs under all of them. The context window is configured: most tests want one.
-        const string Legacy = """
-            "providers": { "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" } },
-            "models": { "local": { "provider": "llama", "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
-              "preserveReasoning": "currentTurn", "thinkTags": false, "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low" } },
+        // Providers and models live in providers\. The context window is configured: most tests want one.
+        const string Llama = """
+            {
+              "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:9931/v1", "apiKey": "{file:C:/AI/llama/api-key.txt}" },
+              "models": { "local": { "id": "local", "contextWindow": 131072, "maxOutputTokens": 32768,
+                "preserveReasoning": "currentTurn", "thinkTags": false, "reasoningLevels": ["low", "medium", "high"], "reasoningEffort": "low" } }
+            }
             """;
+        Directory.CreateDirectory(Paths.ProvidersDir);
+        File.WriteAllText(Path.Combine(Paths.ProvidersDir, "llama.json"), Llama);
         string first = File.ReadAllText(Paths.ConfigFile);
-        File.WriteAllText(Paths.ConfigFile, first.Insert(first.IndexOf('{') + 1, Legacy).Replace("\"defaults\": { \"agent\": \"build\",", "\"defaults\": { \"agent\": \"build\", \"model\": \"local\","));
+        File.WriteAllText(Paths.ConfigFile, first.Replace("\"defaults\": { \"agent\": \"build\",", "\"defaults\": { \"agent\": \"build\", \"model\": \"local\","));
         configure?.Invoke(Paths);
         Store = new SqliteSessionStore(Paths.Database);
         Folder = _dir.Combine("work");

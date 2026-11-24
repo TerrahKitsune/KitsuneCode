@@ -7,13 +7,14 @@ namespace KitsuneCode.Tests.Agent;
 
 public class VisionTests
 {
-    const string ModelOpus = "\"opus\": { \"provider\": \"anthropic\", \"id\": \"claude-opus-5-5\" },";
-
-    /// <summary>The first-run config with <paramref name="visionJson"/> (for example <c>"vision": true,</c>) on the local model, plus an Anthropic model.</summary>
-    static SessionHarness Harness(string visionJson = "") => new(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile)
-        .Replace("\"id\": \"local\",", "\"id\": \"local\", " + visionJson)
-        .Replace("\"providers\": {", "\"providers\": {\n    \"anthropic\": { \"type\": \"anthropic\", \"apiKey\": \"{env:KC_TEST_VISION_KEY}\" },")
-        .Replace("\"models\": {", "\"models\": {\n    " + ModelOpus)));
+    /// <summary>The first-run config with <paramref name="visionJson"/> (for example <c>"vision": true,</c>) on the local model, plus an Anthropic provider with an opus model.</summary>
+    static SessionHarness Harness(string visionJson = "") => new(paths =>
+    {
+        SessionHarness.EditLlama(paths, text => text.Replace("\"id\": \"local\",", "\"id\": \"local\", " + visionJson));
+        SessionHarness.AddProviderFile(paths, "anthropic", """
+            { "connection": { "type": "anthropic", "apiKey": "{env:KC_TEST_VISION_KEY}" }, "models": { "opus": { "id": "claude-opus-5-5" } } }
+            """);
+    });
 
     [Fact]
     public async Task Explicit_true_and_false_win_over_what_the_server_says()

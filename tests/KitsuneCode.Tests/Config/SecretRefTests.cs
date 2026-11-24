@@ -65,9 +65,9 @@ public class SecretRefTests
         _ = secret.Resolve();
 
         // A run whose provider rejects the resolved key: the error event, the session log and the store stay clean.
-        using var h = new Agent.SessionHarness(paths => System.IO.File.WriteAllText(paths.ConfigFile, $$"""
-            { "providers": { "llama": { "type": "openai", "baseUrl": "http://127.0.0.1:9/v1", "apiKey": "{file:{{file.Replace('\\', '/')}}}" } },
-              "models": { "local": { "provider": "llama", "id": "local" } }, "defaults": { "model": "local" } }
+        using var h = new Agent.SessionHarness(paths => Agent.SessionHarness.EditLlama(paths, _ => $$"""
+            { "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:9/v1", "apiKey": "{file:{{file.Replace('\\', '/')}}}" },
+              "models": { "local": { "id": "local" } } }
             """));
         var http = new Providers.FakeHttp()
             .Respond(System.Net.HttpStatusCode.Unauthorized, """{"error":{"message":"bad key"}}""") // the loaded-model lookup at session start
@@ -86,7 +86,7 @@ public class SecretRefTests
             Assert.DoesNotContain(Value, new StreamReader(stream).ReadToEnd());
         }
 
-        dir.File("config.json", $$"""{ "providers": { "x": { "type": "anthropic", "apiKey": "{{Value}}" } } }""");
+        dir.File("providers/x.json", $$"""{ "connection": { "type": "anthropic", "apiKey": "{{Value}}" } }""");
         var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
         Assert.Contains("connection.apiKey", error.Message);
         Assert.DoesNotContain(Value, error.Message);

@@ -15,8 +15,8 @@ public class ProviderUseTests
 
     static void AddOther(KitsunePaths paths)
     {
-        string text = File.ReadAllText(paths.ConfigFile).Replace("\"models\": {", "\"models\": { \"other\": { \"provider\": \"llama\", \"id\": \"other-id\", \"contextWindow\": 1000 },");
-        File.WriteAllText(paths.ConfigFile, text);
+        string llama = Path.Combine(paths.ProvidersDir, "llama.json");
+        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", "\"models\": { \"other\": { \"id\": \"other-id\", \"contextWindow\": 1000 },"));
     }
 
     static string Fallback(RecordingSink sink, string model) =>
@@ -250,7 +250,7 @@ public class ProviderUseTests
     }
 
     [Fact]
-    public async Task A_headless_run_with_no_providers_stops_with_the_message_and_the_one_time_move_happens_in_the_real_kc()
+    public async Task A_headless_run_with_no_providers_stops_with_the_message_and_an_old_shape_config_is_refused_by_the_real_kc()
     {
         using var empty = new TempDir();
         var none = await KcProcess.RunWithErrorsAsync(empty.Path, empty.Combine("home"), "run", "--cli-interactive");
@@ -265,9 +265,9 @@ public class ProviderUseTests
               "models": { "local": { "provider": "llama", "id": "local" } }, "defaults": { "model": "local" } }
             """);
         var listed = await KcProcess.RunWithErrorsAsync(old.Path, home, "providers");
-        Assert.Equal(0, listed.Exit);
-        Assert.Contains("local", listed.Output);
-        Assert.True(File.Exists(Path.Combine(home, "providers", "llama.json")));
-        Assert.True(File.Exists(Path.Combine(home, "config.json.bak")));
+        Assert.Equal(2, listed.Exit);
+        Assert.Contains("providers and models now live in providers", listed.Error);
+        Assert.False(Directory.Exists(Path.Combine(home, "providers")) && Directory.GetFiles(Path.Combine(home, "providers")).Length > 0);
+        Assert.Empty(Directory.GetFiles(home, "*.bak*"));
     }
 }

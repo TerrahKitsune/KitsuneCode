@@ -145,7 +145,9 @@ public sealed partial class ProviderStore(KitsunePaths paths)
         JsonNode.Parse(File.ReadAllText(file), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
         ?? throw new ProviderStoreException($"{Path.GetFileName(file)} is not a JSON object.");
 
-    static void Write(string file, JsonObject root) => File.WriteAllText(file, root.ToJsonString(ProviderMove.Indented) + "\n");
+    static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    static void Write(string file, JsonObject root) => File.WriteAllText(file, root.ToJsonString(Indented) + "\n");
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]+$")]
     private static partial Regex NamePattern();
