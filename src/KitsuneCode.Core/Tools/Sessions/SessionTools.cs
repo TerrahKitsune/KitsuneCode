@@ -21,9 +21,12 @@ public static class SessionTools
 
     /// <param name="agent">The coordinator's agent, for its <c>childPermissions</c>.</param>
     /// <param name="prompt">Asks the coordinator's user when <c>childPermissions</c> says ask.</param>
-    public static IReadOnlyList<ITool> Create(ChildSessions children, AgentConfig agent, IPermissionPrompt prompt, SessionPermissions permissions) =>
+    /// <param name="config">What <c>session_start</c> offers and checks: the agents, the models, their effort levels and the defaults.</param>
+    /// <param name="detected">What kc has already found out about a model beyond its config (context window, vision), or nulls; it makes no server call.</param>
+    public static IReadOnlyList<ITool> Create(ChildSessions children, AgentConfig agent, IPermissionPrompt prompt, SessionPermissions permissions,
+        LoadedConfig config, Func<string, (int? Context, bool? Vision)>? detected = null) =>
     [
-        new StartTool(children), new ListTool(children), new ReadTool(children), new SendTool(children),
+        new StartTool(children, config, detected ?? (_ => (null, null))), new ListTool(children), new ReadTool(children), new SendTool(children),
         new WaitTool(children), new AnswerTool(children, agent, prompt, permissions), new StopTool(children),
     ];
 
@@ -60,10 +63,11 @@ public static class SessionTools
         protected abstract Task<ToolResult> RunAsync(JsonElement input, CancellationToken cancellationToken);
     }
 
-    sealed class StartTool(ChildSessions children) : Tool(children, "session_start",
+    sealed class StartTool(ChildSessions children, LoadedConfig config, Func<string, (int? Context, bool? Vision)> detected) : Tool(children, "session_start",
         "Start a new session as your child and give it its first message. Returns at once with the session's id; use session_wait to wait for it. " +
         "The child is a separate session in the same folder with its own context, agent and tools; its messages from you arrive as user messages. " +
-        "Its questions and permission requests come back to you (session_wait shows them; session_answer answers them).",
+        "Its questions and permission requests come back to you (session_wait shows them; session_answer answers them).\n\n" +
+        Choices(config, detected),
         """
         {
           "type": "object",
@@ -78,12 +82,54 @@ public static class SessionTools
         }
         """)
     {
+        /// <summary>The agents and models a child can be given, with their facts, and the defaults: the tail of the tool's description.</summary>
+        internal static string Choices(LoadedConfig config, Func<string, (int? Context, bool? Vision)> detected)
+        {
+            var text = new StringBuilder("Agents (default: " + config.App.Defaults.Agent + "):\n");
+            foreach (var (name, agent) in config.Agents.OrderBy(a => a.Key, StringComparer.Ordinal))
+                text.Append("- ").Append(name).Append(agent.Description is { Length: > 0 } d ? ": " + d : "").Append(agent.Model is { } m ? $" (model {m})" : "").Append('\n');
+            string defaultModel = config.App.Defaults.Model ?? config.App.Models.Keys.FirstOrDefault() ?? "";
+            text.Append("\nModels (default: ").Append(defaultModel).Append("):\n");
+            foreach (var (name, model) in config.App.Models.OrderBy(m => m.Key, StringComparer.Ordinal))
+            {
+                var (context, vision) = detected(name);
+                var facts = new List<string> { $"provider {model.Provider}" };
+                if (!string.IsNullOrWhiteSpace(model.Name)) facts.Insert(0, model.Name);
+                if ((model.ContextWindow ?? context) is { } window) facts.Add($"context {window}");
+                if ((model.Vision ?? vision) is { } sees) facts.Add(sees ? "sees images" : "no images");
+                facts.Add(model.ReasoningLevels is { } levels
+                    ? $"efforts {string.Join(", ", levels.Names)}{(model.ReasoningEffort is { } e ? $" (default {e})" : "")}"
+                    : "no effort levels");
+                text.Append("- ").Append(name).Append(": ").Append(string.Join("; ", facts)).Append('\n');
+            }
+            return text.ToString().TrimEnd();
+        }
+
+        /// <summary>An agent, model or effort that doesn't exist (or an effort the model doesn't have) is an error that lists what does.</summary>
+        void Validate(string? agent, string? model, string? effort)
+        {
+            if (agent is { Length: > 0 } && !config.Agents.ContainsKey(agent))
+                throw new ToolArgumentException($"No agent named '{agent}'. Agents: {string.Join(", ", config.Agents.Keys.Order(StringComparer.Ordinal))}.");
+            if (model is { Length: > 0 } && !config.App.Models.ContainsKey(model))
+                throw new ToolArgumentException($"No model named '{model}'. Models: {string.Join(", ", config.App.Models.Keys.Order(StringComparer.Ordinal))}.");
+            if (string.IsNullOrWhiteSpace(effort)) return;
+            string modelName = model is { Length: > 0 } ? model
+                : agent is { Length: > 0 } && config.Agents[agent].Model is { } agentModel ? agentModel
+                : config.App.Defaults.Model ?? config.App.Models.Keys.First();
+            var levels = config.App.Models[modelName].ReasoningLevels;
+            if (levels is null)
+                throw new ToolArgumentException($"Model '{modelName}' has no effort levels, so effort '{effort}' can't be set. Leave effort out.");
+            if (!levels.Names.Contains(effort))
+                throw new ToolArgumentException($"Model '{modelName}' has no effort '{effort}'. Its efforts: {string.Join(", ", levels.Names)}.");
+        }
+
         protected override async Task<ToolResult> RunAsync(JsonElement input, CancellationToken cancellationToken)
         {
             string prompt = ToolArgs.String(input, "prompt");
             if (string.IsNullOrWhiteSpace(prompt)) throw new ToolArgumentException("The parameter 'prompt' must not be empty.");
             string? agent = ToolArgs.OptionalString(input, "agent"), model = ToolArgs.OptionalString(input, "model");
             string? effort = ToolArgs.OptionalString(input, "effort"), title = ToolArgs.OptionalString(input, "title");
+            Validate(agent, model, effort);
 
             string id = await Children.StartAsync(agent, model, string.IsNullOrWhiteSpace(title) ? null : title.Trim(), cancellationToken);
             var control = Children.Control;

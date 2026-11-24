@@ -127,9 +127,9 @@ public class SessionToolsTests
             Parent = H.NewSession();
         }
 
-        public IReadOnlyList<ITool> Tools(string childPermissions = "{}", IPermissionPrompt? prompt = null) =>
+        public IReadOnlyList<ITool> Tools(string childPermissions = "{}", IPermissionPrompt? prompt = null, Func<string, (int? Context, bool? Vision)>? detected = null) =>
             SessionTools.Create(Parent.Children!, JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}} }""", ConfigLoader.JsonOptions)!,
-                prompt ?? new DenyingPermissionPrompt(), Parent.Permissions);
+                prompt ?? new DenyingPermissionPrompt(), Parent.Permissions, ConfigLoader.Load(H.Paths), detected);
 
         public async Task<ToolResult> CallAsync(IReadOnlyList<ITool> tools, string tool, object args) =>
             await tools.Single(t => t.Name == tool).ExecuteAsync(JsonSerializer.SerializeToElement(args),
@@ -165,6 +165,46 @@ public class SessionToolsTests
         Assert.Contains("child answer", waited.Output);
         Assert.Equal("write the file", rig.H.Store.Messages(id).First(m => m.Role == KitsuneCode.Core.Conversation.Role.User).Text);
         Assert.Contains("Started by:", rig.H.Provider.Requests[0].SystemPrompt);
+    }
+
+    [Fact]
+    public async Task The_start_description_lists_the_agents_the_models_with_their_facts_and_the_defaults()
+    {
+        using var rig = new Rig();
+        var tools = rig.Tools(detected: name => name == "local" ? (null, true) : (null, null));
+        string description = tools.Single(t => t.Name == "session_start").Description;
+
+        Assert.Contains("Agents (default: build):", description);
+        Assert.Contains("- build: Default agent with all built-in tools", description);
+        Assert.Contains("- plan: Read-only planning agent", description);
+        Assert.Contains("- coordinator: Starts and manages other sessions", description);
+        Assert.Contains("Models (default: local):", description);
+        string local = description.Split('\n').Single(l => l.StartsWith("- local:"));
+        Assert.Contains("provider llama", local);
+        Assert.Contains("context 131072", local);
+        Assert.Contains("sees images", local); // not in the config; what kc had detected
+        Assert.Contains("efforts low, medium, high (default low)", local);
+    }
+
+    [Fact]
+    public async Task An_effort_the_model_does_not_have_is_an_error_that_lists_its_efforts_and_no_child_is_started()
+    {
+        using var rig = new Rig();
+        var tools = rig.Tools();
+
+        var effort = await rig.CallAsync(tools, "session_start", new { prompt = "go", effort = "turbo" });
+        Assert.True(effort.IsError);
+        Assert.Contains("'turbo'", effort.Output);
+        Assert.Contains("low, medium, high", effort.Output);
+
+        var agent = await rig.CallAsync(tools, "session_start", new { prompt = "go", agent = "nope" });
+        Assert.True(agent.IsError);
+        Assert.Contains("build, coordinator, plan", agent.Output);
+
+        var model = await rig.CallAsync(tools, "session_start", new { prompt = "go", model = "nope" });
+        Assert.True(model.IsError);
+        Assert.Contains("Models: local", model.Output);
+        Assert.Equal(0, rig.Launcher.Starts);
     }
 
     [Fact]

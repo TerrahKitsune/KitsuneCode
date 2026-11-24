@@ -46,7 +46,10 @@ static class SessionWiring
             if (profile.Config.Skills.Count > 0) builtIn.Add(new SkillTool(profile.Skills));
             // A session that runs as a child is not given the session tools: one level only.
             if (session.Children is { } children && session.ParentSessionId is null)
-                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions));
+                builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, config, name =>
+                    name == session.Model.Name
+                        ? (session.ContextWindow, session.VisionSource is "server" or "Anthropic" ? session.Vision : null)
+                        : (null, null)));
             return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, prompt,
                 ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders);
         },
