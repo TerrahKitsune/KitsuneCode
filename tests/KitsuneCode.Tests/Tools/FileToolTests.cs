@@ -263,4 +263,31 @@ public class FileToolTests : IDisposable
         Assert.True(result.IsError);
         Assert.Equal([(byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)'\n'], File.ReadAllBytes(path));
     }
+
+    [Fact]
+    public async Task Read_pages_a_large_file_by_its_line_count_without_the_rest_of_it_in_the_answer()
+    {
+        _dir.File("big.log", string.Join("\n", Enumerable.Range(1, 200_000).Select(i => $"entry {i}")) + "\n");
+
+        var page = await Run(new ReadTool(_tracker, 51200), new { filePath = "big.log", offset = 150_000, limit = 3 });
+
+        Assert.Equal("150000: entry 150000\n150001: entry 150001\n150002: entry 150002\n\n(Showing lines 150000-150002 of 200000. Use offset=150003 to read more.)", page.Output);
+    }
+
+    [Fact]
+    public async Task Read_gives_the_size_of_an_image_over_the_limit_from_its_start_alone()
+    {
+        string path = _dir.Combine("huge.png");
+        using (var file = File.Create(path))
+        {
+            byte[] header = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x03, 0xE8, 0, 0, 0x02, 0x58];
+            file.Write(header);
+            file.SetLength(ToolImage.MaxSendBytes + 1024);
+        }
+
+        var result = await Run(new ReadTool(_tracker, 51200), new { filePath = "huge.png" });
+
+        Assert.Contains("is over the 5 MB limit", result.Output);
+        Assert.Equal((1000, 600), (result.Images.Single().Width, result.Images.Single().Height));
+    }
 }

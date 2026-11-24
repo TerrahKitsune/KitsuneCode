@@ -1,5 +1,6 @@
 // Tool names, parameters and descriptions follow opencode's (MIT, https://github.com/anomalyco/opencode); the texts
 // they were adapted from are in docs/opencode-tools-reference.md.
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -37,7 +38,9 @@ public sealed class ListTool : ITool, IPathTool
         bool Ignored(string path) => ignore.Any(g => g.IsMatch(ToolPaths.Relative(root, path)) || g.IsMatch(ToolPaths.Relative(root, path) + "/"));
 
         List<string> skipped = [];
-        var files = ToolPaths.Files(root, Ignored, ToolPaths.NamedFolders(root), skipped).Where(f => !Ignored(f)).Take(Limit + 1).ToList();
+        List<string> files;
+        try { files = ToolPaths.Files(root, Ignored, null, skipped, cancellationToken).Where(f => !Ignored(f)).Take(Limit + 1).ToList(); }
+        catch (RegexMatchTimeoutException) { return Task.FromResult(ToolResult.Error("An ignore pattern took too long to match.")); }
         bool truncated = files.Count > Limit;
         if (truncated) files.RemoveAt(Limit);
 
@@ -113,12 +116,17 @@ public sealed class GlobTool : ITool, IPathTool
         string globPattern = ToolArgs.String(input, "pattern");
         var glob = ToolPaths.Glob(globPattern);
         List<string> skipped = [];
-        var matches = ToolPaths.Files(root, named: ToolPaths.NamedFolders(root, globPattern), skipped: skipped)
-            .Where(f => glob.IsMatch(ToolPaths.Relative(root, f)))
-            .Select(f => (Path: f, Time: File.GetLastWriteTimeUtc(f)))
-            .OrderByDescending(f => f.Time)
-            .Select(f => f.Path)
-            .ToList();
+        List<string> matches;
+        try
+        {
+            matches = ToolPaths.Files(root, named: ToolPaths.NamedFolders.From(globPattern), skipped: skipped, cancellationToken: cancellationToken)
+                .Where(f => glob.IsMatch(ToolPaths.Relative(root, f)))
+                .Select(f => (Path: f, Time: File.GetLastWriteTimeUtc(f)))
+                .OrderByDescending(f => f.Time)
+                .Select(f => f.Path)
+                .ToList();
+        }
+        catch (RegexMatchTimeoutException) { return Task.FromResult(ToolResult.Error("The pattern took too long to match.")); }
         string note = ToolPaths.SkippedNote(skipped);
         if (matches.Count == 0) return Task.FromResult(new ToolResult("No files found" + note));
         var output = string.Join("\n", matches.Take(Limit));
@@ -131,6 +139,7 @@ public sealed class GrepTool : ITool, IPathTool
 {
     const int Limit = 100;
     const int MaxLineLength = 2000;
+    static readonly TimeSpan MaxDuration = TimeSpan.FromSeconds(30);
 
     public string Name => "grep";
 
@@ -164,34 +173,42 @@ public sealed class GrepTool : ITool, IPathTool
         Regex pattern;
         try { pattern = new Regex(ToolArgs.String(input, "pattern"), RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2)); }
         catch (ArgumentException e) { return Task.FromResult(ToolResult.Error($"Invalid regex: {e.Message}")); }
-        var include = ToolArgs.OptionalString(input, "include") is { } inc ? ToolPaths.Glob(inc) : null;
+        string? includeText = ToolArgs.OptionalString(input, "include");
+        var include = includeText is null ? null : ToolPaths.Glob(includeText);
 
         if (!File.Exists(root) && !Directory.Exists(root)) return Task.FromResult(ToolResult.Error($"Path not found: {root}"));
         List<string> skipped = [];
-        IEnumerable<string> files = File.Exists(root) ? [root] : ToolPaths.Files(root, named: ToolPaths.NamedFolders(root, ToolArgs.OptionalString(input, "include")), skipped: skipped);
+        IEnumerable<string> files = File.Exists(root) ? [root] : ToolPaths.Files(root, named: ToolPaths.NamedFolders.From(includeText), skipped: skipped, cancellationToken: cancellationToken);
+        // Only what can be shown is kept; the rest is counted.
         var hits = new List<(string File, DateTime Time, List<(int Line, string Text)> Lines)>();
         int total = 0;
+        var clock = Stopwatch.StartNew();
+        bool stopped = false;
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (include is not null && !include.IsMatch(Path.GetFileName(file))) continue;
+            if (clock.Elapsed > MaxDuration) { stopped = true; break; }
+            // A pattern with a / is matched against the path from the search root, as glob does; one without, against the file name.
+            if (include is not null && !include.IsMatch(includeText!.Contains('/') || includeText.Contains('\\') ? ToolPaths.Relative(root, file) : Path.GetFileName(file))) continue;
             if (ToolPaths.LooksBinary(file)) continue;
             List<(int, string)> lines = [];
-            int number = 0;
+            int number = 0, matched = 0;
             try
             {
                 foreach (var line in File.ReadLines(file))
                 {
                     number++;
-                    if (pattern.IsMatch(line)) lines.Add((number, line.Length > MaxLineLength ? line[..MaxLineLength] + "..." : line));
+                    if (!pattern.IsMatch(line)) continue;
+                    matched++;
+                    if (lines.Count < Limit) lines.Add((number, line.Length > MaxLineLength ? line[..MaxLineLength] + "..." : line));
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or RegexMatchTimeoutException) { continue; }
-            if (lines.Count == 0) continue;
-            total += lines.Count;
+            if (matched == 0) continue;
+            total += matched;
             hits.Add((file, File.GetLastWriteTimeUtc(file), lines));
         }
-        string note = ToolPaths.SkippedNote(skipped);
+        string note = ToolPaths.SkippedNote(skipped) + (stopped ? $"\n\n(The search stopped after {MaxDuration.TotalSeconds:0} seconds; the results are partial.)" : "");
         if (total == 0) return Task.FromResult(new ToolResult("No files found" + note));
 
         var output = new StringBuilder($"Found {total} matches\n");

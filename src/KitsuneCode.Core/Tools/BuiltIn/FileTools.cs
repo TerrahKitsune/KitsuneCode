@@ -62,8 +62,14 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
         if (ImageMimeType(path) is { } mime) return Task.FromResult(ReadImage(path, mime, context));
         if (ToolPaths.LooksBinary(path)) return Task.FromResult(ToolResult.Error($"Cannot read binary file: {path}"));
 
-        var lines = File.ReadAllText(path).Replace("\r\n", "\n").Split('\n');
-        int total = lines.Length > 0 && lines[^1].Length == 0 ? lines.Length - 1 : lines.Length;
+        // The file is read line by line and only the requested page is kept: a huge log read at offset 1 is not held in memory.
+        var page = new List<string>();
+        int total = 0;
+        foreach (var line in File.ReadLines(path))
+        {
+            if (total >= offset - 1 && page.Count < limit) page.Add(line);
+            total++;
+        }
         tracker.MarkRead(path);
         if (total == 0) return Task.FromResult(new ToolResult("(File is empty)"));
         if (offset > total) return Task.FromResult(ToolResult.Error($"Offset {offset} is past the end of the file ({total} lines)."));
@@ -72,7 +78,8 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
         int last = offset - 1;
         for (int i = offset - 1; i < total && i < offset - 1 + limit; i++)
         {
-            string line = lines[i].Length > MaxLineLength ? lines[i][..MaxLineLength] + "..." : lines[i];
+            string text = page[i - (offset - 1)];
+            string line = text.Length > MaxLineLength ? text[..MaxLineLength] + "..." : text;
             string numbered = $"{i + 1}: {line}\n";
             if (output.Length + numbered.Length > maxBytes && output.Length > 0) break;
             output.Append(numbered);
@@ -83,6 +90,9 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
             : $"\n(End of file - total {total} lines)");
         return Task.FromResult(new ToolResult(output.ToString()));
     }
+
+    /// <summary>How much of an image file is enough to read its size.</summary>
+    const int HeaderBytes = 256 * 1024;
 
     /// <summary>The image type of a file by its extension, or null when it isn't one of the image files read returns.</summary>
     public static string? ImageMimeType(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
@@ -96,10 +106,17 @@ public sealed class ReadTool(FileReadTracker tracker, int maxBytes) : ITool, IPa
     /// </summary>
     static ToolResult ReadImage(string path, string mime, ToolContext context)
     {
-        var data = File.ReadAllBytes(path);
-        var image = data.LongLength > ToolImage.MaxSendBytes
-            ? new ToolImage(path, mime, ToolImage.Dimensions(data).Width, ToolImage.Dimensions(data).Height, data.LongLength)
-            : ToolImage.Save(data, mime, context.SessionLogDir, context.CallId, 1);
+        long length = new FileInfo(path).Length;
+        ToolImage image;
+        if (length > ToolImage.MaxSendBytes)
+        {
+            // Too big to send: only the start is read, which holds the size.
+            var head = new byte[Math.Min(length, HeaderBytes)];
+            using (var stream = File.OpenRead(path)) stream.ReadExactly(head);
+            var (width, height) = ToolImage.Dimensions(head);
+            image = new ToolImage(path, mime, width, height, length);
+        }
+        else image = ToolImage.Save(File.ReadAllBytes(path), mime, context.SessionLogDir, context.CallId, 1);
         string note = image.TooLargeToSend
             ? $"Image file {path} ({image.Bytes / (1024.0 * 1024.0):0.0} MB) is over the {ToolImage.MaxSendBytes / (1024 * 1024)} MB limit, so it is not sent."
             : $"Image file {path} ({image.Size}).";

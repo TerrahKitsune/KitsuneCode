@@ -187,4 +187,51 @@ public class HookTests
         public Task<ToolResult> ExecuteAsync(System.Text.Json.JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
             Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
     }
+
+    [Theory]
+    [InlineData("echo 'not json'", "isn't JSON")]
+    [InlineData("sleep 30", "timed out")]
+    public async Task A_PreToolUse_hook_that_cannot_decide_blocks_the_call(string body, string reason)
+    {
+        using var h = Harness(h => $$"""
+            { "PreToolUse": [ { "command": {{Json(Script(h, "pre", body))}}, "timeoutMs": 500 } ] }
+            """);
+        h.Provider.ToolCall("echo", """{"text":"hi"}""").Text("ok");
+        using var session = h.NewSession("hooked");
+        await session.RunAsync("go", CancellationToken.None);
+
+        var call = h.Store.Messages(session.Id)[1].ToolCalls.Single();
+        Assert.Equal(Core.Conversation.ToolStatus.Denied, call.Status);
+        Assert.Contains(reason, call.Output);
+    }
+
+    [Fact]
+    public async Task A_PreToolUse_hook_that_cannot_start_blocks_the_call_but_other_hooks_that_cannot_start_do_not()
+    {
+        using var h = Harness(h => """
+            { "PreToolUse": [ { "command": "\"C:/no/such/program.exe\"" } ], "PostToolUse": [ { "command": "\"C:/no/such/program.exe\"" } ] }
+            """);
+        h.Provider.ToolCall("echo", """{"text":"hi"}""").Text("ok");
+        using var session = h.NewSession("hooked");
+        await session.RunAsync("go", CancellationToken.None);
+
+        var call = h.Store.Messages(session.Id)[1].ToolCalls.Single();
+        Assert.Equal(Core.Conversation.ToolStatus.Denied, call.Status);
+        Assert.Contains("could not start", call.Output);
+    }
+
+    [Fact]
+    public async Task A_hook_that_writes_a_decision_of_the_wrong_kind_says_nothing_instead_of_failing_the_run()
+    {
+        using var h = Harness(h => $$"""
+            { "PostToolUse": [ { "command": {{Json(Script(h, "post", "echo '{\"decision\": true, \"hookSpecificOutput\": {\"additionalContext\": 5}}'"))}} } ] }
+            """);
+        h.Provider.ToolCall("echo", """{"text":"hi"}""").Text("ok");
+        using var session = h.NewSession("hooked");
+
+        var result = await session.RunAsync("go", CancellationToken.None);
+
+        Assert.Equal("stop", result.Finish);
+        Assert.Equal("echo: hi", h.Store.Messages(session.Id)[1].ToolCalls.Single().Output);
+    }
 }

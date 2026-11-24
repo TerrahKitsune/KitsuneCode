@@ -13,6 +13,9 @@ public static partial class ToolPaths
     public static string Resolve(string path, string workingFolder)
     {
         path = path.Trim();
+        // C:file means the current folder of drive C of this process, which is nothing the model or the user can see.
+        if (OperatingSystem.IsWindows() && DriveRelative().IsMatch(path))
+            throw new ArgumentException($"{path} is relative to a drive's current folder; write C:\\file or a path from the working folder.");
         if (OperatingSystem.IsWindows() && MsysDrive().Match(path) is { Success: true } m)
             path = $"{char.ToUpperInvariant(m.Groups[1].Value[0])}:\\{m.Groups[2].Value}";
         // Git Bash's /tmp is the temp folder; a file written there by a command is read back through the same name.
@@ -35,8 +38,9 @@ public static partial class ToolPaths
     /// <summary>Whether <paramref name="path"/> is <paramref name="folder"/> or under it, after following links.</summary>
     public static bool IsInside(string path, string folder)
     {
-        string full = Path.TrimEndingDirectorySeparator(RealPath(path));
-        string root = Path.TrimEndingDirectorySeparator(RealPath(folder));
+        if (RealPath(path) is not { } real || RealPath(folder) is not { } realFolder) return false;
+        string full = Path.TrimEndingDirectorySeparator(real);
+        string root = Path.TrimEndingDirectorySeparator(realFolder);
         // A drive root keeps its separator ("C:\"), so it is the prefix as it is.
         string prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
         var comparison = PathComparison;
@@ -69,8 +73,11 @@ public static partial class ToolPaths
     /// <summary>Paths are case-insensitive on Windows and case-sensitive elsewhere.</summary>
     public static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    /// <summary>The full path with every junction or symbolic link along it resolved, as far as the path exists.</summary>
-    public static string RealPath(string path)
+    /// <summary>
+    /// The full path with every junction or symbolic link along it resolved, as far as the path exists; null when a link on it can't be resolved
+    /// (a loop, an unreadable target), which is not a path anyone can say is inside a folder.
+    /// </summary>
+    public static string? RealPath(string path)
     {
         string full = Path.GetFullPath(path);
         string? root = Path.GetPathRoot(full);
@@ -87,7 +94,7 @@ public static partial class ToolPaths
                 if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
                     next = target.FullName;
             }
-            catch (IOException) { }
+            catch (IOException) { return null; }
             current = next;
         }
         return current;
@@ -101,17 +108,39 @@ public static partial class ToolPaths
     };
 
     /// <summary>
-    /// The skipped folders the user named after all: those on the <paramref name="root"/> path and the literal segments of the glob
-    /// <paramref name="patterns"/> (<c>public/vendor/*.js</c> names <c>vendor</c>). Searching inside a folder you name is never refused.
+    /// The skipped folders a search was told to include by name in its glob patterns: <c>public/vendor/*.js</c> names the <c>vendor</c> of <c>public</c>,
+    /// <c>**/vendor/**</c> and <c>vendor</c> name it at any depth. Where the search starts is its own business: a project that lives under a folder
+    /// called <c>build</c> does not make every <c>build</c> in it searched.
     /// </summary>
-    public static HashSet<string> NamedFolders(string root, params string?[] patterns)
+    public sealed class NamedFolders
     {
-        var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var segment in root.Split('\\', '/')) if (IgnoredFolders.Contains(segment)) named.Add(segment);
-        foreach (var pattern in patterns)
-            foreach (var segment in (pattern ?? "").Split('\\', '/'))
-                if (IgnoredFolders.Contains(segment)) named.Add(segment);
-        return named;
+        readonly HashSet<string> _anywhere = new(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> _anchored = new(StringComparer.OrdinalIgnoreCase);
+
+        public static NamedFolders From(params string?[] patterns)
+        {
+            var named = new NamedFolders();
+            foreach (var pattern in patterns)
+            {
+                var segments = (pattern ?? "").Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).Where(s => s != ".").ToList();
+                bool anchored = segments.Count > 1;
+                var prefix = new List<string>();
+                foreach (var segment in segments)
+                {
+                    if (segment == "**" || segment.AsSpan().IndexOfAny("*?[{") >= 0) { anchored = false; continue; }
+                    if (IgnoredFolders.Contains(segment))
+                    {
+                        if (anchored) named._anchored.Add(string.Join('/', prefix.Append(segment)));
+                        else named._anywhere.Add(segment);
+                    }
+                    prefix.Add(segment);
+                }
+            }
+            return named;
+        }
+
+        /// <summary>Whether the folder with this path from the search root (forward slashes) and this name was named.</summary>
+        public bool Includes(string relativePath, string name) => _anywhere.Contains(name) || _anchored.Contains(relativePath);
     }
 
     /// <summary>The line that tells the model which folders a search left out, or empty when it left none out.</summary>
@@ -122,16 +151,17 @@ public static partial class ToolPaths
     }
 
     /// <summary>
-    /// Files under <paramref name="root"/>, skipping <see cref="IgnoredFolders"/> (except those in <paramref name="named"/>) and unreadable
+    /// Files under <paramref name="root"/>, skipping <see cref="IgnoredFolders"/> (except those <paramref name="named"/>) and unreadable
     /// folders. The names of the skipped folders are added to <paramref name="skipped"/> as the walk meets them.
     /// </summary>
-    public static IEnumerable<string> Files(string root, Func<string, bool>? skipFolder = null, ISet<string>? named = null, ICollection<string>? skipped = null)
+    public static IEnumerable<string> Files(string root, Func<string, bool>? skipFolder = null, NamedFolders? named = null, ICollection<string>? skipped = null, CancellationToken cancellationToken = default)
     {
         var pending = new Stack<string>();
         pending.Push(root);
         var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
         while (pending.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string dir = pending.Pop();
             IEnumerable<string> files, dirs;
             try
@@ -144,7 +174,7 @@ public static partial class ToolPaths
             foreach (var sub in dirs.Reverse())
             {
                 string name = Path.GetFileName(sub);
-                if (IgnoredFolders.Contains(name) && named?.Contains(name) != true) skipped?.Add(name);
+                if (IgnoredFolders.Contains(name) && named?.Includes(Relative(root, sub), name) != true) skipped?.Add(name);
                 else if (skipFolder?.Invoke(sub) != true) pending.Push(sub);
             }
         }
@@ -182,13 +212,14 @@ public static partial class ToolPaths
                 case '[':
                     int close = pattern.IndexOf(']', i + 1);
                     if (close < 0) { regex.Append(@"\["); break; }
-                    regex.Append('[').Append(pattern[(i + 1)..close].Replace("!", "^").Replace(@"\", @"\\")).Append(']');
+                    string set = pattern[(i + 1)..close].Replace(@"\", @"\\");
+                    regex.Append('[').Append(set.StartsWith('!') ? "^" + set[1..] : set).Append(']'); // only a leading ! negates
                     i = close;
                     break;
                 default: regex.Append(Regex.Escape(c.ToString())); break;
             }
         }
-        return new Regex(regex.Append('$').ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return new Regex(regex.Append('$').ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
     }
 
     /// <summary>Whether the first bytes look like a binary file.</summary>
@@ -206,6 +237,9 @@ public static partial class ToolPaths
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
+
+    [GeneratedRegex(@"^[A-Za-z]:(?![\\/])")]
+    private static partial Regex DriveRelative();
 
     [GeneratedRegex("^/tmp(?:/|$)")]
     private static partial Regex MsysTmp();

@@ -117,25 +117,33 @@ public static partial class ShellRunner
 
         readonly StringBuilder _head = new();
         readonly StringBuilder _tail = new();
-        long _dropped;
+        const long SpillLimit = 200_000_000;
+        long _dropped, _spilled;
         StreamWriter? _spill;
+        bool _spillStarted, _spillStopped;
+        string? _spillNote;
 
         public void Append(ReadOnlySpan<char> chars)
         {
             lock (_head)
             {
-                _spill?.Write(chars);
-                if (_spill is null && _head.Length + chars.Length <= MemoryLimit && _tail.Length == 0)
+                WriteToSpill(chars);
+                if (!_spillStarted && _head.Length + chars.Length <= MemoryLimit && _tail.Length == 0)
                 {
                     _head.Append(chars);
                     return;
                 }
-                if (_spill is null && spillPath is not null)
+                if (!_spillStarted && !_spillStopped && spillPath is not null)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(spillPath)!);
-                    _spill = new StreamWriter(spillPath, false, new UTF8Encoding(false));
-                    _spill.Write(_head.ToString());
-                    _spill.Write(chars);
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(spillPath)!);
+                        _spill = new StreamWriter(spillPath, false, new UTF8Encoding(false));
+                        _spillStarted = true;
+                        WriteToSpill(_head.ToString());
+                        WriteToSpill(chars);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StopSpill($"it could not be saved ({e.GetType().Name})"); }
                 }
                 if (_head.Length > Keep)
                 {
@@ -152,8 +160,28 @@ public static partial class ShellRunner
             }
         }
 
-        /// <summary>The file holding the whole output, once it has outgrown memory.</summary>
-        public string? SpilledTo { get { lock (_head) return _spill is null ? null : spillPath; } }
+        /// <summary>
+        /// Writes to the spill file. A file that can't be written, or has grown past <see cref="SpillLimit"/>, is given up: the command goes on
+        /// (a reader that stopped would leave it blocked on a full pipe until its timeout) and the output says so.
+        /// </summary>
+        void WriteToSpill(ReadOnlySpan<char> chars)
+        {
+            if (_spill is null) return;
+            if (_spilled + chars.Length > SpillLimit) { StopSpill($"the file stops at {SpillLimit / 1_000_000} million characters"); return; }
+            try { _spill.Write(chars); _spilled += chars.Length; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StopSpill($"it could not be written ({e.GetType().Name})"); }
+        }
+
+        void StopSpill(string why)
+        {
+            _spillNote = why;
+            _spillStopped = true;
+            try { _spill?.Dispose(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            _spill = null;
+        }
+
+        /// <summary>The file holding the output, once it has outgrown memory.</summary>
+        public string? SpilledTo { get { lock (_head) return _spillStarted ? spillPath : null; } }
 
         public override string ToString()
         {
@@ -161,7 +189,8 @@ public static partial class ShellRunner
             {
                 _spill?.Flush();
                 if (_dropped == 0) return (_head.ToString() + _tail).Replace("\r\n", "\n");
-                string where = spillPath is null ? "" : $"; the whole output is in {spillPath}";
+                string where = !_spillStarted ? (_spillNote is null ? "" : $"; {_spillNote}")
+                    : _spillNote is null ? $"; the whole output is in {spillPath}" : $"; the start of the output is in {spillPath} ({_spillNote})";
                 return $"{_head}\n\n… {_dropped} characters not kept{where} …\n\n{_tail}".Replace("\r\n", "\n");
             }
         }
