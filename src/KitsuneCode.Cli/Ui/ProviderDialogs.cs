@@ -1,6 +1,8 @@
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Providers;
 using Terminal.Gui.App;
+using Terminal.Gui.ViewBase;
+using Terminal.Gui.Views;
 
 namespace KitsuneCode.Cli.Ui;
 
@@ -148,54 +150,77 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
             if (string.IsNullOrWhiteSpace(key)) return null;
             key = key.Trim();
         }
-        string probe = Probe(provider);
-        string note = probe.Length > 0 ? probe + "\nLeave the values below blank to keep detecting them.\n" : "";
-        int? window = AskNumber($"{note}Context window in tokens (blank: unset):");
-        int? output = AskNumber("Output limit in tokens (blank: the default, 32768):");
-        string? vision = Dialogs.Ask(app, "Add model", "Takes images? yes / no (blank: unset, detected where the provider says):");
-        string? levels = Dialogs.Ask(app, "Add model", "Reasoning levels, comma separated, e.g. low,medium,high (blank: none):");
-        List<string> levelList = [.. (levels ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
-        string? effort = levelList.Count > 0 ? Dialogs.Ask(app, "Add model", $"Default level ({string.Join(", ", levelList)}; blank: the first):", levelList[0]) : null;
-        var entry = new ModelEntry(id, ContextWindow: window, MaxOutputTokens: output,
-            Vision: vision?.Trim().ToLowerInvariant() switch { "yes" or "y" => true, "no" or "n" => false, _ => null },
-            ReasoningLevels: levelList, ReasoningEffort: string.IsNullOrWhiteSpace(effort) ? null : effort.Trim());
+        var info = Probe(provider);
+        if (AskModelForm(id, info) is not { } entry) return null;
         if (!Try(() => _store.AddModel(provider, key, entry))) return null;
         say($"Added model {key}.");
         return key;
     }
 
-    int? AskNumber(string prompt)
+    /// <summary>
+    /// One form for what can't be known from the list: context window, output limit, vision, reasoning levels and their default. What the
+    /// server reports is shown beside the field, which stays blank (blank keeps detecting it). Values are checked as <see cref="ModelForm"/>
+    /// says and the errors are shown next to their fields. Add with nothing typed is valid; null when cancelled.
+    /// </summary>
+    ModelEntry? AskModelForm(string id, LoadedModelInfo? info)
     {
-        while (true)
+        string?[] hints =
+        [
+            info?.ContextWindow is { } window ? $"detected: {window} per slot" : null,
+            null,
+            info?.Vision is { } sees ? (sees ? "detected: takes images" : "detected: no images") : null,
+            null, null,
+        ];
+        string[] names = ["Context window (tokens)", "Output limit (tokens)", "Takes images (yes / no)", "Reasoning levels (a,b,c)", "Default level"];
+        string[] keys = [ModelForm.Context, ModelForm.Output, ModelForm.Vision, ModelForm.Levels, ModelForm.Effort];
+        ModelEntry? result = null;
+        using var dialog = new Dialog { Title = $"Add model {id}", Width = Dim.Percent(85), Height = 16 };
+        dialog.Add(new Label { Text = "All optional: blank keeps what kc detects, or the default.", X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier });
+        var fields = new TextField[5];
+        var errors = new Label[5];
+        for (int i = 0; i < 5; i++)
         {
-            string? text = Dialogs.Ask(app, "Add model", prompt);
-            if (string.IsNullOrWhiteSpace(text)) return null;
-            if (int.TryParse(text.Trim(), out int n) && n > 0) return n;
-            prompt = "A whole number above 0, or blank:";
+            int y = 2 + i * 2;
+            dialog.Add(new Label { Text = names[i] + (hints[i] is { } hint ? $"  [{hint}]" : ""), X = 0, Y = y, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier });
+            fields[i] = new TextField { X = 2, Y = y + 1, Width = 24 };
+            errors[i] = new Label { Text = "", X = 28, Y = y + 1, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
+            dialog.Add(fields[i], errors[i]);
         }
+        var add = new Button { Text = "Add", IsDefault = true };
+        add.Accepting += (_, e) =>
+        {
+            e.Handled = true;
+            var check = ModelForm.Check(id, fields[0].Text, fields[1].Text, fields[2].Text, fields[3].Text, fields[4].Text);
+            for (int i = 0; i < 5; i++) errors[i].Text = check.Errors.GetValueOrDefault(keys[i], "");
+            if (!check.Valid) return;
+            result = check.Entry;
+            dialog.RequestStop();
+        };
+        var cancel = new Button { Text = "Cancel" };
+        cancel.Accepting += (_, e) => { e.Handled = true; dialog.RequestStop(); };
+        dialog.AddButton(add);
+        dialog.AddButton(cancel);
+        fields[0].SetFocus();
+        app.Run(dialog);
+        return result;
     }
 
-    /// <summary>What the provider's server says about its loaded model (llama.cpp's <c>/props</c>), as a line; empty when it says nothing. Asked off the UI thread, 5 s at most.</summary>
-    string Probe(string provider)
+    /// <summary>What the provider's server says about its loaded model (llama.cpp's <c>/props</c>); null when it says nothing. Asked off the UI thread, 5 s at most.</summary>
+    LoadedModelInfo? Probe(string provider)
     {
         var config = ConfigLoader.Load(paths);
-        if (new ProviderFactory(() => config.App, http).For(provider) is not ILoadedModelLookup lookup) return "";
-        var (finished, text) = Dialogs.Wait(app, provider, "Asking the server what it has loaded… (Esc skips)", async ct =>
+        if (new ProviderFactory(() => config.App, http).For(provider) is not ILoadedModelLookup lookup) return null;
+        var (finished, info) = Dialogs.Wait(app, provider, "Asking the server what it has loaded… (Esc skips)", async ct =>
         {
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                var info = await lookup.LoadedModelAsync(timeout.Token, askSlots: true).ConfigureAwait(false);
-                var facts = new List<string>();
-                if (!string.IsNullOrWhiteSpace(info.Name)) facts.Add($"loaded: {info.Name}");
-                if (info.ContextWindow is { } context) facts.Add($"context {context} per slot");
-                if (info.Vision is { } vision) facts.Add(vision ? "takes images" : "no images");
-                return facts.Count == 0 ? "" : "The server reports " + string.Join(", ", facts) + ".";
+                return await lookup.LoadedModelAsync(timeout.Token, askSlots: true).ConfigureAwait(false);
             }
-            catch (Exception e) when (e is not OutOfMemoryException) { return ""; }
+            catch (Exception e) when (e is not OutOfMemoryException) { return null; }
         });
-        return finished ? text ?? "" : "";
+        return finished ? info : null;
     }
 
     // ---- first run
