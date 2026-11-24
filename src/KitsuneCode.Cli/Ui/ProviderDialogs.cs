@@ -115,10 +115,12 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         }
     }
 
+    /// <summary>The provider's model list, fetched off the UI thread with a "listing models…" dialog; Esc cancels it.</summary>
     ModelList FetchList(string provider)
     {
         var config = ConfigLoader.Load(paths).App.Providers[provider];
-        return ModelLister.ListAsync(http, config, CancellationToken.None).GetAwaiter().GetResult();
+        var (finished, list) = Dialogs.Wait(app, provider, "Listing models… (Esc cancels)", ct => ModelLister.ListAsync(http, config, ct));
+        return finished && list is not null ? list : new ModelList(null, "cancelled");
     }
 
     void ShowList(string provider)
@@ -164,22 +166,27 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         }
     }
 
-    /// <summary>What the provider's server says about its loaded model (llama.cpp's <c>/props</c>), as a line; empty when it says nothing.</summary>
+    /// <summary>What the provider's server says about its loaded model (llama.cpp's <c>/props</c>), as a line; empty when it says nothing. Asked off the UI thread, 5 s at most.</summary>
     string Probe(string provider)
     {
-        try
+        var config = ConfigLoader.Load(paths);
+        if (new ProviderFactory(() => config.App, http).For(provider) is not ILoadedModelLookup lookup) return "";
+        var (finished, text) = Dialogs.Wait(app, provider, "Asking the server what it has loaded… (Esc skips)", async ct =>
         {
-            var config = ConfigLoader.Load(paths);
-            if (new ProviderFactory(() => config.App, http).For(provider) is not ILoadedModelLookup lookup) return "";
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var info = lookup.LoadedModelAsync(timeout.Token, askSlots: true).GetAwaiter().GetResult();
-            var facts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(info.Name)) facts.Add($"loaded: {info.Name}");
-            if (info.ContextWindow is { } context) facts.Add($"context {context} per slot");
-            if (info.Vision is { } vision) facts.Add(vision ? "takes images" : "no images");
-            return facts.Count == 0 ? "" : "The server reports " + string.Join(", ", facts) + ".";
-        }
-        catch (Exception e) when (e is not OutOfMemoryException) { return ""; }
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                var info = await lookup.LoadedModelAsync(timeout.Token, askSlots: true).ConfigureAwait(false);
+                var facts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(info.Name)) facts.Add($"loaded: {info.Name}");
+                if (info.ContextWindow is { } context) facts.Add($"context {context} per slot");
+                if (info.Vision is { } vision) facts.Add(vision ? "takes images" : "no images");
+                return facts.Count == 0 ? "" : "The server reports " + string.Join(", ", facts) + ".";
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { return ""; }
+        });
+        return finished ? text ?? "" : "";
     }
 
     // ---- first run

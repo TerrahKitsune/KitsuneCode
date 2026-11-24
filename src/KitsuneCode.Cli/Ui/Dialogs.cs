@@ -100,6 +100,39 @@ static class Dialogs
         public void Dispose() => action();
     }
 
+    /// <summary>
+    /// Runs <paramref name="work"/> off the UI thread while a small dialog says <paramref name="message"/>; Esc or Cancel closes it and cancels
+    /// the work. Returns whether it finished, and its result. The UI thread never waits on the task: a UI-thread timer polls it, as the
+    /// children line does (blocking on a task whose continuation is posted back to the UI thread is a deadlock).
+    /// </summary>
+    public static (bool Finished, T? Value) Wait<T>(IApplication app, string title, string message, Func<CancellationToken, Task<T>> work)
+    {
+        using var cancel = new CancellationTokenSource();
+        var task = Task.Run(() => work(cancel.Token), CancellationToken.None);
+        bool closed = false;
+        using var dialog = new Dialog { Title = title, Width = Dim.Percent(50), Height = 6 };
+        dialog.Add(new Label { Text = message, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier });
+        var stop = new Button { Text = "Cancel (Esc)" };
+        stop.Accepting += (_, e) => { e.Handled = true; dialog.RequestStop(); };
+        dialog.AddButton(stop);
+        app.AddTimeout(TimeSpan.FromMilliseconds(100), () =>
+        {
+            if (closed) return false;
+            if (!task.IsCompleted) return true;
+            dialog.RequestStop();
+            return false;
+        });
+        app.Run(dialog);
+        closed = true;
+        if (!task.IsCompleted)
+        {
+            cancel.Cancel();
+            return (false, default);
+        }
+        // The task is complete, so reading it doesn't wait; a failed one counts as not finished.
+        return task.IsCompletedSuccessfully ? (true, task.Result) : (false, default);
+    }
+
     /// <summary>A question with buttons; the index of the button chosen, or null for Esc.</summary>
     public static int? Choose(IApplication app, string title, string message, params string[] buttons) =>
         MessageBox.Query(app, title, message, buttons);

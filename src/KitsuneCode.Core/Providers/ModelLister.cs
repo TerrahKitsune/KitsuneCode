@@ -30,9 +30,9 @@ public static class ModelLister
                 else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
             }
             if (provider.Type == ProviderType.Anthropic) request.Headers.Add("anthropic-version", "2023-06-01");
-            using var response = await http.SendAsync(request, timeout.Token);
+            using var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) return new ModelList(null, $"HTTP {(int)response.StatusCode}");
-            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false));
             if (!json.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return new ModelList(null, "the answer has no model list");
             var ids = data.EnumerateArray().Select(m => m.TryGetProperty("id", out var id) ? id.GetString() : null).OfType<string>().Order(StringComparer.Ordinal).ToList();
             return new ModelList(ids, null);
@@ -40,7 +40,7 @@ public static class ModelLister
         catch (SecretException e) { return new ModelList(null, e.Message); }
         catch (Exception e) when (e is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
-            return new ModelList(null, e is OperationCanceledException ? "no answer in 15 s" : e.GetType().Name);
+            return new ModelList(null, e is OperationCanceledException ? "timed out" : e.GetType().Name);
         }
     }
 }
