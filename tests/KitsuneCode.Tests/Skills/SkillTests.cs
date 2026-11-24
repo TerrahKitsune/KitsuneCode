@@ -104,13 +104,17 @@ public class SkillTests
     [Fact]
     public async Task Skill_folders_are_not_writable_through_the_exception()
     {
-        using var dir = new TempDir();
-        string folder = SkillsFolder(dir);
+        // The temp folder is free for every tool, so the skills folder sits outside it for this test.
+        string folder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "kc-skilltest-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+        try
+        {
         var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "write": "allow" }, "externalPaths": "deny" }""", ConfigLoader.JsonOptions)!;
         var box = new GatedToolBox(agent, () => [new Core.Tools.BuiltIn.WriteTool(new Core.Tools.BuiltIn.FileReadTracker())], new SessionPermissions(), new DenyingPermissionPrompt(), null, [folder]);
         using var work = new TempDir();
         var context = new ToolContext { SessionId = "s", WorkingFolder = work.Path, SessionLogDir = work.Combine("log"), CallId = "c" };
         var result = await box.RunAsync("write", JsonSerializer.SerializeToElement(new { filePath = Path.Combine(folder, "x.txt"), content = "x" }), context, CancellationToken.None);
         Assert.True(result.Denied);
+        }
+        finally { Directory.Delete(folder, true); }
     }
 }

@@ -40,7 +40,7 @@ public static partial class BashPathGuard
             for (int i = 0; i < tokens.Count; i++)
             {
                 string token = tokens[i];
-                if (RedirectOperator().IsMatch(token))
+                if (IsRedirect(token))
                 {
                     // A target that is a substitution was split off the segment by the separators.
                     if (i + 1 == tokens.Count) { unresolvable.Add("a substitution"); continue; }
@@ -98,13 +98,48 @@ public static partial class BashPathGuard
     static string ExpandHome(string value, string home) =>
         HomeForm().Match(value) is { Success: true } m ? home + value[m.Length..] : value;
 
-    static List<string> Tokens(string segment) => [.. TokenPattern().Matches(segment).Select(m => m.Value.Replace("\"", "").Replace("'", "")).Where(t => t.Length > 0)];
+    /// <summary>
+    /// The words of a segment, split at whitespace, with redirect operators (<c>&gt;</c>, <c>2&gt;&gt;</c>, <c>&gt;|</c>) as words of their
+    /// own. A <c>&gt;</c> inside quotes is part of its word, not a redirect. Quotes are dropped and a quoted string still
+    /// splits at its spaces, so the path scan sees every word whatever it is quoted in.
+    /// </summary>
+    /// <summary>Marks a word as a redirect operator, so a quoted ">" is never taken for one.</summary>
+    const char RedirectMark = (char)1;
 
-    [GeneratedRegex(@"\d*>>?\|?|[^\s>]+")]
-    private static partial Regex TokenPattern();
+    static bool IsRedirect(string token) => token.Length > 0 && token[0] == RedirectMark;
 
-    [GeneratedRegex(@"^\d*>>?\|?$")]
-    private static partial Regex RedirectOperator();
+    static List<string> Tokens(string segment)
+    {
+        var tokens = new List<string>();
+        var word = new System.Text.StringBuilder();
+        char quote = '\0';
+        void Flush() { if (word.Length > 0) tokens.Add(word.ToString()); word.Clear(); }
+        for (int i = 0; i < segment.Length; i++)
+        {
+            char c = segment[i];
+            if (quote != '\0')
+            {
+                if (c == quote) quote = '\0';
+                else if (char.IsWhiteSpace(c)) Flush();
+                else word.Append(c);
+                continue;
+            }
+            if (c is '\'' or '"') { quote = c; continue; }
+            if (char.IsWhiteSpace(c)) { Flush(); continue; }
+            if (c != '>') { word.Append(c); continue; }
+
+            // An operator keeps the file descriptor digits in front of it (2>), unless they end a longer word.
+            string digits = word.Length > 0 && word.ToString().All(char.IsAsciiDigit) ? word.ToString() : "";
+            if (digits.Length > 0) word.Clear();
+            Flush();
+            var op = new System.Text.StringBuilder().Append(RedirectMark).Append(digits).Append('>');
+            if (i + 1 < segment.Length && segment[i + 1] == '>') { op.Append('>'); i++; }
+            if (i + 1 < segment.Length && segment[i + 1] == '|') { op.Append('|'); i++; }
+            tokens.Add(op.ToString());
+        }
+        Flush();
+        return tokens;
+    }
 
     [GeneratedRegex(@"^(?:~|\$HOME|\$\{HOME\}|\$USERPROFILE|\$\{USERPROFILE\}|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%)(?=$|[\\/])", RegexOptions.IgnoreCase)]
     private static partial Regex HomeForm();

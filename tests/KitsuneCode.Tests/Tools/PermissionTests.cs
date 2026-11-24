@@ -292,26 +292,101 @@ public class PermissionTests
         var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "deny"));
         using (dir)
         {
-            string parent = Path.GetDirectoryName(dir.Path)!;
+            // The temp folder is free, so the outside folder is the drive root.
+            string parent = Path.GetPathRoot(dir.Path)!;
             var outside = await box.RunAsync("bash", Args(new { command = "ls", workdir = parent }), context, CancellationToken.None);
             Assert.True(outside.Denied);
             Assert.Contains(parent, outside.Output);
-            Assert.True((await box.RunAsync("bash", Args(new { command = "ls", workdir = ".." }), context, CancellationToken.None)).Denied);
             Directory.CreateDirectory(dir.Combine("sub"));
             Assert.False((await box.RunAsync("bash", Args(new { command = "ls", workdir = "sub" }), context, CancellationToken.None)).Denied);
         }
     }
 
     [Fact]
-    public async Task A_redirect_to_an_unresolvable_target_asks_even_when_externalPaths_allows()
+    public void A_curl_format_string_with_an_arrow_is_not_a_redirect()
     {
-        var prompt = new ScriptedPrompt(PermissionAnswer.Deny);
-        var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "allow"), prompt);
+        // The path scan is quote-blind, so the lone "/" in the string may still count as a path; only the redirect matters here.
+        Assert.Empty(Scan("curl -s -o /dev/null -w \"GET / -> %{http_code} (%{content_type})\n\" http://127.0.0.1:8765/").Unresolvable);
+    }
+
+    [Theory]
+    [InlineData("echo \"x > y\"")]
+    [InlineData("echo 'x>y'")]
+    [InlineData("curl -w \"a -> b\" http://x/")]
+    public void A_greater_than_sign_inside_quotes_is_not_a_redirect(string command)
+    {
+        var scan = Scan(command);
+        Assert.Empty(scan.Unresolvable);
+        Assert.Empty(scan.Outside);
+    }
+
+    [Fact]
+    public void A_quoted_path_is_still_scanned_and_a_real_redirect_next_to_quotes_is_found()
+    {
+        OnlyOn.Windows();
+        Assert.Equal(@"C:\x\a", Assert.Single(Scan("echo \"hi\" > 'C:/x/a'").Outside));
+        Assert.Equal(@"C:\x\a", Assert.Single(Scan("echo \"C:/x/a\"").Outside));
+        Assert.Empty(Scan("echo hi > out.txt 2>&1").Outside);
+    }
+
+    [Theory]
+    [InlineData("ask", true)]
+    [InlineData("allow", false)]
+    [InlineData("deny", false)]
+    public async Task A_redirect_that_cannot_be_checked_follows_externalPaths(string externalPaths, bool asks)
+    {
+        var prompt = new ScriptedPrompt(PermissionAnswer.AllowOnce);
+        var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: externalPaths), prompt);
         using (dir)
         {
-            Assert.True((await box.RunAsync("bash", Bash("echo x > $OUT"), context, CancellationToken.None)).Denied);
-            Assert.Contains("can't be checked: $OUT", Assert.Single(prompt.Asked).Reason);
+            var result = await box.RunAsync("bash", Bash("echo x > $KC_TEST_UNSET_TARGET"), context, CancellationToken.None);
+            Assert.Equal(asks ? 1 : 0, prompt.Asked.Count);
+            Assert.Equal(externalPaths == "deny", result.Denied);
         }
+    }
+
+    [Fact]
+    public async Task A_redirect_inside_the_working_folder_stays_allowed_under_deny()
+    {
+        var (box, context, dir) = Box(Agent("""{ "bash": { "default": "allow" } }""", externalPaths: "deny"));
+        using (dir) Assert.False((await box.RunAsync("bash", Bash("echo x > out.txt"), context, CancellationToken.None)).Denied);
+    }
+
+    ToolContext OutsideTempContext(ToolContext context) =>
+        new() { SessionId = context.SessionId, WorkingFolder = AppContext.BaseDirectory, SessionLogDir = context.SessionLogDir, CallId = context.CallId };
+
+    [Fact]
+    public async Task The_temp_folder_is_free_for_the_file_tools_with_externalPaths_ask_and_a_lookalike_is_not()
+    {
+        var prompt = new ScriptedPrompt();
+        var (box, context, dir) = Box(Agent("""{ "write": "allow", "read": "allow" }""", externalPaths: "ask"), prompt);
+        using (dir)
+        {
+            var work = OutsideTempContext(context);
+            string file = Path.Combine(Core.Tools.BuiltIn.ToolPaths.TempFolder, "kc-tests", "free-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            try
+            {
+                Assert.False((await box.RunAsync("write", Args(new { filePath = file, content = "hi" }), work, CancellationToken.None)).IsError);
+                Assert.Contains("hi", (await box.RunAsync("read", Args(new { filePath = file }), work, CancellationToken.None)).Output);
+                Assert.Empty(prompt.Asked);
+            }
+            finally { File.Delete(file); }
+
+            var (strict, _, strictDir) = Box(Agent("""{ "read": "allow" }""", externalPaths: "deny"));
+            using (strictDir)
+            {
+                string lookalike = Path.TrimEndingDirectorySeparator(Core.Tools.BuiltIn.ToolPaths.TempFolder) + "-not" + Path.DirectorySeparatorChar + "f.txt";
+                Assert.True((await strict.RunAsync("read", Args(new { filePath = lookalike }), work, CancellationToken.None)).Denied);
+            }
+        }
+    }
+
+    [Fact]
+    public void Git_Bash_mkdir_in_tmp_is_inside()
+    {
+        OnlyOn.Windows();
+        Assert.Empty(Scan("mkdir -p /tmp/x").Outside);
     }
 
     [Fact]
@@ -352,11 +427,20 @@ public class PermissionTests
         using (dir)
         {
             context = new ToolContext { SessionId = "s", WorkingFolder = Directory.CreateDirectory(dir.Combine("work")).FullName, SessionLogDir = dir.Combine("log"), CallId = "c1" };
-            string logged = dir.File("log/tool-output/x.txt", "full output");
-            Assert.False((await box.RunAsync("read", Args(new { filePath = logged }), context, CancellationToken.None)).IsError);
-            var written = await box.RunAsync("write", Args(new { filePath = dir.Combine("log", "planted.txt"), content = "x" }), context, CancellationToken.None);
-            Assert.Contains("outside the working folder", written.Output);
-            Assert.False(File.Exists(dir.Combine("log", "planted.txt")));
+            // The temp folder is free for every tool, so the log folder sits outside it for this test.
+            string logDir = Path.Combine(AppContext.BaseDirectory, "kc-logtest-" + Guid.NewGuid().ToString("N")[..8]);
+            context = new ToolContext { SessionId = "s", WorkingFolder = context.WorkingFolder, SessionLogDir = logDir, CallId = "c1" };
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(logDir, "tool-output"));
+                string logged = Path.Combine(logDir, "tool-output", "x.txt");
+                File.WriteAllText(logged, "full output");
+                Assert.False((await box.RunAsync("read", Args(new { filePath = logged }), context, CancellationToken.None)).IsError);
+                var written = await box.RunAsync("write", Args(new { filePath = Path.Combine(logDir, "planted.txt"), content = "x" }), context, CancellationToken.None);
+                Assert.Contains("outside the working folder", written.Output);
+                Assert.False(File.Exists(Path.Combine(logDir, "planted.txt")));
+            }
+            finally { Directory.Delete(logDir, true); }
         }
     }
 

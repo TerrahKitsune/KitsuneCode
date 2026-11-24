@@ -69,14 +69,14 @@ public sealed class GatedToolBox(
 
         string? workdir = tool is BashTool && ToolArgs.OptionalString(input, "workdir") is { } dir ? ResolveWorkdir(dir, context.WorkingFolder) : null;
         var scan = tool is BashTool bash && command is not null
-            ? BashPathGuard.Scan(command, context.WorkingFolder, Path.GetTempPath(), bash.Shell, workdir)
+            ? BashPathGuard.Scan(command, context.WorkingFolder, ToolPaths.TempFolder, bash.Shell, workdir)
             : BashPathScan.None;
         var outside = tool is IPathTool paths
             ? paths.Paths(input, context.WorkingFolder)
-                .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder)
+                .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder) && !ToolPaths.IsInside(p, ToolPaths.TempFolder)
                     && !(ReadsOnly(tool) && (ToolPaths.IsInside(p, context.SessionLogDir) || _readableFolders.Any(f => ToolPaths.IsInside(p, f))))).ToList()
             : [.. scan.Outside];
-        if (workdir is not null && !ToolPaths.IsInside(workdir, context.WorkingFolder) && !outside.Contains(workdir)) outside.Insert(0, workdir);
+        if (workdir is not null && !ToolPaths.IsInside(workdir, context.WorkingFolder) && !ToolPaths.IsInside(workdir, ToolPaths.TempFolder) && !outside.Contains(workdir)) outside.Insert(0, workdir);
         if (outside.Count > 0)
         {
             permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);
@@ -84,7 +84,8 @@ public sealed class GatedToolBox(
         }
         if (scan.Unresolvable.Count > 0)
         {
-            permission = PermissionRules.Stricter(permission, Permission.Ask);
+            // Not knowing where it writes means it might be outside the folder, which is what externalPaths governs.
+            permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);
             reason += $" (redirects to a target that can't be checked: {string.Join(", ", scan.Unresolvable)})";
         }
 

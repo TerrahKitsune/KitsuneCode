@@ -40,6 +40,9 @@ public static partial class ToolPaths
         return full.Equals(root, comparison) || full.StartsWith(prefix, comparison);
     }
 
+    /// <summary>The system temp folder: free for every tool and for bash, like the working folder (Git Bash's <c>/tmp</c> is this folder on Windows).</summary>
+    public static string TempFolder => Path.GetTempPath();
+
     /// <summary>Paths are case-insensitive on Windows and case-sensitive elsewhere.</summary>
     public static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 

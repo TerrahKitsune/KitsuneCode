@@ -34,6 +34,27 @@ public class FileToolTests : IDisposable
         Assert.StartsWith("File not found", (await Run(read, new { filePath = "missing.txt" })).Output);
     }
 
+    [Theory]
+    [InlineData("utf8", 0)]
+    [InlineData("utf16le", 1)]
+    [InlineData("utf16be", 2)]
+    [InlineData("utf32le", 3)]
+    public async Task Read_decodes_a_file_with_a_byte_order_mark_as_text(string name, int kind)
+    {
+        var encoding = kind switch
+        {
+            0 => new System.Text.UTF8Encoding(true),
+            1 => (System.Text.Encoding)new System.Text.UnicodeEncoding(false, true),
+            2 => new System.Text.UnicodeEncoding(true, true),
+            _ => new System.Text.UTF32Encoding(false, true),
+        };
+        byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes("first é\r\nsecond\r\n")];
+        File.WriteAllBytes(_dir.Combine(name + ".log"), bytes);
+        var result = await Run(new ReadTool(_tracker, 51200), new { filePath = name + ".log" });
+        Assert.False(result.IsError, result.Output);
+        Assert.StartsWith("1: first é\n2: second", result.Output);
+    }
+
     [Fact]
     public async Task Read_caps_long_lines_bytes_and_refuses_binary()
     {
