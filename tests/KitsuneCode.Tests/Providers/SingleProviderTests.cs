@@ -43,6 +43,19 @@ public class SingleProviderTests
     }
 
     [Fact]
+    public void Adding_a_single_provider_writes_its_connection_and_no_models()
+    {
+        using var h = new SessionHarness();
+
+        new ProviderStore(h.Paths).AddProvider("srv", ProviderType.Single, "http://127.0.0.1:9931/v1", "{env:KC_T_NONE}", null);
+
+        var file = JsonNode.Parse(File.ReadAllText(Path.Combine(h.Paths.ProvidersDir, "srv.json")))!.AsObject();
+        Assert.Equal("""{"connection":{"type":"single","baseUrl":"http://127.0.0.1:9931/v1","apiKey":"{env:KC_T_NONE}"}}""", file.ToJsonString());
+        Assert.True(ConfigLoader.Load(h.Paths).App.IsAvailable("srv/whatever"));
+        Assert.Throws<ProviderStoreException>(() => new ProviderStore(h.Paths).AddProvider("bare", ProviderType.Single, " ", null, null));
+    }
+
+    [Fact]
     public void Any_name_under_a_single_provider_stands_for_its_one_model_and_others_do_not()
     {
         using var h = Harness();

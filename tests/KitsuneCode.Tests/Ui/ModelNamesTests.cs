@@ -48,6 +48,28 @@ public class ModelNamesTests
     }
 
     [Fact]
+    public void A_single_providers_row_is_its_loaded_model_with_what_the_server_reported_or_offline()
+    {
+        using var dir = new TempDir();
+        dir.File("providers/llama.json", """{ "connection": { "type": "single", "baseUrl": "http://l/v1" } }""");
+        dir.File("providers/gone.json", """{ "connection": { "type": "single", "baseUrl": "http://g/v1" } }""");
+        dir.File("providers/o.json", """{ "connection": { "type": "openai", "baseUrl": "http://o/v1" }, "models": { "m": { "id": "m", "contextWindow": 4096 } } }""");
+        var app = ConfigLoader.Load(new KitsunePaths(dir.Path)).App;
+        app.ServerModels["llama"] = KitsuneCode.Core.Providers.SingleModel.From("llama", "C:/m/qwen3.8.gguf",
+            new KitsuneCode.Core.Providers.LoadedModelInfo("qwen3.8", true, 131072));
+
+        var order = ChatWindow.PickerOrder(app);
+
+        Assert.Equal(["gone/(offline)", "llama/qwen3.8", "o/m"], order);
+        Assert.Equal(
+        [
+            "gone/(offline)  not answering",
+            "llama/qwen3.8   ctx 131,072  out   none  images",
+            "o/m             ctx   4,096  out 32,768  images ?",
+        ], ChatWindow.ModelRows(app, order));
+    }
+
+    [Fact]
     public async Task Kc_sessions_writes_the_agent_and_the_full_model_name_joined_by_a_dot_as_utf8_even_when_captured()
     {
         using var h = new SessionHarness();

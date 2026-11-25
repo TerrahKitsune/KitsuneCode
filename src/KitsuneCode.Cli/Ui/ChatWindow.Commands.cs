@@ -4,6 +4,7 @@ using System.Text;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Export;
+using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Cli.Ui;
@@ -172,16 +173,18 @@ sealed partial class ChatWindow
         var rows = names.Select(name =>
         {
             var model = app.Find(name)!;
+            bool single = app.Providers[model.Provider].Type == ProviderType.Single;
             var (context, vision) = detected?.Invoke(name) ?? (null, null);
             vision ??= model.Vision ?? (app.Providers[model.Provider].Type == ProviderType.Anthropic ? true : null);
-            return (Name: name,
+            return (Name: name, Offline: model.IsOffline,
                 Context: (model.ContextWindow ?? context)?.ToString("N0", CultureInfo.InvariantCulture) ?? "?",
-                Output: model.MaxOutputTokens.ToString("N0", CultureInfo.InvariantCulture),
+                Output: model.NoOutputLimit ? "none" : model.MaxOutputTokens.ToString("N0", CultureInfo.InvariantCulture),
                 Images: vision switch { true => "images", false => "no images", null => "images ?" },
-                Id: model.Id != model.Key ? model.Id : "");
+                Id: !single && model.Id != model.Key ? model.Id : "");
         }).ToList();
         int name = rows.Max(r => r.Name.Length), context = rows.Max(r => r.Context.Length), output = rows.Max(r => r.Output.Length);
-        return [.. rows.Select(r => $"{r.Name.PadRight(name)}  ctx {r.Context.PadLeft(context)}  out {r.Output.PadLeft(output)}  {r.Images,-9}  {r.Id}".TrimEnd())];
+        return [.. rows.Select(r => r.Offline ? $"{r.Name.PadRight(name)}  not answering"
+            : $"{r.Name.PadRight(name)}  ctx {r.Context.PadLeft(context)}  out {r.Output.PadLeft(output)}  {r.Images,-9}  {r.Id}".TrimEnd())];
     }
 
     /// <summary>What the server said about the model in use, for the picker's row of it.</summary>
@@ -205,10 +208,11 @@ sealed partial class ChatWindow
         bool picked = name.Length == 0;
         if (picked)
         {
+            AskSingleProviders();
             var models = PickerOrder(_host.Config.App);
             if (models.Count == 0) { Notice("No enabled models. /providers adds or enables one."); return; }
             var pick = Dialogs.Pick(_app, "Model", "Enter switches (enabled models only). Esc closes.", ModelRows(_host.Config.App, models, DetectedForPicker),
-                selected: models.IndexOf(_host.Session!.Model.Name));
+                selected: models.FindIndex(m => _host.Config.App.SameModel(m, _host.Session!.Model.Name)));
             if (pick is null) { Notice(ModelSummary()); return; }
             name = models[pick.Value.Index];
         }
@@ -220,6 +224,18 @@ sealed partial class ChatWindow
             _host.Controller!.Execute(new SetEffort(levels[level.Index]));
         Notice(ModelSummary());
         UpdateInfo();
+    }
+
+    /// <summary>Asks the server of every <c>single</c> provider what it has loaded, so each picker row is current (a bounded wait; Esc skips it).</summary>
+    void AskSingleProviders()
+    {
+        var app = _host.Config.App;
+        if (!app.Providers.Values.Any(p => p.Type == ProviderType.Single)) return;
+        Dialogs.Wait(_app, "Model", "Asking the servers what they have loaded… (Esc skips)", async ct =>
+        {
+            await SingleModel.ProbeAllAsync(app, new ProviderFactory(app, _host.Http), ct);
+            return true;
+        });
     }
 
     void ManageProviders()

@@ -94,9 +94,10 @@ sealed partial class ChatWindow : Window
         _spinner.Style = new SpinnerStyle.Dots();
         _state.X = 2; _state.Y = Pos.AnchorEnd(1);
         _info.X = Pos.AnchorEnd(); _info.Y = Pos.AnchorEnd(1);
-        _agentName.X = Pos.Left(_info) - Pos.Func(_ => _agentName.Text.Length); _agentName.Y = Pos.AnchorEnd(1);
+        _modelName.X = Pos.Left(_info) - Pos.Func(_ => _modelName.Text.Length); _modelName.Y = Pos.AnchorEnd(1);
+        _agentName.X = Pos.Left(_modelName) - Pos.Func(_ => _agentName.Text.Length); _agentName.Y = Pos.AnchorEnd(1);
         _children.X = 2; _children.Y = Pos.AnchorEnd(1);
-        Add(_transcript, _inputFrame, _completions, _spinner, _state, _agentName, _info, _children);
+        Add(_transcript, _inputFrame, _completions, _spinner, _state, _agentName, _modelName, _info, _children);
         StartChildrenLine();
 
         _input.KeyDown += OnInputKey;
@@ -131,6 +132,9 @@ sealed partial class ChatWindow : Window
         ShowFolder();
         _transcript.Changed();
         UpdateInfo();
+        // A single provider's model is named once its server has answered.
+        if (!session.LoadedModelLookup.IsCompleted)
+            session.LoadedModelLookup.ContinueWith(_ => _app.Invoke(UpdateInfo), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         if (session.FolderMissing) OfferMove(session);
     }
 
@@ -183,6 +187,13 @@ sealed partial class ChatWindow : Window
     // ---- agent colour
 
     readonly Label _agentName = new() { HotKeySpecifier = NoHotKey.Specifier };
+    readonly Label _modelName = new() { HotKeySpecifier = NoHotKey.Specifier };
+    static readonly Terminal.Gui.Drawing.Attribute OfflineInk = new(new Color(255, 110, 110), Color.Black);
+
+    /// <summary>The model's name in the status bar, and whether it is shown in red (a <c>single</c> provider whose server does not answer). For tests.</summary>
+    public (string Text, bool Red) ShownModel => (_modelName.Text, _modelName.GetScheme() == _offlineScheme);
+
+    readonly Scheme _offlineScheme = new(OfflineInk);
 
     /// <summary>The colour the window frame and the agent name have now, or null for the plain look. For tests.</summary>
     public (byte R, byte G, byte B)? AppliedColor { get; private set; }
@@ -216,7 +227,9 @@ sealed partial class ChatWindow : Window
         string percent = s.ContextWindow is { } window and > 0 ? $"{100.0 * context / window:0.0}%" : "?";
         string effort = s.EffectiveEffort is { } level ? $" · {level}" : "";
         _agentName.Text = s.Agent.Name;
-        _info.Text = $" · {s.Model.Name}{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out ";
+        _modelName.Text = $" · {s.Model.Name}";
+        _modelName.SetScheme(s.ModelConfig.IsOffline ? _offlineScheme : null);
+        _info.Text = $"{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out ";
         ApplyAgentColor();
     }
 
@@ -365,6 +378,7 @@ sealed partial class ChatWindow : Window
         _state.Y = Pos.AnchorEnd(1 + below);
         _info.Y = Pos.AnchorEnd(1 + below);
         _agentName.Y = Pos.AnchorEnd(1 + below);
+        _modelName.Y = Pos.AnchorEnd(1 + below);
         _inputFrame.Y = Pos.AnchorEnd(lines + 2 + below);
         _inputFrame.Height = lines + 1;
         _transcript.Height = Dim.Fill(lines + 2 + below);

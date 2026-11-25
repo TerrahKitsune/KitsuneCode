@@ -8,7 +8,8 @@ namespace KitsuneCode.Cli.Ui;
 
 /// <summary>
 /// <c>/providers</c>: the providers, and per provider its models in three groups (enabled, disabled, the rest of what the provider
-/// lists), with add, remove, enable and disable; and the first-run walk through add provider, add model and set default. Everything is
+/// lists), with add, remove, enable and disable (a <c>single</c> provider has no models to manage: opening it says what its server has
+/// loaded); and the first-run walk through add provider, add model and set default. Everything is
 /// written through <see cref="ProviderStore"/>, so the rules it keeps (only <c>.json</c> files, never the default model) hold here too.
 /// </summary>
 sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient http, Action<string> say, Action changed)
@@ -44,7 +45,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         {
             var app_ = ConfigLoader.Load(paths).App;
             var names = app_.Providers.Keys.Order(StringComparer.Ordinal).ToList();
-            var rows = names.Select(n => $"{n,-16} {(app_.Providers[n].Type == ProviderType.Anthropic ? "anthropic" : "openai"),-10} {app_.Providers[n].BaseUrl}  ({Path.GetFileName(app_.ProviderFiles[n])}{(app_.ProviderFiles[n].EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : "")}, {app_.Models.Count(m => m.Value.Provider == n)} models)")
+            var rows = names.Select(n => $"{n,-16} {ProviderConfig.TypeName(app_.Providers[n].Type),-10} {app_.Providers[n].BaseUrl}  ({Path.GetFileName(app_.ProviderFiles[n])}{(app_.ProviderFiles[n].EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : "")}, {(app_.Providers[n].Type == ProviderType.Single ? "the model it has loaded" : $"{app_.Models.Count(m => m.Value.Provider == n)} models")})")
                 .Append(AddRow).ToList();
             var pick = Dialogs.Pick(app, "Providers", "Enter opens a provider · a adds one · i imports from an opencode config · r removes the picked one · Esc closes", rows, ProviderKeys, selected);
             if (pick is not var (action, index)) return;
@@ -57,8 +58,21 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
                     Try(() => _store.RemoveProvider(names[index]));
                 continue;
             }
-            ProviderMenu(names[index]);
+            if (app_.Providers[names[index]].Type == ProviderType.Single) ShowLoadedModel(names[index]);
+            else ProviderMenu(names[index]);
         }
+    }
+
+    /// <summary>What a <c>single</c> provider's server has loaded, asked now (a bounded wait; Esc cancels it).</summary>
+    void ShowLoadedModel(string provider)
+    {
+        var app_ = ConfigLoader.Load(paths).App;
+        var (finished, model) = Dialogs.Wait(app, provider, "Asking the server what it has loaded… (Esc cancels)",
+            ct => SingleModel.ProbeAsync(app_, new ProviderFactory(app_, http), provider, ct));
+        if (!finished || model is null) return;
+        say(model.IsOffline
+            ? $"{provider}'s server ({app_.Providers[provider].BaseUrl}) does not answer. Its model is whatever the server has loaded once it runs."
+            : $"{provider} has {model.Key} loaded: it is used as {model.FullName}.");
     }
 
     /// <summary>Adds a provider: its name, type, base URL and key; then shows its model list at once, so the user sees that the connection works.</summary>
@@ -66,15 +80,16 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     {
         string? name = Dialogs.Ask(app, "Add provider", "Name (the file providers/<name>.json):");
         if (string.IsNullOrWhiteSpace(name)) return null;
-        int? type = Dialogs.Choose(app, "Add provider", "The provider's API format:", "openai", "anthropic");
+        int? type = Dialogs.Choose(app, "Add provider", "The provider's API format (single: one OpenAI-compatible server and the one model it has loaded, such as llama.cpp):", "openai", "anthropic", "single");
         if (type is null) return null;
-        var kind = type == 1 ? ProviderType.Anthropic : ProviderType.OpenAI;
+        var kind = type switch { 1 => ProviderType.Anthropic, 2 => ProviderType.Single, _ => ProviderType.OpenAI };
         string? baseUrl = Dialogs.Ask(app, "Add provider", kind == ProviderType.Anthropic ? "Base URL (blank for Anthropic's):" : "Base URL (for example http://127.0.0.1:9931/v1):");
         if (baseUrl is null) return null;
         if (!AskKey(out var reference, out var pasted)) return null;
         if (!Try(() => _store.AddProvider(name.Trim(), kind, baseUrl.Trim(), reference, pasted))) return null;
         say($"Added provider {name.Trim()}.");
-        ShowList(name.Trim());
+        if (kind == ProviderType.Single) ShowLoadedModel(name.Trim());
+        else ShowList(name.Trim());
         return name.Trim();
     }
 
@@ -303,6 +318,8 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         {
             string? provider = ConfigLoader.Load(paths).App.Providers.Keys.FirstOrDefault() ?? AddProvider();
             if (provider is null) return false;
+            // A single provider's one model is there without adding it.
+            if (ConfigLoader.Load(paths).App.Providers[provider].Type == ProviderType.Single) return true;
             var list = FetchList(provider);
             string? key = AddModel(provider, null, list.Ids?.FirstOrDefault(), list);
             if (key is null)

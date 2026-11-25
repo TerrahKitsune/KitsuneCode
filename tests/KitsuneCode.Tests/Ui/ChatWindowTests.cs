@@ -815,6 +815,21 @@ public class ChatWindowTests
 
     static Task Key_(IApplication app, Key key) => OnUi(app, () => app.InjectKey(key));
 
+    [Fact]
+    public void The_bar_names_the_loaded_model_of_a_single_provider_and_shows_it_offline_in_red()
+    {
+        using var h = new SessionHarness(paths => SessionHarness.EditLlama(paths, _ => """{ "connection": { "type": "single", "baseUrl": "http://127.0.0.1:1/v1" } }"""));
+        h.Provider.ListedModel = "qwen3.8";
+        Drive(h, async (app, window) =>
+        {
+            await Until(app, () => window.ShownModel == (" · llama/qwen3.8", false), "the loaded model in the bar");
+
+            h.Provider.LookupFails = true;
+            await Type(app, "anyone there?");
+            await Until(app, () => window.ShownModel == (" · llama/(offline)", true), "the offline model in red");
+        });
+    }
+
     // ---- Tab switches agents, and the agent's colour
 
     [Fact]
