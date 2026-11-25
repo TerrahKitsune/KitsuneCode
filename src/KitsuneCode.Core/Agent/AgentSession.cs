@@ -199,7 +199,10 @@ public sealed partial class AgentSession : IDisposable
             session._messages.AddRange(services.Store.Messages(sessionId));
             session.FilesRead.Restore(services.Store.FileReads(sessionId));
             session.MarkInterrupted();
+            string? saved = info.LastModel;
             session.Select(agent ?? info.LastAgent ?? services.Config.App.Defaults.Agent, model ?? info.LastModel, info.ReasoningEffort);
+            // The model the session was saved with is the one its user last saw: a server that has another loaded now is a swap.
+            if (session.IsSingle && saved is not null && services.Config.App.SameModel(saved, session.Model.Name)) session._announcedModel ??= saved;
             session.InitContextEstimate();
         }
         catch
@@ -352,7 +355,7 @@ public sealed partial class AgentSession : IDisposable
         Model = RefOf(model, modelConfig);
         model = Model.Name;
         if (previous is null || !config.App.SameModel(model, previous))
-            _announcedModel = IsSingle && !model.EndsWith("/" + ModelConfig.OfflineKey, StringComparison.Ordinal) ? model : null;
+            _announcedModel = IsSingle && !ModelConfig.IsOffline ? model : null;
         ReasoningEffort = effort;
         Hooks = new HookRunner(agentConfig, Log, () => WorkingFolder);
         // The loaded-model facts are reset for the new model before the tools describe it.
@@ -373,7 +376,10 @@ public sealed partial class AgentSession : IDisposable
     ModelRef RefOf(string name, ModelConfig model) =>
         new(_services.Config.App.SingleProviderOf(name) is not null && !model.IsOffline ? model.FullName : name, model.Provider, model.Id);
 
-    /// <summary>The name of the <c>single</c> model the user last saw: a swap is told against it. Null before the first answer of a new session.</summary>
+    /// <summary>
+    /// The name of the <c>single</c> model the user last saw, as its server reported it (or as the session was saved with): a swap is told
+    /// against it. Null while kc has no answer for the name it was given, so the first answer is no swap.
+    /// </summary>
     string? _announcedModel;
 
     /// <summary>

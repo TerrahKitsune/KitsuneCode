@@ -53,7 +53,8 @@ static class ProviderCommands
     static int List(KitsunePaths paths, bool json)
     {
         var app = ConfigLoader.Load(paths).App;
-        SingleModel.ProbeAllAsync(app, new ProviderFactory(app, ProviderFactory.CreateHttpClient()), CancellationToken.None).GetAwaiter().GetResult();
+        using var http = ProviderFactory.CreateHttpClient();
+        SingleModel.ProbeAllAsync(app, new ProviderFactory(app, http), CancellationToken.None).GetAwaiter().GetResult();
         string? def = app.DefaultModelName is { } named ? app.CurrentName(named) : null;
         if (json)
         {

@@ -85,11 +85,11 @@ public enum TitleMode { [JsonStringEnumMemberName("first-prompt")] FirstPrompt, 
 public sealed class ProviderConfig
 {
     public ProviderType Type { get; set; }
+    public string? BaseUrl { get; set; }
+    public SecretRef? ApiKey { get; set; }
 
     /// <summary>The type as the provider file writes it.</summary>
     public static string TypeName(ProviderType type) => type switch { ProviderType.Anthropic => "anthropic", ProviderType.Single => "single", _ => "openai" };
-    public string? BaseUrl { get; set; }
-    public SecretRef? ApiKey { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<ProviderType>))]
@@ -106,6 +106,9 @@ public sealed class ModelConfig
     /// <summary>The key of a <c>single</c> provider's model while its server does not answer.</summary>
     public const string OfflineKey = "(offline)";
 
+    /// <summary>The output limit of a model whose entry gives none.</summary>
+    public const int DefaultMaxOutputTokens = 32768;
+
     /// <summary>The provider's name, the name of the file the model is in; not written in the provider files.</summary>
     public string Provider { get; set; } = "";
     /// <summary>The key the model has in its provider's file; not written there. For a <c>single</c> provider's model, the loaded model's name or <see cref="OfflineKey"/>.</summary>
@@ -116,15 +119,12 @@ public sealed class ModelConfig
     [JsonIgnore] public bool IsOffline => Key == OfflineKey;
     /// <summary>No output limit is sent: a <c>single</c> provider's server reported none.</summary>
     [JsonIgnore] public bool NoOutputLimit { get; set; }
-
-    /// <summary>A <c>single</c> provider's model while its server does not answer.</summary>
-    public static ModelConfig Offline(string provider) => new() { Provider = provider, Key = OfflineKey, Id = OfflineKey, NoOutputLimit = true };
     public string Id { get; set; } = "";
     /// <summary>The model's own name for the environment block, first in the name order; llama.cpp then asks the server, Anthropic uses the id.</summary>
     public string? Name { get; set; }
     /// <summary>Tokens of context. Unset means ask the server (llama.cpp reports it per slot); without an answer it is unknown, never guessed.</summary>
     public int? ContextWindow { get; set; }
-    public int MaxOutputTokens { get; set; } = 32768;
+    public int MaxOutputTokens { get; set; } = DefaultMaxOutputTokens;
     public PreserveReasoning PreserveReasoning { get; set; } = PreserveReasoning.CurrentTurn;
     public bool ThinkTags { get; set; }
     /// <summary>Whether the model takes images. Unset means detect: the llama.cpp server says, Anthropic models do, otherwise no.</summary>
@@ -134,6 +134,9 @@ public sealed class ModelConfig
     public double? CompactAt { get; set; }
     /// <summary>A disabled model keeps its entry but can't be picked: not by <c>/model</c>, <c>--model</c>, <c>session_start</c> or <c>subagent</c>.</summary>
     public bool Disabled { get; set; }
+
+    /// <summary>A <c>single</c> provider's model while its server does not answer.</summary>
+    public static ModelConfig Offline(string provider) => new() { Provider = provider, Key = OfflineKey, Id = OfflineKey, NoOutputLimit = true };
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<PreserveReasoning>))]

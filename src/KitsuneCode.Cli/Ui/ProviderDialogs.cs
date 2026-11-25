@@ -126,7 +126,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
             string name = provider.Name;
             while (true)
             {
-                string kind = provider.Type == ProviderType.Anthropic ? "anthropic" : "openai";
+                string kind = ProviderConfig.TypeName(provider.Type);
                 int? choice = Dialogs.Choose(app, "Import provider", $"{name}\n{kind}  {provider.BaseUrl}\n{provider.Models.Count} models", "Import", "Rename", "Skip");
                 if (choice is null or 2) { summary.Add($"Skipped {name}: not imported."); break; }
                 if (choice == 1)

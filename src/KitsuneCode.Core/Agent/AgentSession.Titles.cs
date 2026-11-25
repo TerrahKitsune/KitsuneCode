@@ -45,8 +45,16 @@ public sealed partial class AgentSession
         {
             var config = _services.Config;
             string alias = config.App.TitleModel ?? Model.Name;
-            var modelConfig = alias == Model.Name ? ModelConfig : config.Model(alias);
-            var model = new ModelRef(alias, modelConfig.Provider, modelConfig.Id);
+            bool own = config.App.SameModel(alias, Model.Name);
+            // A single provider's title model is asked for: nothing else may have asked its server in this process.
+            if (!own && config.App.SingleProviderOf(alias) is { } provider) await SingleModel.ProbeAsync(config.App, _services.Providers, provider, cancellationToken);
+            var modelConfig = own ? ModelConfig : config.Model(alias);
+            if (modelConfig.IsOffline)
+            {
+                Log.Write($"the title model's server ({modelConfig.Provider}) does not answer; the first-prompt title stays");
+                return;
+            }
+            var model = own ? Model : RefOf(alias, modelConfig);
             var message = new Message
             {
                 SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = model, Synthetic = true,

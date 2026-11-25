@@ -30,7 +30,7 @@ public static class SingleModel
         ContextWindow = info?.ContextWindow,
         Vision = info?.Vision,
         ReasoningLevels = info?.ReasoningLevels is { } levels ? new ReasoningLevels(levels) : null,
-        MaxOutputTokens = info?.MaxOutputTokens ?? new ModelConfig().MaxOutputTokens,
+        MaxOutputTokens = info?.MaxOutputTokens ?? ModelConfig.DefaultMaxOutputTokens,
         NoOutputLimit = info?.MaxOutputTokens is null,
         ThinkTags = info?.ReasoningFormat == "none",
     };

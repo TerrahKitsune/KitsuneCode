@@ -326,6 +326,153 @@ public class SingleProviderTests
         Assert.Equal(["The server of llama now has llama/gemma loaded (was llama/qwen3.8)."], Notices(h));
     }
 
+    /// <summary>A single harness with an openai provider <c>o</c> (model <c>o/m</c>) beside it.</summary>
+    static SessionHarness HarnessWithOther()
+    {
+        var h = Harness();
+        SessionHarness.AddProviderFile(h.Paths, "o", """{ "connection": { "type": "openai", "baseUrl": "http://o/v1" }, "models": { "m": { "id": "m", "contextWindow": 4096 } } }""");
+        return h;
+    }
+
+    [Fact]
+    public async Task Switching_to_a_single_model_by_a_name_its_server_has_not_reported_is_no_swap()
+    {
+        using var h = HarnessWithOther();
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.Text("one").Text("two");
+        using var session = h.NewSession(model: "o/m");
+        await session.RunAsync("hello", Token);
+
+        session.SwitchModel("llama/local");
+        await session.RunAsync("again", Token);
+
+        Assert.Equal("llama/qwen3.8", session.Model.Name);
+        Assert.DoesNotContain(Notices(h), n => n.StartsWith("The server of llama"));
+    }
+
+    [Fact]
+    public async Task Resuming_with_a_single_name_from_another_provider_is_no_swap()
+    {
+        using var h = HarnessWithOther();
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.Text("one").Text("two");
+        string id;
+        using (var first = h.NewSession(model: "o/m"))
+        {
+            await first.RunAsync("hello", Token);
+            id = first.Id;
+        }
+
+        using var resumed = KitsuneCode.Core.Agent.AgentSession.Resume(h.Services(), h.Sink, id, null, "llama/local");
+        await resumed.RunAsync("again", Token);
+
+        Assert.Equal("llama/qwen3.8", resumed.Model.Name);
+        Assert.DoesNotContain(Notices(h), n => n.StartsWith("The server of llama"));
+    }
+
+    [Fact]
+    public async Task A_single_title_model_is_asked_for_before_the_title_call_and_an_offline_one_makes_no_call()
+    {
+        foreach (bool online in new[] { true, false })
+        {
+            using var h = new SessionHarness(paths =>
+            {
+                File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"defaults\":", "\"titles\": \"generated\", \"titleModel\": \"srv/old-name\", \"defaults\":"));
+                SessionHarness.AddProviderFile(paths, "srv", Single);
+            }) { GenerateTitles = true };
+            h.Provider.ListedModel = online ? "qwen3.8" : null;
+            h.Provider.Text("answer").Text("A Title");
+            using var session = h.NewSession();
+            await session.RunAsync("hello", Token);
+            await session.TitleTask;
+
+            if (online)
+            {
+                Assert.Equal("srv/qwen3.8", h.Provider.Requests[1].Model.Name);
+                Assert.Equal("qwen3.8", h.Provider.Requests[1].Model.Id);
+                Assert.Equal("A Title", session.Info.Title);
+            }
+            else Assert.Single(h.Provider.Requests);
+        }
+    }
+
+    [Fact]
+    public void The_models_offered_for_delegation_use_the_loaded_names_once_each()
+    {
+        using var h = HarnessWithOther();
+        SessionHarness.AddProviderFile(h.Paths, "srv", Single);
+        var config = ConfigLoader.Load(h.Paths);
+        config.App.ServerModels["llama"] = SingleModel.From("llama", "qwen3.8", null);
+        config.App.ServerModels["srv"] = SingleModel.From("srv", "gemma", null);
+        var agent = System.Text.Json.JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "delegateModels": ["llama/local", "o/m", "srv/x", "srv/y", "o/gone"] }""", ConfigLoader.JsonOptions)!;
+
+        var (allowed, gone) = SessionTools.DelegateModels(agent, "llama/qwen3.8", config);
+
+        Assert.Equal(["llama/qwen3.8", "o/m", "srv/gemma"], allowed);
+        Assert.Equal(["o/gone"], gone);
+    }
+
+    sealed class RecordingLauncher : KitsuneCode.Core.Sessions.IChildLauncher
+    {
+        public List<KitsuneCode.Core.Sessions.ChildStart> Starts { get; } = [];
+        public Task<string> StartAsync(KitsuneCode.Core.Sessions.ChildStart start, CancellationToken cancellationToken)
+        {
+            Starts.Add(start);
+            throw new KitsuneCode.Core.Agent.SessionException("not started in this test");
+        }
+        public bool IsRunning(string sessionId) => false;
+    }
+
+    [Fact]
+    public async Task Session_start_takes_any_name_of_its_own_single_model_with_its_levels_and_its_effort()
+    {
+        using var h = HarnessWithOther();
+        var launcher = new RecordingLauncher();
+        h.ChildLauncher = launcher;
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.LoadedLevels = ["low", "high"];
+        h.Provider.Text("one");
+        using var session = h.NewSession();
+        await session.RunAsync("hello", Token);
+        var config = ConfigLoader.Load(h.Paths);
+        config.App.ServerModels["llama"] = session.ModelConfig;
+        var agent = System.Text.Json.JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a" }""", ConfigLoader.JsonOptions)!;
+        var tools = SessionTools.Create(session.Children!, agent, new KitsuneCode.Core.Tools.DenyingPermissionPrompt(), session.Permissions, config, session.Model.Name, () => "high");
+        var start = tools.Single(t => t.Name == "session_start");
+        Task<ToolResult> Call(object args) => start.ExecuteAsync(System.Text.Json.JsonSerializer.SerializeToElement(args), new ToolContext { WorkingFolder = h.Folder, SessionLogDir = h.Dir, CallId = "c" }, Token);
+
+        Assert.Contains("Model 'llama/local' has no effort 'max'. Its efforts: low, high.", (await Call(new { prompt = "p", model = "llama/local", effort = "max" })).Output);
+        Assert.Contains("is not one this agent may use", (await Call(new { prompt = "p", model = "o/m" })).Output);
+        await Call(new { prompt = "p", model = "llama/local" });
+
+        Assert.Equal("llama/local", Assert.Single(launcher.Starts).Model);
+    }
+
+    [Fact]
+    public async Task A_sub_agent_asked_for_another_name_of_its_parents_single_model_runs_on_the_loaded_model_with_the_parents_effort()
+    {
+        using var h = Harness();
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.LoadedLevels = ["low", "high"];
+        h.Provider.LoadedSlots = 1;
+        h.Provider.Text("one").Text("sub answer").Text("sub answer two");
+        using var session = h.NewSession();
+        await session.RunAsync("hello", Token);
+        session.SetReasoningEffort("high");
+        var tool = new KitsuneCode.Core.Tools.BuiltIn.SubAgentTool(session, ConfigLoader.Load(h.Paths), _ => (null, null, null));
+        Task<ToolResult> Call(object args) => tool.ExecuteAsync(System.Text.Json.JsonSerializer.SerializeToElement(args), new ToolContext { WorkingFolder = h.Folder, SessionLogDir = h.Dir, CallId = "c" }, Token);
+
+        var inherited = await Call(new { tasks = new[] { "t" }, model = "llama/local" });
+        var chosen = await Call(new { tasks = new[] { "t" }, model = "llama/whatever", effort = "low" });
+        var wrong = await Assert.ThrowsAsync<KitsuneCode.Core.Tools.BuiltIn.ToolArgumentException>(() => Call(new { tasks = new[] { "t" }, model = "llama/local", effort = "max" }));
+
+        Assert.False(inherited.IsError, inherited.Output);
+        Assert.False(chosen.IsError, chosen.Output);
+        Assert.Equal("Model 'llama/local' has no effort 'max'. Its efforts: low, high.", wrong.Message);
+        Assert.Equal(["llama/qwen3.8", "llama/qwen3.8"], h.Provider.Requests.Skip(1).Select(r => r.Model.Name));
+        Assert.Equal(["high", "low"], h.Provider.Requests.Skip(1).Select(r => r.ReasoningEffort));
+    }
+
     // ---- kc itself
 
     [Fact]
