@@ -7,7 +7,7 @@ namespace KitsuneCode.Core.Tools.Sessions;
 
 /// <summary>
 /// What happens when a coordinator allows a child's permission request or accepts its elicitation: the agent's
-/// <c>childPermissions</c> table (the shape of <c>tools</c>, bash patterns included, <c>elicitation</c> for forms) says
+/// <c>childPermissions</c> table (the shape of <c>tools</c>, <c>elicitation</c> for forms) says
 /// allow, deny or ask. Ask goes to the coordinator's user through the session's own prompt; Always allow is remembered in
 /// the coordinator's session by the same prefix keys as bash. With no table everything asks, and a headless coordinator
 /// can't ask, so ask is a no.
@@ -35,7 +35,7 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
         // The child's own shell decides how its commands are read: PowerShell matches ignore case and nest in parentheses.
         bool powershell = pending.Details["powershell"]?.GetValue<bool>() == true;
         var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? "").ToList();
-        var decision = rule is null ? Permission.Ask : PermissionRules.Decide(rule, command, powershell);
+        var decision = rule ?? Permission.Ask;
         // The child asked because of a place outside its folder (or a redirect, or .git): a rule that allows the tool does not allow that.
         if (places.Count > 0) decision = PermissionRules.Stricter(decision, Permission.Ask);
         if (decision == Permission.Allow) return Verdict.Allowed;

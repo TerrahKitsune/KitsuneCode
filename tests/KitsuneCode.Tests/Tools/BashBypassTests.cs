@@ -64,58 +64,6 @@ public class BashBypassTests
         Assert.False(Flags(command, ShellKind.Bash), command);
     }
 
-    static ToolPermission Rule(string json) => JsonSerializer.Deserialize<ToolPermission>(json, ConfigLoader.JsonOptions)!;
-
-    [Theory]
-    [InlineData("rm -rf src")]
-    [InlineData("command rm -rf src")]
-    [InlineData("\"rm\" -rf src")]
-    [InlineData("rm\t-rf src")]
-    [InlineData("\\rm -rf src")]
-    [InlineData("env rm -rf src")]
-    [InlineData("X=1 rm -rf src")]
-    [InlineData("/usr/bin/rm -rf src")]
-    [InlineData("if true; then rm -rf src; fi")]
-    public void A_deny_pattern_holds_for_every_spelling_of_the_command(string command) =>
-        Assert.Equal(Permission.Deny, PermissionRules.Decide(Rule("""{ "default": "allow", "deny": ["rm *"] }"""), command));
-
-    [Theory]
-    [InlineData("git push origin main")]
-    [InlineData("git -C . push origin main")]
-    [InlineData("git -c user.name=x push origin main")]
-    [InlineData("git --no-pager push origin main")]
-    public void A_git_deny_pattern_skips_git_global_options(string command) =>
-        Assert.Equal(Permission.Deny, PermissionRules.Decide(Rule("""{ "default": "allow", "deny": ["git push*"] }"""), command));
-
-    [Fact]
-    public void An_allow_pattern_for_one_command_does_not_allow_another_behind_the_same_spelling()
-    {
-        var rule = Rule("""{ "default": "ask", "allow": ["git status*"] }""");
-        Assert.Equal(Permission.Allow, PermissionRules.Decide(rule, "git -C . status"));
-        Assert.Equal(Permission.Ask, PermissionRules.Decide(rule, "git -C . push"));
-    }
-
-    [Theory]
-    [InlineData("Get-ChildItem (Remove-Item -Recurse -Force src)")]
-    [InlineData("Get-ChildItem | ForEach-Object { Remove-Item $_ }")]
-    [InlineData("Get-ChildItem $(Remove-Item -Recurse src)")]
-    public void A_PowerShell_allow_pattern_does_not_cover_a_nested_command(string command) =>
-        Assert.Equal(Permission.Ask, PermissionRules.Decide(Rule("""{ "default": "ask", "allow": ["Get-ChildItem*", "ForEach-Object*"] }"""), command, powershell: true));
-
-    [Fact]
-    public void A_remembered_PowerShell_script_block_is_remembered_by_what_runs_in_it()
-    {
-        Assert.Equal(["get-childitem*", "foreach-object*", "$_.name*"], PermissionRules.Prefixes("Get-ChildItem | ForEach-Object { $_.Name }", powershell: true));
-    }
-
-    [Theory]
-    [InlineData("\"rm\" -rf x", "rm*")]
-    [InlineData("then rm -rf x", "rm*")]
-    [InlineData("X=1 rm -rf x", "rm*")]
-    [InlineData("git -C . push origin", "git push*")]
-    public void A_remembered_prefix_is_the_plain_command(string command, string expected) =>
-        Assert.Equal(expected, Assert.Single(PermissionRules.Prefixes(command)));
-
     static AgentConfig Agent(string toolsJson) =>
         JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "t", "tools": {{toolsJson}}, "externalPaths": "ask", "repeatLimit": 0 }""", ConfigLoader.JsonOptions)!;
 
@@ -131,21 +79,6 @@ public class BashBypassTests
         var dir = new TempDir();
         var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker());
         return (new GatedToolBox(agent, tools, session ?? new SessionPermissions(), prompt), new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" }, dir);
-    }
-
-    [Fact]
-    public async Task A_redirect_under_an_allow_pattern_asks_because_it_writes_a_file()
-    {
-        OnlyOn.Windows();
-        var prompt = new CountingPrompt(PermissionAnswer.Deny);
-        var (box, context, dir) = Box("""{ "bash": { "default": "ask", "allow": ["ls*"] } }""", prompt);
-        using (dir)
-        {
-            Assert.False((await box.RunAsync("bash", JsonSerializer.SerializeToElement(new { command = "ls" }), context, CancellationToken.None)).Denied);
-            Assert.Empty(prompt.Asked);
-            Assert.True((await box.RunAsync("bash", JsonSerializer.SerializeToElement(new { command = "ls > out.txt" }), context, CancellationToken.None)).Denied);
-            Assert.Contains("through a redirect", Assert.Single(prompt.Asked).Reason);
-        }
     }
 
     [Fact]

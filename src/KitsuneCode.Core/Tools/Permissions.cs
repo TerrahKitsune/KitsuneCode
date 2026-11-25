@@ -84,42 +84,15 @@ public sealed class SessionPermissions(SessionPermissions? parent = null)
     }
 }
 
-/// <summary>How an agent's <c>tools</c> map applies to tool names and bash commands.</summary>
+/// <summary>How an agent's <c>tools</c> map applies to tool names.</summary>
 public static partial class PermissionRules
 {
     /// <summary>The entry for a tool: its exact name, else the most specific wildcard. Null means not listed.</summary>
-    public static ToolPermission? For(IReadOnlyDictionary<string, ToolPermission> tools, string tool)
+    public static Permission? For(IReadOnlyDictionary<string, Permission> tools, string tool)
     {
         if (tools.TryGetValue(tool, out var exact)) return exact;
         return tools.Where(t => t.Key.Contains('*') && Wildcard(t.Key).IsMatch(tool))
-            .OrderByDescending(t => t.Key.Length).Select(t => t.Value).FirstOrDefault();
-    }
-
-    /// <summary>
-    /// A permission for one call. A shell command is split into the commands it chains (<c>;</c>, <c>&amp;</c>,
-    /// <c>&amp;&amp;</c>, <c>||</c>, <c>|</c>, newlines, backticks, <c>$(…)</c>, <c>&lt;(…)</c>, <c>&gt;(…)</c>, PowerShell <c>@(…)</c>, and for
-    /// PowerShell every <c>(</c> and <c>{</c>) and each part is decided on its own (deny patterns win, then allow, then ask, else the
-    /// default); the call gets the strictest answer, so it is allowed only when every part is and denied when any part is. A pattern
-    /// is matched against the command as written and against its <see cref="Normalize">plain form</see>, so another spelling of the
-    /// same command meets the same rule. Where a command writes or reads is <see cref="BashPathGuard"/>'s business. PowerShell
-    /// matches ignore case.
-    /// </summary>
-    public static Permission Decide(ToolPermission permission, string? command, bool powershell = false)
-    {
-        if (command is null) return permission.Default;
-        var segments = CommandSegments(command, powershell);
-        if (segments.Count == 0) return permission.Default;
-        return segments.Select(s => DecideSegment(permission, s, powershell)).Aggregate(Stricter);
-    }
-
-    static Permission DecideSegment(ToolPermission permission, string segment, bool powershell)
-    {
-        string[] forms = [string.Join(' ', Words(segment)), Normalize(segment)];
-        bool Matches(IEnumerable<string> patterns) => patterns.Any(p => forms.Any(form => Wildcard(p, powershell).IsMatch(form)));
-        if (Matches(permission.Deny)) return Permission.Deny;
-        if (Matches(permission.Allow)) return Permission.Allow;
-        if (Matches(permission.Ask)) return Permission.Ask;
-        return permission.Default;
+            .OrderByDescending(t => t.Key.Length).Select(t => (Permission?)t.Value).FirstOrDefault();
     }
 
     /// <summary>

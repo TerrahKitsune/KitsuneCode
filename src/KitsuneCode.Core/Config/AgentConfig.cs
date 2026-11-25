@@ -17,9 +17,9 @@ public sealed class AgentConfig
     public List<string> ContextFiles { get; set; } = [];
     /// <summary>Whether the system prompt ends with the environment block (date, folder, system, git).</summary>
     public bool Environment { get; set; } = true;
-    public Dictionary<string, ToolPermission> Tools { get; set; } = [];
-    /// <summary>For a coordinator: what it may allow its children (the shape of <c>tools</c>, matched against the child's call; <c>elicitation</c> for forms). Without a table, or without a matching entry, it asks.</summary>
-    public Dictionary<string, ToolPermission> ChildPermissions { get; set; } = [];
+    public Dictionary<string, Permission> Tools { get; set; } = [];
+    /// <summary>For a coordinator: what it may allow its children (the shape of <c>tools</c>, matched against the child's tool; <c>elicitation</c> for forms). Without a table, or without a matching entry, it asks.</summary>
+    public Dictionary<string, Permission> ChildPermissions { get; set; } = [];
     /// <summary>Keys of the models, besides its own, this agent may hand work to with <c>subagent</c> and <c>session_start</c>. Empty: only its own.</summary>
     public List<string> DelegateModels { get; set; } = [];
     public Permission ExternalPaths { get; set; } = Permission.Ask;
@@ -34,61 +34,34 @@ public sealed class AgentConfig
     public Dictionary<string, List<HookConfig>> Hooks { get; set; } = [];
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter<Permission>))]
+[JsonConverter(typeof(PermissionJsonConverter))]
 public enum Permission
 {
-    [JsonStringEnumMemberName("allow")] Allow,
-    [JsonStringEnumMemberName("ask")] Ask,
-    [JsonStringEnumMemberName("deny")] Deny,
+    Allow,
+    Ask,
+    Deny,
 }
 
-/// <summary>A tool's permission: a plain <c>"allow"</c>, or for <c>bash</c> a default plus command patterns.</summary>
-[JsonConverter(typeof(ToolPermissionJsonConverter))]
-public sealed class ToolPermission
+/// <summary>A permission is the string <c>"allow"</c>, <c>"ask"</c> or <c>"deny"</c>; the old object form with command patterns is refused, never read as its default.</summary>
+sealed class PermissionJsonConverter : JsonConverter<Permission>
 {
-    public Permission Default { get; set; } = Permission.Ask;
-    public List<string> Allow { get; set; } = [];
-    public List<string> Deny { get; set; } = [];
-    public List<string> Ask { get; set; } = [];
-
-    public static ToolPermission Of(Permission permission) => new() { Default = permission };
-}
-
-sealed class ToolPermissionJsonConverter : JsonConverter<ToolPermission>
-{
-    sealed class Shape
-    {
-        public Permission Default { get; set; } = Permission.Ask;
-        public List<string> Allow { get; set; } = [];
-        public List<string> Deny { get; set; } = [];
-        public List<string> Ask { get; set; } = [];
-    }
-
-    public override ToolPermission Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override Permission Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
         if (reader.TokenType == JsonTokenType.String)
             return reader.GetString() switch
             {
-                "allow" => ToolPermission.Of(Permission.Allow),
-                "ask" => ToolPermission.Of(Permission.Ask),
-                "deny" => ToolPermission.Of(Permission.Deny),
+                "allow" => Permission.Allow,
+                "ask" => Permission.Ask,
+                "deny" => Permission.Deny,
                 _ => throw new JsonException("must be \"allow\", \"ask\" or \"deny\""),
             };
-        if (reader.TokenType != JsonTokenType.StartObject)
-            throw new JsonException("must be \"allow\", \"ask\", \"deny\" or { \"default\", \"allow\", \"deny\" }");
-        var shape = JsonSerializer.Deserialize<Shape>(ref reader, options)!;
-        return new ToolPermission { Default = shape.Default, Allow = shape.Allow, Deny = shape.Deny, Ask = shape.Ask };
+        if (reader.TokenType == JsonTokenType.StartObject)
+            throw new JsonException("command patterns are no longer supported; use \"allow\", \"ask\" or \"deny\"");
+        throw new JsonException("must be \"allow\", \"ask\" or \"deny\"");
     }
 
-    public override void Write(Utf8JsonWriter writer, ToolPermission value, JsonSerializerOptions options)
-    {
-        if (value.Allow.Count == 0 && value.Deny.Count == 0 && value.Ask.Count == 0)
-        {
-            JsonSerializer.Serialize(writer, value.Default, options);
-            return;
-        }
-        JsonSerializer.Serialize(writer, new Shape { Default = value.Default, Allow = value.Allow, Deny = value.Deny, Ask = value.Ask }, options);
-    }
+    public override void Write(Utf8JsonWriter writer, Permission value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value switch { Permission.Allow => "allow", Permission.Ask => "ask", _ => "deny" });
 }
 
 public sealed class RunLimits

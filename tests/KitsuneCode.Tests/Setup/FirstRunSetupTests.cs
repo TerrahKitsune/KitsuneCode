@@ -29,20 +29,20 @@ public class FirstRunSetupTests
         Assert.Null(config.App.Defaults.Model); // providers and models are added by the window or provider files
         var build = config.Agent("build");
         Assert.Equal(["AGENTS.md"], build.ContextFiles);
-        Assert.Equal(Permission.Allow, build.Tools["read"].Default);
-        Assert.Equal(Permission.Ask, build.Tools["bash"].Default);
+        Assert.Equal(Permission.Allow, build.Tools["read"]);
+        Assert.Equal(Permission.Ask, build.Tools["bash"]);
         var plan = config.Agent("plan");
         Assert.Equal(["read", "list", "glob", "grep", "webfetch", "websearch", "question", "subagent"], plan.Tools.Keys);
-        Assert.Equal(Permission.Allow, build.Tools["subagent"].Default);
+        Assert.Equal(Permission.Allow, build.Tools["subagent"]);
         Assert.DoesNotContain("subagent", config.Agent("coordinator").Tools.Keys);
         Assert.False(string.IsNullOrWhiteSpace(plan.SystemPrompt));
 
         var coordinator = config.Agent("coordinator");
         Assert.Equal(new[] { "glob", "grep", "list", "question", "read", "session_answer", "session_list", "session_read", "session_send", "session_start", "session_stop", "session_wait" }, coordinator.Tools.Keys.Order());
         Assert.DoesNotContain(coordinator.Tools.Keys, k => k is "edit" or "write" or "bash");
-        Assert.All(coordinator.Tools.Values, p => Assert.Equal(Permission.Allow, p.Default));
-        Assert.Equal(Permission.Ask, coordinator.ChildPermissions["*"].Default);
-        Assert.Equal(Permission.Ask, KitsuneCode.Core.Tools.PermissionRules.For(coordinator.ChildPermissions, "bash")!.Default);
+        Assert.All(coordinator.Tools.Values, p => Assert.Equal(Permission.Allow, p));
+        Assert.Equal(Permission.Ask, coordinator.ChildPermissions["*"]);
+        Assert.Equal(Permission.Ask, KitsuneCode.Core.Tools.PermissionRules.For(coordinator.ChildPermissions, "bash")!);
         Assert.Contains("session_wait", coordinator.SystemPrompt);
     }
 

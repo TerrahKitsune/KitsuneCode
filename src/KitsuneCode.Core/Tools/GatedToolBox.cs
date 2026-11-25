@@ -23,7 +23,7 @@ public sealed class GatedToolBox(
     readonly IReadOnlyList<string> _readableFolders = readableFolders ?? [];
 
     protected override IEnumerable<ITool> Offered =>
-        base.Offered.Where(t => t is Skills.IImplicitTool || PermissionRules.For(_agent.Tools, t.Name) is not null);
+        base.Offered.Where(t => t is Skills.IImplicitTool || PermissionRules.For(_agent.Tools, t.Name) is Permission.Allow or Permission.Ask);
 
     public override Task PrepareAsync(CancellationToken cancellationToken) => prepare?.Invoke(cancellationToken) ?? Task.CompletedTask;
 
@@ -89,10 +89,10 @@ public sealed class GatedToolBox(
     async Task<ToolResult?> CheckPermissionAsync(ITool tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
         if (tool is Skills.IImplicitTool) return null;
-        var rule = PermissionRules.For(_agent.Tools, tool.Name)!;
+        var rule = PermissionRules.For(_agent.Tools, tool.Name) ?? Permission.Deny;
         string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
         bool powershell = tool is BashTool { Shell: ShellKind.PowerShell };
-        var permission = PermissionRules.Decide(rule, command, powershell);
+        var permission = rule;
         string reason = command is null ? tool.Name : $"bash: {command}";
 
         string? workdir = tool is BashTool && ToolArgs.OptionalString(input, "workdir") is { } dir ? ResolveWorkdir(dir, context.WorkingFolder) : null;
@@ -116,7 +116,7 @@ public sealed class GatedToolBox(
             permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);
             reason += $" (names a place that can't be checked: {string.Join(", ", scan.Unresolvable)})";
         }
-        if (scan.Writes.Count > 0 && rule.Default != Permission.Allow)
+        if (scan.Writes.Count > 0 && rule != Permission.Allow)
         {
             // A redirect writes a file the write tools would have asked about, and a remembered command must not cover it.
             permission = PermissionRules.Stricter(permission, Permission.Ask);

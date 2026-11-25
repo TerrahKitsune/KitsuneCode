@@ -450,22 +450,23 @@ public class SessionToolsTests
     }
 
     [Fact]
-    public async Task Allowing_follows_childPermissions_allow_deny_and_patterns()
+    public async Task Allowing_follows_childPermissions_allow_and_deny()
     {
         using var rig = new Rig();
-        var tools = rig.Tools("""{ "bash": { "default": "deny", "allow": ["npm install*"] } }""");
+        var tools = rig.Tools("""{ "bash": "allow" }""");
 
         var (allowed, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"npm install left-pad"}""");
         Assert.False((await rig.CallAsync(tools, "session_answer", new { id = allowed, pending = "p1", answer = "allow", reason = "needed" })).IsError);
         await rig.CallAsync(tools, "session_wait", new { ids = new[] { allowed }, timeout = 20 });
         Assert.Equal("AllowOnce", ChildResultOf(rig));
 
-        var (refused, pending) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"rm -rf build"}""");
-        var result = await rig.CallAsync(tools, "session_answer", new { id = refused, pending = "p1", answer = "allow" });
+        var denyingTools = rig.Tools("""{ "bash": "deny" }""");
+        var (refused, pending) = await ChildAskingAsync(rig, denyingTools, """{"kind":"permission","command":"rm -rf build"}""");
+        var result = await rig.CallAsync(denyingTools, "session_answer", new { id = refused, pending = "p1", answer = "allow" });
         Assert.True(result.Denied);
         Assert.Contains("childPermissions", result.Output);
         Assert.Single(pending.List()); // the child is still waiting
-        await rig.CallAsync(tools, "session_answer", new { id = refused, pending = "p1", answer = "deny" });
+        await rig.CallAsync(denyingTools, "session_answer", new { id = refused, pending = "p1", answer = "deny" });
     }
 
     [Fact]

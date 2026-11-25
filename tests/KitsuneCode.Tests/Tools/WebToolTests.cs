@@ -252,7 +252,7 @@ public class WebToolTests : IDisposable
     {
         string html = "<html><body>" + string.Concat(Enumerable.Range(1, 3000).Select(i => $"<p>paragraph number {i}</p>")) + "</body></html>";
         var web = new WebFetchTool(new FakeHttp().Respond(HttpStatusCode.OK, html, "text/html").Client());
-        var agent = new AgentConfig { Name = "t", Tools = new() { ["webfetch"] = new ToolPermission { Default = Permission.Allow } }, Output = new OutputLimits { MaxLines = 100, MaxBytes = 51200 } };
+        var agent = new AgentConfig { Name = "t", Tools = new() { ["webfetch"] = Permission.Allow }, Output = new OutputLimits { MaxLines = 100, MaxBytes = 51200 } };
         var box = new GatedToolBox(agent, [web], new SessionPermissions(), new DenyingPermissionPrompt());
 
         var result = await box.RunAsync("webfetch", Args(new { url = "https://example.com/long" }), Context, CancellationToken.None);
@@ -359,8 +359,8 @@ public class WebToolTests : IDisposable
         Assert.Equal("{env:TAVILY_API_KEY}", config.App.Search.ApiKey!.Reference);
         foreach (var agent in new[] { "build", "plan" })
         {
-            Assert.Equal(Permission.Ask, config.Agent(agent).Tools["webfetch"].Default); // a fetched address can carry what the model read
-            Assert.Equal(Permission.Allow, config.Agent(agent).Tools["websearch"].Default);
+            Assert.Equal(Permission.Ask, config.Agent(agent).Tools["webfetch"]); // a fetched address can carry what the model read
+            Assert.Equal(Permission.Allow, config.Agent(agent).Tools["websearch"]);
         }
 
         using var unknown = new Agent.SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(

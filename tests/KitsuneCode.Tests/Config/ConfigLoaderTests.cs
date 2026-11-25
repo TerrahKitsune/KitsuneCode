@@ -46,7 +46,7 @@ public class ConfigLoaderTests
             {
               "name": "build", "model": "local", "reasoningEffort": "low", "systemPrompt": "hi",
               "contextFiles": ["AGENTS.md"],
-              "tools": { "read": "allow", "edit": "ask", "bash": { "default": "ask", "allow": ["git status*"], "deny": [] }, "mcp__kitsune-lua__*": "allow" },
+              "tools": { "read": "allow", "edit": "ask", "bash": "ask", "mcp__kitsune-lua__*": "allow" },
               "externalPaths": "ask", "repeatLimit": 3,
               "limits": { "maxWallTime": "45m", "maxToolCalls": 500, "maxSteps": 200 },
               "output": { "maxLines": 2000, "maxBytes": 51200 },
@@ -69,8 +69,8 @@ public class ConfigLoaderTests
         Assert.Equal(McpTransport.Http, config.Mcp.Servers["mgba"].Type);
 
         var agent = config.Agent("build");
-        Assert.Equal(Permission.Allow, agent.Tools["read"].Default);
-        Assert.Equal(["git status*"], agent.Tools["bash"].Allow);
+        Assert.Equal(Permission.Allow, agent.Tools["read"]);
+        Assert.Equal(Permission.Ask, agent.Tools["bash"]);
         Assert.Equal(TimeSpan.FromMinutes(45), agent.Limits.MaxWallTime);
         Assert.Equal(ShellKind.PowerShell, agent.Shell!.Kind);
         Assert.Equal(5000, agent.Hooks["PostToolUse"][0].TimeoutMs);
@@ -150,6 +150,48 @@ public class ConfigLoaderTests
         dir.File("agents/a.json", $$"""{ "name": "a", "tools": { "{{key}}": "deny" } }""");
 
         Assert.Contains("a", ConfigLoader.Load(new KitsunePaths(dir.Path)).Agents.Keys);
+    }
+
+    [Theory]
+    [InlineData("allow", Permission.Allow)]
+    [InlineData("ask", Permission.Ask)]
+    [InlineData("deny", Permission.Deny)]
+    public void Each_of_the_three_values_loads_for_tools_and_child_permissions(string value, Permission expected)
+    {
+        using var dir = new TempDir();
+        dir.File("agents/a.json", $$"""{ "name": "a", "tools": { "bash": "{{value}}" }, "childPermissions": { "bash": "{{value}}", "elicitation": "{{value}}" } }""");
+
+        var agent = ConfigLoader.Load(new KitsunePaths(dir.Path)).Agent("a");
+
+        Assert.Equal(expected, agent.Tools["bash"]);
+        Assert.Equal((expected, expected), (agent.ChildPermissions["bash"], agent.ChildPermissions["elicitation"]));
+    }
+
+    [Theory]
+    [InlineData("""{ "name": "a", "tools": { "bash": { "default": "ask", "deny": ["rm *"] } } }""", "tools.bash")]
+    [InlineData("""{ "name": "a", "tools": { "read": "allow", "bash": { "default": "allow" } } }""", "tools.bash")]
+    [InlineData("""{ "name": "a", "childPermissions": { "bash": { "default": "ask", "allow": ["git *"] } } }""", "childPermissions.bash")]
+    public void The_object_form_with_command_patterns_fails_to_load_naming_the_file_and_key(string json, string key)
+    {
+        using var dir = new TempDir();
+        string file = dir.File("agents/a.json", json);
+
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+
+        Assert.Equal(file, error.File);
+        Assert.Equal($"{file}: {key}: command patterns are no longer supported; use \"allow\", \"ask\" or \"deny\" (line 1)", error.Message);
+    }
+
+    [Fact]
+    public void Another_word_is_not_a_permission()
+    {
+        using var dir = new TempDir();
+        dir.File("agents/a.json", """{ "name": "a", "tools": { "bash": "sometimes" } }""");
+
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+
+        Assert.Contains("tools.bash", error.Message);
+        Assert.Contains("must be \"allow\", \"ask\" or \"deny\"", error.Message);
     }
 
     [Fact]

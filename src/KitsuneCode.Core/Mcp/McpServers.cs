@@ -120,7 +120,7 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         return Status().Single(st => st.Name == name);
     }
 
-    static bool Wanted(AgentConfig agent, string server) => agent.Tools.Keys.Any(k => KeyCouldMatchServer(k, server));
+    static bool Wanted(AgentConfig agent, string server) => agent.Tools.Where(t => t.Value != Permission.Deny).Any(t => KeyCouldMatchServer(t.Key, server));
 
     /// <summary>Whether a tools key can match a tool of <paramref name="server"/>: the server segment of <c>mcp__server__tool</c> may itself be a wildcard, as in <c>mcp__*__get_*</c>.</summary>
     static bool KeyCouldMatchServer(string key, string server)

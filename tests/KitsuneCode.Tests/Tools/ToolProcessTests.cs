@@ -29,7 +29,7 @@ public class ToolProcessTests
     [InlineData("echo hi && kc answer ses_1 p1 allow")]
     public async Task A_command_that_answers_or_switches_a_session_always_asks_even_when_allowed_or_remembered(string command)
     {
-        var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "t", "tools": { "bash": { "default": "allow", "allow": ["kc*"] } }, "repeatLimit": 0 }""", ConfigLoader.JsonOptions)!;
+        var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "t", "tools": { "bash": "allow" }, "repeatLimit": 0 }""", ConfigLoader.JsonOptions)!;
         using var dir = new TempDir();
         var prompt = new RecordingPrompt(PermissionAnswer.Deny);
         var session = new SessionPermissions();

@@ -26,15 +26,6 @@ public class ChildAnswerGateTests
     }, DateTimeOffset.UtcNow);
 
     [Fact]
-    public async Task A_PowerShell_childs_command_is_matched_without_regard_to_case()
-    {
-        var gate = Gate("""{ "bash": { "default": "allow", "deny": ["Remove-Item*"] } }""", new CountingPrompt(PermissionAnswer.AllowOnce));
-
-        Assert.Equal(ChildAnswerGate.Verdict.Refused, await gate.CheckAsync("c1", "build", Request("remove-item -Recurse src", powershell: true), null, CancellationToken.None));
-        Assert.Equal(ChildAnswerGate.Verdict.Allowed, await gate.CheckAsync("c1", "build", Request("remove-item -Recurse src", powershell: false), null, CancellationToken.None));
-    }
-
-    [Fact]
     public async Task A_rule_that_allows_the_tool_does_not_allow_a_place_outside_the_childs_folder()
     {
         var prompt = new CountingPrompt(PermissionAnswer.Deny);

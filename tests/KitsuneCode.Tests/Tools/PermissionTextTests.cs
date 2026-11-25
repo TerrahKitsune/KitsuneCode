@@ -91,9 +91,9 @@ public class PermissionTextTests
         using var h = new Agent.SessionHarness();
         var build = h.Services().Config.Agent("build");
 
-        Assert.Equal(Permission.Allow, build.Tools["edit"].Default);
-        Assert.Equal(Permission.Allow, build.Tools["write"].Default);
-        Assert.Equal(Permission.Ask, build.Tools["bash"].Default);
+        Assert.Equal(Permission.Allow, build.Tools["edit"]);
+        Assert.Equal(Permission.Allow, build.Tools["write"]);
+        Assert.Equal(Permission.Ask, build.Tools["bash"]);
         Assert.Equal(Permission.Ask, build.ExternalPaths);
     }
 
