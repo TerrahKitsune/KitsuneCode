@@ -281,6 +281,24 @@ public class PermissionGateTests
         Assert.Single(prompt.Asked);
     }
 
+    static PendingInfo Form(string server) => new("p1", PendingInfo.Elicitation, new JsonObject { ["server"] = server, ["message"] = "Who are you?" }, DateTimeOffset.UtcNow);
+
+    [Fact]
+    public async Task A_coordinators_always_allow_for_a_form_covers_that_server_for_every_child_and_no_other_server()
+    {
+        var prompt = new Prompt(PermissionAnswer.AlwaysAllow, PermissionAnswer.AllowOnce);
+        var gate = Gate("""{ "elicitation": "ask" }""", prompt);
+
+        Assert.Equal(ChildAnswerGate.Verdict.Allowed, await gate.CheckAsync("c1", "build", Form("who"), null, CancellationToken.None));
+        Assert.Equal("forms from MCP server who, for all of this session's children", Assert.Single(prompt.Asked).Remembers);
+        Assert.Equal(ChildAnswerGate.Verdict.Allowed, await gate.CheckAsync("c2", "build", Form("who"), null, CancellationToken.None));
+        Assert.Single(prompt.Asked);
+
+        Assert.Equal(ChildAnswerGate.Verdict.Allowed, await gate.CheckAsync("c1", "build", Form("other"), null, CancellationToken.None));
+        Assert.Equal(2, prompt.Asked.Count);
+        Assert.Contains("other", prompt.Asked[1].Remembers);
+    }
+
     [Fact]
     public async Task A_childs_write_in_dot_git_always_asks_the_coordinator_and_has_nothing_to_remember()
     {

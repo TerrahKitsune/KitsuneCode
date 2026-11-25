@@ -29,23 +29,27 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
         if (pending.Details["repeatedCalls"]?.GetValue<int>() is { } times) return await CheckRepeatedCallAsync(childId, pending, times, cancellationToken);
         bool elicitation = pending.Kind == PendingInfo.Elicitation;
         string tool = elicitation ? "elicitation" : (string?)pending.Details["tool"] ?? "";
+        // childPermissions has one entry for forms, but what "Always allow" grants is per server.
+        string server = (string?)pending.Details["server"] ?? "";
+        string granted = elicitation ? $"elicitation:{server}" : tool;
 
         // The same decision as the child's own gate, with childPermissions as the table; the child asked about its places and .git, so they count as asked.
         var grants = permissions.ChildGrants;
         var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? "").Where(p => !grants.IsFolderGranted(p)).ToList();
         bool inGit = pending.Details["inGit"]?.GetValue<bool>() == true;
-        var decision = PermissionDecision.Decide(PermissionRules.For(agent.ChildPermissions, tool) ?? Permission.Ask, grants.IsToolGranted(tool), Permission.Ask, places, inGit);
+        var decision = PermissionDecision.Decide(PermissionRules.For(agent.ChildPermissions, tool) ?? Permission.Ask, grants.IsToolGranted(granted), Permission.Ask, places, inGit);
         if (decision.Outcome == Permission.Allow) return Verdict.Allowed;
         if (decision.Outcome == Permission.Deny) return Verdict.Refused;
 
         string asked = SessionTools.PendingText(pending);
         var input = JsonSerializer.SerializeToElement(new { child = childId, agent = childAgent, asked, coordinatorChose = elicitation ? "accept" : "allow", reason });
-        string? remembers = decision.Remembers(tool) is { } what ? $"{what}, for all of this session's children" : null;
+        string? what = elicitation && decision.ToolAsks && !decision.FolderAsks ? $"forms from MCP server {server}" : decision.Remembers(tool);
+        string? remembers = what is null ? null : $"{what}, for all of this session's children";
         var answer = await prompt.AskAsync(new PermissionRequest("session_answer", input, "session_answer", remembers), cancellationToken);
         switch (answer)
         {
             case PermissionAnswer.AlwaysAllow:
-                decision.Remember(grants, tool);
+                decision.Remember(grants, granted);
                 return Verdict.Allowed;
             case PermissionAnswer.AllowOnce:
                 return Verdict.Allowed;

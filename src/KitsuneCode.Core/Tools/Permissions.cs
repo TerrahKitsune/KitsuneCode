@@ -116,7 +116,7 @@ public sealed class SessionPermissions(SessionPermissions? parent = null)
 /// What a call needs: <see cref="Outcome"/> is allow (run it), ask or deny. A call can ask for more than one reason; it gets one prompt.
 /// <see cref="Folders"/> are the places outside the project that "Always allow" would grant.
 /// </summary>
-public sealed record CallDecision(Permission Outcome, bool ToolAsks, bool FolderAsks, bool GitAsks, IReadOnlyList<string> Folders)
+public sealed record CallDecision(Permission Outcome, bool ToolAsks, bool FolderAsks, IReadOnlyList<string> Folders)
 {
     /// <summary>What "Always allow" remembers for this call: the folders when a place outside the project made it ask (so the tool asks again on its next call), else the tool; nothing for a <c>.git</c> write alone.</summary>
     public void Remember(PermissionGrants grants, string tool)
@@ -143,10 +143,10 @@ public static class PermissionDecision
     public static CallDecision Decide(Permission rule, bool toolGranted, Permission externalPaths, IReadOnlyList<string> outsideFolders, bool inGit)
     {
         if (rule == Permission.Deny || (outsideFolders.Count > 0 && externalPaths == Permission.Deny))
-            return new CallDecision(Permission.Deny, false, false, false, outsideFolders);
+            return new CallDecision(Permission.Deny, false, false, outsideFolders);
         bool toolAsks = rule == Permission.Ask && !toolGranted;
         bool folderAsks = outsideFolders.Count > 0 && externalPaths == Permission.Ask;
-        return new CallDecision(toolAsks || folderAsks || inGit ? Permission.Ask : Permission.Allow, toolAsks, folderAsks, inGit, outsideFolders);
+        return new CallDecision(toolAsks || folderAsks || inGit ? Permission.Ask : Permission.Allow, toolAsks, folderAsks, outsideFolders);
     }
 
     /// <summary>The folder a grant covers for a path outside the project: the file's directory, or the folder itself when the path is one.</summary>
