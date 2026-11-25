@@ -341,7 +341,7 @@ public class SubAgentTests
 
         var calls = rig.All.Where(m => m.SubagentId is not null).SelectMany(m => m.ToolCalls).ToDictionary(c => c.CallId);
         Assert.Equal(ToolStatus.Denied, calls["sub-bash"].Status);
-        Assert.Equal("Permission denied: bash: echo hi needs the user's approval, which a headless run can't ask for.", calls["sub-bash"].Output);
+        Assert.Equal("Permission denied: bash: echo hi needs the user's approval, and nobody is attached to give it. Work inside the project and its scratchpad, or say what you need so the user can arrange it.", calls["sub-bash"].Output);
         Assert.Equal(ToolStatus.Ok, calls["sub-list"].Status);
         Assert.Equal(0, rig.Prompt.Asked);
     }
@@ -350,7 +350,7 @@ public class SubAgentTests
     public async Task The_sessions_always_allow_answers_apply_to_its_sub_agents()
     {
         using var rig = new Rig();
-        rig.Parent.Permissions.AlwaysAllow("bash|echo hi*|");
+        rig.Parent.Permissions.Grants.GrantTool("bash");
         rig.Call(new { tasks = new[] { "t" } });
         rig.Provider.ToolCall("bash", """{"command":"echo hi"}""", "sub-bash");
         rig.Provider.Text("said hi");

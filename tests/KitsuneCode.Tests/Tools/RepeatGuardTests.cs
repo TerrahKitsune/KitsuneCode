@@ -187,7 +187,7 @@ public class RepeatGuardTests
     public async Task An_ordinary_permission_still_accepts_always()
     {
         var pending = new PendingInput();
-        var answer = pending.WrapPermission(null).AskAsync(new PermissionRequest("bash", Same, "bash"), TestContext.Current.CancellationToken);
+        var answer = pending.WrapPermission(null).AskAsync(new PermissionRequest("bash", Same, "bash", Remembers: "the bash tool"), TestContext.Current.CancellationToken);
 
         pending.Answer(pending.List().Single().Id, PendingAnswers.Permission("always"));
 

@@ -5,8 +5,9 @@ using KitsuneCode.Core.Tools.BuiltIn;
 namespace KitsuneCode.Core.Tools;
 
 /// <summary>
-/// An agent's tools with its permissions applied: only listed tools are offered; each call passes the repeat guard,
-/// the tool's allow/ask/deny (bash patterns included) and <c>externalPaths</c>; results are cut to the output limits.
+/// An agent's tools with its permissions applied: only tools that are not denied are offered; each call passes the repeat guard, the tool's
+/// allow/ask/deny and <c>externalPaths</c> (for the paths of the file tools and a bash <c>workdir</c>, the only ones kc knows are paths); results are
+/// cut to the output limits.
 /// </summary>
 public sealed class GatedToolBox(
     AgentConfig agent, Func<IEnumerable<ITool>> available, SessionPermissions session, IPermissionPrompt prompt,
@@ -73,9 +74,13 @@ public sealed class GatedToolBox(
         }
     }
 
-    /// <summary>Inside: the working folder, the session's scratchpad, and the scratchpad of a session this one started.</summary>
+    /// <summary>
+    /// Inside: the working folder, the session's scratchpad, the scratchpad of a session this one started, and the folders "Always allow"
+    /// granted. The one definition, for every tool.
+    /// </summary>
     bool IsInside(string path, ToolContext context) =>
-        ToolPaths.IsInside(path, context.WorkingFolder) || (context.ScratchDir is { } scratch && ToolPaths.IsInside(path, scratch)) || (_childScratchpad?.Invoke(path) ?? false);
+        ToolPaths.IsInside(path, context.WorkingFolder) || (context.ScratchDir is { } scratch && ToolPaths.IsInside(path, scratch))
+        || (_childScratchpad?.Invoke(path) ?? false) || _session.Grants.IsFolderGranted(path);
 
     // The session log folder and skill folders are readable, not writable, outside the working folder.
     static bool ReadsOnly(ITool tool) => tool is ReadTool or GlobTool or GrepTool or ListTool;
@@ -86,74 +91,45 @@ public sealed class GatedToolBox(
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { throw new ToolArgumentException($"Invalid workdir: {workdir}"); }
     }
 
+    /// <summary>
+    /// Only what kc knows is a path is checked: the path arguments of the file tools and a bash <c>workdir</c>. The text of a bash command
+    /// and the arguments of an MCP tool are not read for paths at all, so for them the tool's value is the whole rule.
+    /// </summary>
     async Task<ToolResult?> CheckPermissionAsync(ITool tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
         if (tool is Skills.IImplicitTool) return null;
         var rule = PermissionRules.For(_agent.Tools, tool.Name) ?? Permission.Deny;
         string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
-        bool powershell = tool is BashTool { Shell: ShellKind.PowerShell };
-        var permission = rule;
         string reason = command is null ? tool.Name : $"bash: {command}";
 
-        string? workdir = tool is BashTool && ToolArgs.OptionalString(input, "workdir") is { } dir ? ResolveWorkdir(dir, context.WorkingFolder) : null;
-        var scan = tool is BashTool bash && command is not null
-            ? BashPathGuard.Scan(command, context.WorkingFolder, context.ScratchDir, bash.Shell, workdir)
-            : BashPathScan.None;
         var outside = tool is IPathTool paths
             ? paths.Paths(input, context.WorkingFolder)
-                .Where(p => !IsInside(p, context)
-                    && !(ReadsOnly(tool) && (ToolPaths.IsInside(p, context.SessionLogDir) || _readableFolders.Any(f => ToolPaths.IsInside(p, f))))).ToList()
-            : [.. scan.Outside];
-        if (workdir is not null && !IsInside(workdir, context) && !outside.Contains(workdir)) outside.Insert(0, workdir);
-        if (outside.Count > 0)
-        {
-            permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);
-            reason += $" (outside the working folder: {string.Join(", ", outside)})";
-        }
-        if (scan.Unresolvable.Count > 0)
-        {
-            // Not knowing where it writes means it might be outside the folder, which is what externalPaths governs.
-            permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);
-            reason += $" (names a place that can't be checked: {string.Join(", ", scan.Unresolvable)})";
-        }
-        if (scan.Writes.Count > 0 && rule != Permission.Allow)
-        {
-            // A redirect writes a file the write tools would have asked about, and a remembered command must not cover it.
-            permission = PermissionRules.Stricter(permission, Permission.Ask);
-            reason += $" (writes {string.Join(", ", scan.Writes)} through a redirect)";
-        }
-        var gitPlaces = tool is IPathTool gitPaths && !ReadsOnly(tool) ? gitPaths.Paths(input, context.WorkingFolder).Where(ToolPaths.IsInGitFolder).ToList() : [];
-        if (gitPlaces.Count > 0)
-        {
-            // Git runs what its config and hooks name, so a file there is code that runs later.
-            permission = PermissionRules.Stricter(permission, Permission.Ask);
-            reason += " (inside a .git folder)";
-        }
+                .Where(p => !IsInside(p, context) && !(ReadsOnly(tool) && (ToolPaths.IsInside(p, context.SessionLogDir) || _readableFolders.Any(f => ToolPaths.IsInside(p, f))))).ToList()
+            : [];
+        if (tool is BashTool && ToolArgs.OptionalString(input, "workdir") is { } dir && ResolveWorkdir(dir, context.WorkingFolder) is var workdir && !IsInside(workdir, context))
+            outside.Insert(0, workdir);
+        var folders = outside.Select(PermissionDecision.FolderOf).Distinct().ToList();
+        // Git runs what its config and hooks name, so a file there is code that runs later.
+        bool inGit = tool is IPathTool gitPaths && !ReadsOnly(tool) && gitPaths.Paths(input, context.WorkingFolder).Any(ToolPaths.IsInGitFolder);
 
-        bool controlsSessions = command is not null && PermissionRules.ControlsSessions(command, powershell);
-        if (controlsSessions) permission = PermissionRules.Stricter(permission, Permission.Ask); // approving a prompt is the user's to do, whatever a pattern or an earlier answer says
+        var decision = PermissionDecision.Decide(rule, _session.Grants.IsToolGranted(tool.Name), _agent.ExternalPaths, folders, inGit);
+        if (outside.Count > 0) reason += $" (outside the working folder: {string.Join(", ", outside)})";
+        if (inGit) reason += " (inside a .git folder)";
 
-        if (permission == Permission.Allow) return null;
-        if (permission == Permission.Deny) return ToolResult.Deny($"Permission denied: the agent's configuration does not allow {reason}.");
+        if (decision.Outcome == Permission.Allow) return null;
+        if (decision.Outcome == Permission.Deny) return ToolResult.Deny($"Permission denied: the agent's configuration does not allow {reason}.");
+        if (!_prompt.CanAsk)
+            return ToolResult.Deny($"Permission denied: {reason} needs the user's approval, and nobody is attached to give it. Work inside the project and its scratchpad, or say what you need so the user can arrange it.");
 
-        // Always allow remembers a bash command by the prefix of each chained command, plus whatever made it ask.
-        var places = outside.Concat(scan.Unresolvable).Concat(scan.Writes.Select(w => $">{w}")).Concat(gitPlaces).ToList();
-        var prefixes = command is null ? [] : PermissionRules.Prefixes(command, powershell);
-        var keys = PermissionRules.RememberKeys("", tool.Name, command, prefixes, places);
-        if (!controlsSessions && keys.All(_session.IsAlwaysAllowed)) return null;
-        string? remembers = command is null ? null
-            : string.Join(", ", prefixes.Select(p => $"`{p}`")) + (places.Count > 0 ? $" for {string.Join(", ", places)}" : "");
-        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason, remembers, places, powershell, context.WorkingFolder), cancellationToken))
+        switch (await _prompt.AskAsync(new PermissionRequest(tool.Name, input, reason, decision.Remembers(tool.Name), folders, context.WorkingFolder, InGit: inGit), cancellationToken))
         {
             case PermissionAnswer.AlwaysAllow:
-                foreach (var key in keys) _session.AlwaysAllow(key);
+                decision.Remember(_session.Grants, tool.Name);
                 return null;
             case PermissionAnswer.AllowOnce:
                 return null;
             default:
-                return ToolResult.Deny(_prompt is DenyingPermissionPrompt
-                    ? $"Permission denied: {reason} needs the user's approval, which a headless run can't ask for."
-                    : $"Permission denied: the user declined {reason}.");
+                return ToolResult.Deny($"Permission denied: the user declined {reason}.");
         }
     }
 }

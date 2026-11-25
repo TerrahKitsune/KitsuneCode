@@ -38,16 +38,18 @@ public class ChildAnswerGateTests
     }
 
     [Fact]
-    public async Task A_remembered_answer_covers_the_same_command_and_places_and_nothing_else()
+    public async Task An_always_allow_for_a_place_grants_the_folder_first_and_then_the_tool_asks_again_and_a_grant_covers_every_child()
     {
-        var remembered = new SessionPermissions();
         var prompt = new CountingPrompt(PermissionAnswer.AlwaysAllow);
-        var gate = Gate("""{ "bash": "ask" }""", prompt, remembered);
+        var gate = Gate("""{ "bash": "ask" }""", prompt);
 
         await gate.CheckAsync("c1", "build", Request("dotnet test one", places: [@"C:\x"]), null, CancellationToken.None);
-        await gate.CheckAsync("c1", "build", Request("dotnet test two", places: [@"C:\x"]), null, CancellationToken.None);
-        Assert.Equal(1, prompt.Asked);
-        await gate.CheckAsync("c1", "build", Request("dotnet test two", places: [@"C:\y"]), null, CancellationToken.None);
+        Assert.Equal(1, prompt.Asked); // the folder
+        await gate.CheckAsync("c2", "build", Request("dotnet test two", places: [@"C:\x"]), null, CancellationToken.None);
+        Assert.Equal(2, prompt.Asked); // the tool
+        await gate.CheckAsync("c1", "build", Request("dotnet test three", places: [@"C:\x"]), null, CancellationToken.None);
         Assert.Equal(2, prompt.Asked);
+        await gate.CheckAsync("c1", "build", Request("dotnet test four", places: [@"C:\y"]), null, CancellationToken.None);
+        Assert.Equal(3, prompt.Asked); // another folder
     }
 }

@@ -36,24 +36,6 @@ public class LinuxTests
     }
 
     [Fact]
-    public void Any_absolute_path_is_a_path_and_drive_letters_and_the_msys_mapping_mean_nothing_on_linux()
-    {
-        OnlyOn.Linux();
-        string work = "/work/project", temp = "/tmp";
-        BashPathScan Scan(string command) => BashPathGuard.Scan(command, work, temp, ShellKind.Bash);
-
-        Assert.Equal("/c/x", Assert.Single(Scan("ls /c/x").Outside)); // not C:\x
-        Assert.Equal("/etc/passwd", Assert.Single(Scan("cat /etc/passwd").Outside));
-        Assert.Equal("/work", Assert.Single(Scan("cd ..").Outside));
-        Assert.Equal("/elsewhere/f", Assert.Single(Scan("echo x > /elsewhere/f").Outside));
-        Assert.Equal("/elsewhere/f", Assert.Single(Scan("bash -c \"rm /elsewhere/f\"").Outside));
-        Assert.Empty(Scan("ls /work/project/src ./x sub/y /tmp/a /dev/null").Outside);
-        Assert.Empty(Scan("echo x > /dev/null 2>&1").Outside);
-        Assert.Empty(Scan("echo C:/x D:\\y").Outside);
-        Assert.Single(Scan("echo x > $OUT").Unresolvable);
-    }
-
-    [Fact]
     public void Paths_are_case_sensitive_and_slash_c_is_an_ordinary_folder()
     {
         OnlyOn.Linux();

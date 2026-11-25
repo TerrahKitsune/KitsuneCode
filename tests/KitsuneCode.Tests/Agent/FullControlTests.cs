@@ -289,7 +289,7 @@ public class FullControlTests
         var windowToken = CancellationToken.None;
         var window = new TaskCompletionSource<PermissionAnswer>();
         var prompt = pending.WrapPermission(new FakeWindow(window, t => windowToken = t));
-        var request = new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls");
+        var request = new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool");
 
         // The CLI answers first: the window's ask is cancelled (its dialog closes) and the CLI's answer is used.
         var asked = prompt.AskAsync(request, Token);
@@ -377,7 +377,7 @@ public class FullControlTests
         using var h = new SessionHarness();
         var pending = new PendingInput();
         h.Tools.Add(new AskTool(ct => pending.WrapPermission(null)
-            .AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+            .AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
         h.Provider.Text("first").ToolCall("ask", "{}").Text("after the ask").Text("third");
         var events = new EventBroadcaster(h.Sink);
         using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);

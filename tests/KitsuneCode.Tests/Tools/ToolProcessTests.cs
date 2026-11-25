@@ -11,45 +11,6 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>What the processes a tool starts may know and do: no secrets from the config, and no answering the user's prompts.</summary>
 public class ToolProcessTests
 {
-    sealed class RecordingPrompt(PermissionAnswer answer) : IPermissionPrompt
-    {
-        public List<PermissionRequest> Asked { get; } = [];
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken) { Asked.Add(request); return Task.FromResult(answer); }
-    }
-
-    [Theory]
-    [InlineData("kc answer ses_1 p1 allow")]
-    [InlineData("kc agent ses_1 build")]
-    [InlineData("kc model ses_1 local")]
-    [InlineData("kc effort ses_1 high")]
-    [InlineData("kc end ses_1")]
-    [InlineData("X=1 kc  answer ses_1 p1 always")]
-    [InlineData("\"kc\" answer ses_1 p1 allow")]
-    [InlineData("/usr/local/bin/kc answer ses_1 p1 allow")]
-    [InlineData("echo hi && kc answer ses_1 p1 allow")]
-    public async Task A_command_that_answers_or_switches_a_session_always_asks_even_when_allowed_or_remembered(string command)
-    {
-        var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "t", "tools": { "bash": "allow" }, "repeatLimit": 0 }""", ConfigLoader.JsonOptions)!;
-        using var dir = new TempDir();
-        var prompt = new RecordingPrompt(PermissionAnswer.Deny);
-        var session = new SessionPermissions();
-        session.AlwaysAllow("bash|kc answer*|"); // remembered by an earlier answer
-        var box = new GatedToolBox(agent, BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Where(t => t.Name == "bash"), session, prompt);
-        var context = new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c" };
-        Assert.True(PermissionRules.ControlsSessions(command));
-        var result = await box.RunAsync("bash", JsonSerializer.SerializeToElement(new { command }), context, CancellationToken.None);
-
-        Assert.True(result.Denied);
-        Assert.Single(prompt.Asked);
-    }
-
-    [Theory]
-    [InlineData("kc status ses_1")]
-    [InlineData("kc send ses_1 hello")]
-    [InlineData("echo kc answer")]
-    public void Other_commands_are_not_session_control(string command) =>
-        Assert.False(PermissionRules.ControlsSessions(command));
-
     [Theory]
     [InlineData("answer")]
     [InlineData("agent")]

@@ -269,7 +269,7 @@ public class ChatWindowTests
         }, control: true, setup: (app, pending) =>
         {
             var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
-            h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+            h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
         });
     }
 
@@ -294,7 +294,7 @@ public class ChatWindowTests
         }, control: true, setup: (app, pending) =>
         {
             var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
-            h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+            h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
         });
     }
 

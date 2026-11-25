@@ -2,18 +2,19 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Core.Tools;
 
 public enum PermissionAnswer { AllowOnce, AlwaysAllow, Deny }
 
 /// <summary>
-/// A tool call that needs the user's approval, and why. <paramref name="Remembers"/> is what "Always allow" will remember;
-/// <paramref name="Places"/> are the paths outside the working folder (and redirect targets that can't be checked) that made it ask.
+/// A tool call that needs the user's approval, and why. <paramref name="Remembers"/> is what "Always allow" will remember (null: nothing, so
+/// there is no such answer); <paramref name="Places"/> are the folders outside the project that made it ask, which "Always allow" grants.
 /// <paramref name="RepeatedCalls"/> marks the request that the model made the same call that many times in a row and was told to stop:
-/// it is answered with allow or deny only.
+/// it is answered with allow or deny only. <paramref name="InGit"/> marks a write inside a <c>.git</c> folder.
 /// </summary>
-public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null, IReadOnlyList<string>? Places = null, bool PowerShell = false, string? WorkingFolder = null, int? RepeatedCalls = null);
+public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null, IReadOnlyList<string>? Places = null, string? WorkingFolder = null, int? RepeatedCalls = null, bool InGit = false);
 
 /// <summary>Asks the user about a call whose permission is <c>ask</c>.</summary>
 public interface IPermissionPrompt
@@ -33,24 +34,51 @@ public sealed class DenyingPermissionPrompt : IPermissionPrompt
         Task.FromResult(PermissionAnswer.Deny);
 }
 
-/// <summary>What a session remembers about permissions: "always allow" answers and the repeat guard's count.</summary>
+/// <summary>What "Always allow" has granted: tools that no longer ask, and folders (with everything below them) outside the project that no longer ask for any tool.</summary>
+public sealed class PermissionGrants(PermissionGrants? parent = null)
+{
+    readonly Lock _gate = new();
+    readonly HashSet<string> _tools = [];
+    readonly List<string> _folders = [];
+
+    /// <summary>Whether the tool was granted here, or by the session this one belongs to (a sub-agent's parent).</summary>
+    public bool IsToolGranted(string tool)
+    {
+        lock (_gate)
+            if (_tools.Contains(tool)) return true;
+        return parent?.IsToolGranted(tool) ?? false;
+    }
+
+    public void GrantTool(string tool) { lock (_gate) _tools.Add(tool); }
+
+    /// <summary>Whether <paramref name="path"/> is in a granted folder, here or in the parent's grants.</summary>
+    public bool IsFolderGranted(string path)
+    {
+        string[] folders;
+        lock (_gate) folders = [.. _folders];
+        return folders.Any(f => ToolPaths.IsInside(path, f)) || (parent?.IsFolderGranted(path) ?? false);
+    }
+
+    public void GrantFolder(string folder)
+    {
+        lock (_gate)
+            if (!_folders.Any(f => f.Equals(folder, ToolPaths.PathComparison))) _folders.Add(folder);
+    }
+}
+
+/// <summary>What a session remembers about permissions: what "Always allow" granted, the repeat guard's count, and the grants it gives for its children.</summary>
 public sealed class SessionPermissions(SessionPermissions? parent = null)
 {
-    readonly HashSet<string> _alwaysAllowed = [];
     readonly Lock _repeatGate = new();
     readonly HashSet<string> _repeatsAllowedFor = [];
     string? _lastCall;
     int _repeats;
 
-    /// <summary>Whether it was allowed always here, or by the session this one belongs to (a sub-agent's parent).</summary>
-    public bool IsAlwaysAllowed(string key)
-    {
-        lock (_alwaysAllowed)
-            if (_alwaysAllowed.Contains(key)) return true;
-        return parent?.IsAlwaysAllowed(key) ?? false;
-    }
+    /// <summary>The grants of this session; a sub-agent sees its spawner's too.</summary>
+    public PermissionGrants Grants { get; } = new(parent?.Grants);
 
-    public void AlwaysAllow(string key) { lock (_alwaysAllowed) _alwaysAllowed.Add(key); }
+    /// <summary>What a coordinator granted with "Always allow" for all of its children's requests.</summary>
+    public PermissionGrants ChildGrants { get; } = new();
 
     /// <summary>Counts a call; returns how many identical calls in a row came before it.</summary>
     public int CountRepeat(string tool, JsonElement input)
@@ -84,8 +112,50 @@ public sealed class SessionPermissions(SessionPermissions? parent = null)
     }
 }
 
+/// <summary>
+/// What a call needs: <see cref="Outcome"/> is allow (run it), ask or deny. A call can ask for more than one reason; it gets one prompt.
+/// <see cref="Folders"/> are the places outside the project that "Always allow" would grant.
+/// </summary>
+public sealed record CallDecision(Permission Outcome, bool ToolAsks, bool FolderAsks, bool GitAsks, IReadOnlyList<string> Folders)
+{
+    /// <summary>What "Always allow" remembers for this call: the folders when a place outside the project made it ask (so the tool asks again on its next call), else the tool; nothing for a <c>.git</c> write alone.</summary>
+    public void Remember(PermissionGrants grants, string tool)
+    {
+        if (FolderAsks) foreach (var folder in Folders) grants.GrantFolder(folder);
+        else if (ToolAsks) grants.GrantTool(tool);
+    }
+
+    /// <summary>The words for what "Always allow" remembers, or null when it remembers nothing.</summary>
+    public string? Remembers(string tool) =>
+        FolderAsks ? $"the folder{(Folders.Count > 1 ? "s" : "")} {string.Join(", ", Folders)} (and everything below {(Folders.Count > 1 ? "them" : "it")}), for every tool"
+        : ToolAsks ? $"the {tool} tool"
+        : null;
+}
+
+/// <summary>The one decision for a call, used by an agent's own gate and by a coordinator answering for its child.</summary>
+public static class PermissionDecision
+{
+    /// <summary>
+    /// A tool on <c>allow</c> runs unless a place is outside the project, in which case <paramref name="externalPaths"/> decides; a tool on
+    /// <c>ask</c> asks until its tool is granted; a write inside <c>.git</c> always asks; <c>deny</c> is deny. <paramref name="outsideFolders"/>
+    /// are the folders outside the project, granted ones already left out.
+    /// </summary>
+    public static CallDecision Decide(Permission rule, bool toolGranted, Permission externalPaths, IReadOnlyList<string> outsideFolders, bool inGit)
+    {
+        if (rule == Permission.Deny || (outsideFolders.Count > 0 && externalPaths == Permission.Deny))
+            return new CallDecision(Permission.Deny, false, false, false, outsideFolders);
+        bool toolAsks = rule == Permission.Ask && !toolGranted;
+        bool folderAsks = outsideFolders.Count > 0 && externalPaths == Permission.Ask;
+        return new CallDecision(toolAsks || folderAsks || inGit ? Permission.Ask : Permission.Allow, toolAsks, folderAsks, inGit, outsideFolders);
+    }
+
+    /// <summary>The folder a grant covers for a path outside the project: the file's directory, or the folder itself when the path is one.</summary>
+    public static string FolderOf(string path) =>
+        Directory.Exists(path) ? Path.TrimEndingDirectorySeparator(path) : Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)) ?? path;
+}
+
 /// <summary>How an agent's <c>tools</c> map applies to tool names.</summary>
-public static partial class PermissionRules
+public static class PermissionRules
 {
     /// <summary>The entry for a tool: its exact name, else the most specific wildcard. Null means not listed.</summary>
     public static Permission? For(IReadOnlyDictionary<string, Permission> tools, string tool)
@@ -95,120 +165,10 @@ public static partial class PermissionRules
             .OrderByDescending(t => t.Key.Length).Select(t => (Permission?)t.Value).FirstOrDefault();
     }
 
-    /// <summary>
-    /// The commands a command line chains. Quotes are not honoured, so a quoted separator splits too: that can only
-    /// make the answer stricter.
-    /// </summary>
-    public static IReadOnlyList<string> CommandSegments(string command, bool powershell = false) =>
-        [.. (powershell ? PowerShellSeparatorPattern() : SeparatorPattern()).Split(FdDuplicationPattern().Replace(command, " "))
-            .Select(Unwrap)
-            .Where(s => s.Length > 0)];
-
-    /// <summary>A segment without the brackets of a group around it: leading <c>(</c> and <c>{</c>, and closing ones nothing opened.</summary>
-    static string Unwrap(string segment)
-    {
-        string text = segment.Trim().TrimStart('(', '{').Trim();
-        while (text.Length > 0 && text[^1] is ')' or '}' && text.Count(c => c == text[^1]) > text.Count(c => c == (text[^1] == ')' ? '(' : '{')))
-            text = text[..^1].TrimEnd();
-        return text;
-    }
-
-    static readonly HashSet<string> ShellKeywords = new(StringComparer.OrdinalIgnoreCase) { "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time" };
-    static readonly HashSet<string> Wrappers = new(StringComparer.OrdinalIgnoreCase) { "command", "builtin", "exec", "env", "nohup", "sudo", "doas", "nice" };
-    static readonly HashSet<string> GitOptionsWithValue = new(StringComparer.Ordinal) { "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix" };
-
-    /// <summary>The words of a segment, split at any whitespace, with quotes dropped.</summary>
-    static List<string> Words(string segment) =>
-        [.. segment.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(w => w.Replace("\"", "").Replace("'", "")).Where(w => w.Length > 0)];
-
-    /// <summary>
-    /// The command of a segment in its plainest spelling: whitespace collapsed, quotes dropped, leading keywords, assignments and wrappers
-    /// (<c>then</c>, <c>X=1</c>, <c>env</c>, <c>command</c>) removed, the program name without its folder or <c>.exe</c> (<c>/usr/bin/rm</c>,
-    /// <c>\rm</c>), and git's global options (<c>-C x</c>, <c>-c k=v</c>) skipped.
-    /// </summary>
-    public static string Normalize(string segment)
-    {
-        var words = Words(segment);
-        int i = 0;
-        while (i < words.Count)
-        {
-            if (ShellKeywords.Contains(words[i]) || Assignment().IsMatch(words[i])) { i++; continue; }
-            if (!Wrappers.Contains(ProgramName(words[i]))) break;
-            i++;
-            while (i < words.Count && (words[i].StartsWith('-') || Assignment().IsMatch(words[i]))) i++;
-        }
-        if (i >= words.Count) return string.Join(' ', words);
-        var rest = words.Skip(i).ToList();
-        rest[0] = ProgramName(rest[0]);
-        if (rest[0] == "git")
-        {
-            int j = 1;
-            while (j < rest.Count && rest[j].StartsWith('-')) j += GitOptionsWithValue.Contains(rest[j]) ? 2 : 1;
-            rest.RemoveRange(1, Math.Min(j, rest.Count) - 1);
-        }
-        return string.Join(' ', rest);
-    }
-
-    static bool IsAbsolute(string word) => word.StartsWith('/') || word.StartsWith('\\') || (word.Length > 2 && char.IsLetter(word[0]) && word[1] == ':');
-
-    static string ProgramName(string word)
-    {
-        if (!IsAbsolute(word)) return word.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? word[..^4] : word;
-        string name = word[(word.LastIndexOfAny(['/', '\\']) + 1)..];
-        return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
-    }
-
-    /// <summary>
-    /// What "Always allow" remembers for a bash command: per chained command its first word, plus the second when it
-    /// is a subcommand (<c>dotnet test*</c>, <c>git log*</c>, <c>sleep*</c>), read from the command's <see cref="Normalize">plain form</see>.
-    /// </summary>
-    public static IReadOnlyList<string> Prefixes(string command, bool powershell = false) =>
-        [.. CommandSegments(command, powershell)
-            .Select(s => Normalize(s).Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            .Where(words => words.Length > 0)
-            .Select(words => (words.Length > 1 && SubcommandPattern().IsMatch(words[1]) ? $"{words[0]} {words[1]}" : words[0]) + "*")
-            .Select(prefix => powershell ? prefix.ToLowerInvariant() : prefix)
-            .Distinct()];
-
-    /// <summary>Whether a command line answers a prompt or switches or ends a session through <c>kc</c>: what only the user should do.</summary>
-    public static bool ControlsSessions(string command, bool powershell = false) =>
-        CommandSegments(command, powershell).Select(s => Normalize(s).Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            .Any(words => words.Length > 1 && words[0].Equals("kc", StringComparison.OrdinalIgnoreCase) && words[1] is "answer" or "agent" or "model" or "effort" or "end");
-
-    /// <summary>
-    /// The keys "Always allow" remembers a call by: a tool by the places that made it ask, a bash command by each chained command's prefix and those
-    /// places. <paramref name="scope"/> tells whose answers they are (the session's own, or those it gives for children).
-    /// </summary>
-    public static IReadOnlyList<string> RememberKeys(string scope, string tool, string? command, IReadOnlyList<string> prefixes, IReadOnlyList<string> places)
-    {
-        string where = string.Join("|", places);
-        if (command is null) return [$"{scope}{tool}|{where}"];
-        return prefixes.Count == 0 ? [$"{scope}bash|{command}"] : [.. prefixes.Select(p => $"{scope}bash|{p}|{where}")];
-    }
-
-    public static Permission Stricter(Permission a, Permission b) => (Permission)Math.Max((int)a, (int)b);
-
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, bool), Regex> WildcardCache = new();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Regex> WildcardCache = new();
 
     /// <summary><c>*</c> matches any run of characters; everything else literally.</summary>
-    public static Regex Wildcard(string pattern, bool ignoreCase = false) =>
-        WildcardCache.GetOrAdd((pattern, ignoreCase), key =>
-            new Regex("^" + string.Join(".*", key.Item1.Split('*').Select(Regex.Escape)) + "$",
-                RegexOptions.Singleline | RegexOptions.CultureInvariant | (key.Item2 ? RegexOptions.IgnoreCase : RegexOptions.None)));
-
-    [GeneratedRegex(@"\d*>&(?:\d+|-)")]
-    private static partial Regex FdDuplicationPattern();
-
-    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_-]*$")]
-    private static partial Regex SubcommandPattern();
-
-    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*=")]
-    private static partial Regex Assignment();
-
-    [GeneratedRegex(@"\$\(|<\(|>\(|@\(|&&|\|\||[;&|`\r\n]")]
-    private static partial Regex SeparatorPattern();
-
-    // A PowerShell command can sit in any parenthesis or script block.
-    [GeneratedRegex(@"\$\(|<\(|>\(|@\(|&&|\|\||[;&|`\r\n(){}]")]
-    private static partial Regex PowerShellSeparatorPattern();
+    public static Regex Wildcard(string pattern) =>
+        WildcardCache.GetOrAdd(pattern, p =>
+            new Regex("^" + string.Join(".*", p.Split('*').Select(Regex.Escape)) + "$", RegexOptions.Singleline | RegexOptions.CultureInvariant));
 }

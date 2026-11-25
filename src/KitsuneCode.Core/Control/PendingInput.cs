@@ -162,14 +162,15 @@ public sealed class PendingInput
             var details = new JsonObject
             {
                 ["tool"] = request.Tool, ["reason"] = request.Reason, ["remembers"] = request.Remembers,
-                ["places"] = new JsonArray([.. (request.Places ?? []).Select(p => (JsonNode?)p)]), ["powershell"] = request.PowerShell,
+                ["places"] = new JsonArray([.. (request.Places ?? []).Select(p => (JsonNode?)p)]), ["inGit"] = request.InGit,
                 ["text"] = PermissionText.Describe(request.Tool, request.Input, request.WorkingFolder ?? Directory.GetCurrentDirectory()),
                 ["input"] = request.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(request.Input.GetRawText()),
                 ["repeatedCalls"] = request.RepeatedCalls,
             };
-            bool repeated = request.RepeatedCalls is not null;
+            // Nothing to remember (a repeated call, a write in .git): there is no such thing as always.
+            bool nothingToRemember = request.RepeatedCalls is not null || request.Remembers is null;
             return owner.AskAsync(PendingInfo.Permission, details, window is null ? null : ct => window.AskAsync(request, ct),
-                answer => PendingAnswers.ParsePermission(answer, repeated), PermissionAnswer.Deny, cancellationToken);
+                answer => PendingAnswers.ParsePermission(answer, nothingToRemember), PermissionAnswer.Deny, cancellationToken);
         }
     }
 

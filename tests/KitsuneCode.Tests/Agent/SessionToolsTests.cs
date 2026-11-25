@@ -84,7 +84,7 @@ public class SessionToolsTests
                     List<string> places = input.TryGetProperty("places", out var p) ? [.. p.EnumerateArray().Select(x => x.GetString()!)] : [];
                     object arguments = command is null ? new { filePath = places[0] } : new { command };
                     var request = new PermissionRequest(tool, JsonDocument.Parse(JsonSerializer.Serialize(arguments)).RootElement,
-                        command is null ? $"{tool} (outside the working folder: {string.Join(", ", places)})" : $"bash: {command}", command?.Split(' ')[0], places);
+                        command is null ? $"{tool} (outside the working folder: {string.Join(", ", places)})" : $"bash: {command}", $"the {tool} tool", places);
                     return new ToolResult((await pending.WrapPermission(null).AskAsync(request, cancellationToken)).ToString());
                 case "elicitation":
                     var form = new ElicitRequestParams
@@ -470,7 +470,7 @@ public class SessionToolsTests
     }
 
     [Fact]
-    public async Task Ask_puts_the_choice_to_the_user_and_always_allow_is_remembered_for_the_prefix()
+    public async Task Ask_puts_the_choice_to_the_user_and_always_allow_is_remembered_for_the_tool_for_every_child()
     {
         using var rig = new Rig();
         var prompt = new ScriptedPrompt(PermissionAnswer.AllowOnce, PermissionAnswer.AlwaysAllow, PermissionAnswer.Deny);
@@ -483,7 +483,7 @@ public class SessionToolsTests
         var asked = Assert.Single(prompt.Asked);
         Assert.Equal("session_answer", asked.Tool);
         Assert.Equal("session_answer", asked.Reason);
-        Assert.Equal("a child's `npm install*`", asked.Remembers);
+        Assert.Equal("the bash tool, for all of this session's children", asked.Remembers);
         Assert.Contains(once, asked.Input.GetProperty("child").GetString());
         Assert.Equal("bash: npm install a", asked.Input.GetProperty("asked").GetString());
         Assert.Equal("needed for the build", asked.Input.GetProperty("reason").GetString());
@@ -493,33 +493,31 @@ public class SessionToolsTests
         await rig.CallAsync(tools, "session_wait", new { ids = new[] { always }, timeout = 20 });
         Assert.Equal(2, prompt.Asked.Count);
 
-        // Remembered for the prefix and for any child: no dialog this time.
+        // Remembered for the tool and for any child: no dialog this time.
         var (later, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"npm install c"}""");
         await rig.CallAsync(tools, "session_answer", new { id = later, pending = "p1", answer = "allow" });
         await rig.CallAsync(tools, "session_wait", new { ids = new[] { later }, timeout = 20 });
         Assert.Equal(2, prompt.Asked.Count);
         Assert.Equal("AllowOnce", ChildResultOf(rig));
 
-        // Another prefix asks again, and the user's no reaches the child.
+        // The tool is granted, whatever the command: nothing more is asked.
         var (other, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"git push"}""");
-        var denied = await rig.CallAsync(tools, "session_answer", new { id = other, pending = "p1", answer = "allow" });
-        Assert.Contains("user did not allow", denied.Output);
+        await rig.CallAsync(tools, "session_answer", new { id = other, pending = "p1", answer = "allow" });
         await rig.CallAsync(tools, "session_wait", new { ids = new[] { other }, timeout = 20 });
-        Assert.Equal("Deny", ChildResultOf(rig));
-        Assert.Equal(3, prompt.Asked.Count);
+        Assert.Equal(2, prompt.Asked.Count);
     }
 
     [Fact]
-    public async Task Always_allow_for_a_read_outside_the_folder_covers_that_path_and_no_other()
+    public async Task Always_allow_for_a_place_outside_covers_that_place_and_no_other()
     {
         using var rig = new Rig();
         var prompt = new ScriptedPrompt(PermissionAnswer.AlwaysAllow, PermissionAnswer.AllowOnce);
-        var tools = rig.Tools("""{ "read": "ask" }""", prompt);
+        var tools = rig.Tools("""{ "read": "allow" }""", prompt);
 
         var (first, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","tool":"read","places":["C:/Windows/win.ini"]}""");
         await rig.CallAsync(tools, "session_answer", new { id = first, pending = "p1", answer = "allow" });
         await rig.CallAsync(tools, "session_wait", new { ids = new[] { first }, timeout = 20 });
-        Assert.Equal("a child's read for C:/Windows/win.ini", Assert.Single(prompt.Asked).Remembers);
+        Assert.Equal("the folder C:/Windows/win.ini (and everything below it), for every tool, for all of this session's children", Assert.Single(prompt.Asked).Remembers);
 
         var (same, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","tool":"read","places":["C:/Windows/win.ini"]}""");
         await rig.CallAsync(tools, "session_answer", new { id = same, pending = "p1", answer = "allow" });
@@ -530,30 +528,7 @@ public class SessionToolsTests
         await rig.CallAsync(tools, "session_answer", new { id = other, pending = "p1", answer = "allow" });
         await rig.CallAsync(tools, "session_wait", new { ids = new[] { other }, timeout = 20 });
         Assert.Equal(2, prompt.Asked.Count);
-        Assert.Equal("a child's read for C:/Windows/system.ini", prompt.Asked[1].Remembers);
-    }
-
-    [Fact]
-    public async Task Always_allow_for_a_bash_prefix_covers_only_the_places_it_was_given_for()
-    {
-        using var rig = new Rig();
-        var prompt = new ScriptedPrompt(PermissionAnswer.AlwaysAllow, PermissionAnswer.AllowOnce);
-        var tools = rig.Tools("""{ "bash": "ask" }""", prompt);
-
-        var (first, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"cat x","places":["C:/a/one.txt"]}""");
-        await rig.CallAsync(tools, "session_answer", new { id = first, pending = "p1", answer = "allow" });
-        await rig.CallAsync(tools, "session_wait", new { ids = new[] { first }, timeout = 20 });
-        Assert.Equal("a child's `cat x*` for C:/a/one.txt", Assert.Single(prompt.Asked).Remembers);
-
-        var (other, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"cat x","places":["C:/b/two.txt"]}""");
-        await rig.CallAsync(tools, "session_answer", new { id = other, pending = "p1", answer = "allow" });
-        await rig.CallAsync(tools, "session_wait", new { ids = new[] { other }, timeout = 20 });
-        Assert.Equal(2, prompt.Asked.Count);
-
-        var (inside, _) = await ChildAskingAsync(rig, tools, """{"kind":"permission","command":"cat x","places":["C:/a/one.txt"]}""");
-        await rig.CallAsync(tools, "session_answer", new { id = inside, pending = "p1", answer = "allow" });
-        await rig.CallAsync(tools, "session_wait", new { ids = new[] { inside }, timeout = 20 });
-        Assert.Equal(2, prompt.Asked.Count);
+        Assert.Contains("C:/Windows/system.ini", prompt.Asked[1].Remembers);
     }
 
     [Fact]

@@ -32,8 +32,13 @@ sealed class DialogPermissionPrompt(IApplication app) : IPermissionPrompt
                 answer.TrySetResult(repeat == 0 ? PermissionAnswer.AllowOnce : PermissionAnswer.Deny);
                 return;
             }
-            string remembers = request.Remembers is { } r ? $"\n\n\"Always allow\" remembers {r} for this session." : "";
-            int? choice = Dialogs.Choose(app, "Permission", $"The agent wants to run {request.Reason}.\n\n{input}{remembers}", "Allow once", "Always allow", "Deny");
+            if (request.Remembers is not { } r)
+            {
+                int? once = Dialogs.Choose(app, "Permission", $"The agent wants to run {request.Reason}.\n\n{input}", "Allow once", "Deny");
+                answer.TrySetResult(once == 0 ? PermissionAnswer.AllowOnce : PermissionAnswer.Deny);
+                return;
+            }
+            int? choice = Dialogs.Choose(app, "Permission", $"The agent wants to run {request.Reason}.\n\n{input}\n\n\"Always allow\" remembers {r} for this session.", "Allow once", "Always allow", "Deny");
             answer.TrySetResult(choice switch { 0 => PermissionAnswer.AllowOnce, 1 => PermissionAnswer.AlwaysAllow, _ => PermissionAnswer.Deny });
         });
         return answer.Task;

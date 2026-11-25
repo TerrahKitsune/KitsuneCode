@@ -8,9 +8,9 @@ namespace KitsuneCode.Core.Tools.Sessions;
 /// <summary>
 /// What happens when a coordinator allows a child's permission request or accepts its elicitation: the agent's
 /// <c>childPermissions</c> table (the shape of <c>tools</c>, <c>elicitation</c> for forms) says
-/// allow, deny or ask. Ask goes to the coordinator's user through the session's own prompt; Always allow is remembered in
-/// the coordinator's session by the same prefix keys as bash. With no table everything asks, and a headless coordinator
-/// can't ask, so ask is a no.
+/// allow, deny or ask, decided as the child's own gate decides (a place outside the child's project or a write in .git asks whatever the table
+/// says). Ask goes to the coordinator's user through the session's own prompt; Always allow grants the tool, or the folder, for all of the
+/// coordinator's children. With no table everything asks, and a headless coordinator can't ask, so ask is a no.
 /// </summary>
 public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt, SessionPermissions permissions)
 {
@@ -29,32 +29,23 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
         if (pending.Details["repeatedCalls"]?.GetValue<int>() is { } times) return await CheckRepeatedCallAsync(childId, pending, times, cancellationToken);
         bool elicitation = pending.Kind == PendingInfo.Elicitation;
         string tool = elicitation ? "elicitation" : (string?)pending.Details["tool"] ?? "";
-        string? command = tool == "bash" ? (string?)pending.Details["input"]?["command"] : null;
 
-        var rule = PermissionRules.For(agent.ChildPermissions, tool);
-        // The child's own shell decides how its commands are read: PowerShell matches ignore case and nest in parentheses.
-        bool powershell = pending.Details["powershell"]?.GetValue<bool>() == true;
-        var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? "").ToList();
-        var decision = rule ?? Permission.Ask;
-        // The child asked because of a place outside its folder (or a redirect, or .git): a rule that allows the tool does not allow that.
-        if (places.Count > 0) decision = PermissionRules.Stricter(decision, Permission.Ask);
-        if (decision == Permission.Allow) return Verdict.Allowed;
-        if (decision == Permission.Deny) return Verdict.Refused;
-
-        var prefixes = command is null ? [] : PermissionRules.Prefixes(command, powershell);
-        var keys = elicitation ? [$"child|elicitation|{(string?)pending.Details["server"]}"]
-            : PermissionRules.RememberKeys("child|", tool, command, prefixes, places);
-        if (keys.All(permissions.IsAlwaysAllowed)) return Verdict.Allowed;
+        // The same decision as the child's own gate, with childPermissions as the table; the child asked about its places and .git, so they count as asked.
+        var grants = permissions.ChildGrants;
+        var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? "").Where(p => !grants.IsFolderGranted(p)).ToList();
+        bool inGit = pending.Details["inGit"]?.GetValue<bool>() == true;
+        var decision = PermissionDecision.Decide(PermissionRules.For(agent.ChildPermissions, tool) ?? Permission.Ask, grants.IsToolGranted(tool), Permission.Ask, places, inGit);
+        if (decision.Outcome == Permission.Allow) return Verdict.Allowed;
+        if (decision.Outcome == Permission.Deny) return Verdict.Refused;
 
         string asked = SessionTools.PendingText(pending);
         var input = JsonSerializer.SerializeToElement(new { child = childId, agent = childAgent, asked, coordinatorChose = elicitation ? "accept" : "allow", reason });
-        string what = elicitation ? $"{tool} from {(string?)pending.Details["server"]}" : command is null ? tool : string.Join(", ", prefixes.Select(p => $"`{p}`"));
-        string remembers = $"a child's {what}{(places.Count > 0 ? $" for {string.Join(", ", places)}" : "")}";
+        string? remembers = decision.Remembers(tool) is { } what ? $"{what}, for all of this session's children" : null;
         var answer = await prompt.AskAsync(new PermissionRequest("session_answer", input, "session_answer", remembers), cancellationToken);
         switch (answer)
         {
             case PermissionAnswer.AlwaysAllow:
-                foreach (var key in keys) permissions.AlwaysAllow(key);
+                decision.Remember(grants, tool);
                 return Verdict.Allowed;
             case PermissionAnswer.AllowOnce:
                 return Verdict.Allowed;

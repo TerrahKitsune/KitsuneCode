@@ -23,11 +23,11 @@ public static class PendingAnswers
         _ => throw new SessionException("A permission is answered with allow, always or deny."),
     };
 
-    /// <summary>A repeated call (the model was told to stop) is answered with allow or deny: there is nothing for "always" to remember.</summary>
-    public static PermissionAnswer ParsePermission(JsonObject answer, bool repeatedCall = false) => answer["decision"]?.GetValue<string>() switch
+    /// <summary>A request with nothing to remember (a repeated call, a write in .git) is answered with allow or deny: there is nothing for "always" to grant.</summary>
+    public static PermissionAnswer ParsePermission(JsonObject answer, bool nothingToRemember = false) => answer["decision"]?.GetValue<string>() switch
     {
         "allow" => PermissionAnswer.AllowOnce,
-        "always" when repeatedCall => throw new SessionException("A repeated call is answered with allow or deny; always does not apply to it."),
+        "always" when nothingToRemember => throw new SessionException("This request is answered with allow or deny; always has nothing to remember for it."),
         "always" => PermissionAnswer.AlwaysAllow,
         "deny" => PermissionAnswer.Deny,
         _ => throw new SessionException("A permission is answered with allow, always or deny."),
