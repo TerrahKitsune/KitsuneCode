@@ -4,13 +4,17 @@ using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Core.Providers;
 
-/// <summary>The ids a provider lists, or why it didn't.</summary>
-public sealed record ModelList(IReadOnlyList<string>? Ids, string? Problem);
+/// <summary>What a provider's list says about one model; a value is null when the list has no such field.</summary>
+public sealed record ListedModel(int? ContextWindow, int? MaxOutputTokens, bool? Vision, IReadOnlyList<string>? ReasoningLevels = null, string? DefaultLevel = null);
+
+/// <summary>The ids a provider lists with what it says about each, or why it didn't.</summary>
+public sealed record ModelList(IReadOnlyList<string>? Ids, string? Problem, IReadOnlyDictionary<string, ListedModel>? Details = null);
 
 /// <summary>
 /// <c>GET {baseUrl}/models</c> with the provider's own authentication (<c>openai</c>: a Bearer key; <c>anthropic</c>: <c>x-api-key</c> and
-/// <c>anthropic-version</c>). Many providers have no list, or a partial one: the answer is the ids and nothing else, and a failure is a
-/// reason without the key in it.
+/// <c>anthropic-version</c>). Many providers have no list, or a partial one. Some say more than the id (the context window, the output
+/// limit, whether the model takes images), under names that differ by provider; what is there is kept. A failure is a reason without the
+/// key in it.
 /// </summary>
 public static class ModelLister
 {
@@ -36,7 +40,11 @@ public static class ModelLister
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false));
             if (!json.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return new ModelList(null, "the answer has no model list");
             var ids = data.EnumerateArray().Select(m => m.TryGetProperty("id", out var id) ? id.GetString() : null).OfType<string>().Order(StringComparer.Ordinal).ToList();
-            return new ModelList(ids, null);
+            var details = data.EnumerateArray()
+                .Where(m => m.ValueKind == JsonValueKind.Object && m.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                .GroupBy(m => m.GetProperty("id").GetString()!)
+                .ToDictionary(g => g.Key, g => Details(g.First()));
+            return new ModelList(ids, null, details);
         }
         catch (SecretException e) { return new ModelList(null, e.Message); }
         catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
@@ -44,4 +52,27 @@ public static class ModelLister
             return new ModelList(null, e is OperationCanceledException ? "timed out" : e.GetType().Name);
         }
     }
+
+    // DeepSeek names them context_window, max_output_tokens, input_modalities and effort; Anthropic max_input_tokens and max_tokens.
+    static ListedModel Details(JsonElement model) => new(
+        Whole(model, "context_window") ?? Whole(model, "max_input_tokens"),
+        Whole(model, "max_output_tokens") ?? Whole(model, "max_tokens"),
+        model.TryGetProperty("input_modalities", out var inputs) && inputs.ValueKind == JsonValueKind.Array
+            ? inputs.EnumerateArray().Any(i => i.ValueKind == JsonValueKind.String && i.GetString() == "image")
+            : null,
+        Levels(model),
+        model.TryGetProperty("effort", out var level) && level.ValueKind == JsonValueKind.Object && level.TryGetProperty("default_level", out var named) && named.ValueKind == JsonValueKind.String
+            ? named.GetString()
+            : null);
+
+    static IReadOnlyList<string>? Levels(JsonElement model)
+    {
+        if (!model.TryGetProperty("effort", out var effort) || effort.ValueKind != JsonValueKind.Object) return null;
+        if (!effort.TryGetProperty("supported_levels", out var levels) || levels.ValueKind != JsonValueKind.Array) return null;
+        var names = levels.EnumerateArray().Where(l => l.ValueKind == JsonValueKind.String).Select(l => l.GetString()!).Where(l => l.Length > 0).ToList();
+        return names.Count > 0 ? names : null;
+    }
+
+    static int? Whole(JsonElement model, string field) =>
+        model.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) && number > 0 ? number : null;
 }

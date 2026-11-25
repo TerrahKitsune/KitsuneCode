@@ -78,7 +78,7 @@ public enum PreserveReasoning { [JsonStringEnumMemberName("none")] None, [JsonSt
 
 /// <summary>
 /// The reasoning levels a model allows: a list of names for OpenAI-compatible models
-/// (sent as <c>chat_template_kwargs.reasoning_effort</c>), or level → thinking budget for Anthropic.
+/// (sent as <c>reasoning_effort</c>), or level → thinking budget for Anthropic.
 /// </summary>
 [JsonConverter(typeof(ReasoningLevelsJsonConverter))]
 public sealed class ReasoningLevels

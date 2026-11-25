@@ -12,7 +12,7 @@ namespace KitsuneCode.Core.Providers;
 
 /// <summary>
 /// OpenAI-compatible chat completions (llama.cpp): SSE streaming, <c>reasoning_content</c>, optional
-/// <c>&lt;think&gt;</c> tags, <c>chat_template_kwargs.reasoning_effort</c>, usage and llama.cpp <c>timings</c>.
+/// <c>&lt;think&gt;</c> tags, <c>reasoning_effort</c>, usage and llama.cpp <c>timings</c>.
 /// </summary>
 public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClient http) : IChatProvider, ILoadedModelLookup
 {
@@ -274,7 +274,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             if (request.NoToolCalls) body["tool_choice"] = "none";
         }
         if (request.ReasoningEffort is { } effort)
-            body["chat_template_kwargs"] = new JsonObject { ["reasoning_effort"] = effort };
+            body["reasoning_effort"] = effort;
         return body;
     }
 

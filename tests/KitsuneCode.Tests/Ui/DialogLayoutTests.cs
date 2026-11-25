@@ -119,6 +119,17 @@ public class DialogLayoutTests
     }
 
     [Fact]
+    public void The_add_model_form_is_filled_in_with_what_the_providers_list_says()
+    {
+        var (content, controls) = Layout(app => new ProviderDialogs(app, new KitsuneCode.Core.Config.KitsunePaths(Path.GetTempPath()), new HttpClient(), _ => { }, () => { })
+            .AskModelForm("m", null, new KitsuneCode.Core.Providers.ListedModel(1048576, 393216, true, ["low", "high", "max"], "high")));
+
+        AssertFits(content, controls);
+        Assert.Equal(["1048576", "393216", "yes", "low,high,max", "high"], controls.Where(c => c.Kind == "TextField").Select(c => c.Text));
+        Assert.Contains(controls, c => c.Text.StartsWith("Filled in from the provider's list"));
+    }
+
+    [Fact]
     public void The_pick_list_fits_its_dialog()
     {
         var (content, controls) = Layout(app => Dialogs.Pick(app, "Pick", "Enter opens.", ["one", "two"]));

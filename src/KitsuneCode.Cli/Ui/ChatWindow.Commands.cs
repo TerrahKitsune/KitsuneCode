@@ -157,6 +157,14 @@ sealed partial class ChatWindow
         UpdateInfo();
     }
 
+    /// <summary>One row per model for the picker: its id on the provider, the provider, and the key that <c>/model</c> and agent files use.</summary>
+    string[] ModelRows(IReadOnlyList<string> keys)
+    {
+        var models = keys.Select(k => (Key: k, Model: _host.Config.App.Models[k])).ToList();
+        int idWidth = models.Max(m => m.Model.Id.Length), providerWidth = models.Max(m => m.Model.Provider.Length);
+        return [.. models.Select(m => $"{m.Model.Id.PadRight(idWidth)}  {m.Model.Provider.PadRight(providerWidth)}  {m.Key}")];
+    }
+
     void SwitchModel(string name)
     {
         if (RefuseWhileRunning()) return;
@@ -165,7 +173,7 @@ sealed partial class ChatWindow
         {
             var models = _host.Config.App.AvailableModels.ToList();
             if (models.Count == 0) { Notice("No enabled models. /providers adds or enables one."); return; }
-            var pick = Dialogs.Pick(_app, "Model", "Enter switches (enabled models only). Esc closes.", [.. models.Select(m => $"{m,-16} {_host.Config.App.Models[m].Provider}/{_host.Config.App.Models[m].Id}")],
+            var pick = Dialogs.Pick(_app, "Model", "Enter switches (enabled models only). Esc closes.", ModelRows(models),
                 selected: models.IndexOf(_host.Session!.Model.Name));
             if (pick is null) { Notice(ModelSummary()); return; }
             name = models[pick.Value.Index];
@@ -276,27 +284,33 @@ sealed partial class ChatWindow
 
     void ShowSessions(string folder)
     {
-        var sessions = _host.Store.ListSessions(folder);
-        if (sessions.Count == 0) { Notice($"No sessions in {folder}."); return; }
-        var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent}/{s.LastModel}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))}").ToList();
-        var pick = Dialogs.Pick(_app, $"Sessions in {folder}", "Enter opens · d deletes · m moves · Esc closes", rows,
-            new Dictionary<char, string> { ['d'] = "delete", ['m'] = "move" });
-        if (pick is not { } chosen) return;
-        var session = sessions[chosen.Index];
-        switch (chosen.Action)
+        // Deleting is often done several in a row, or on the way to the session that is wanted: the list stays up after a delete.
+        int selected = 0;
+        while (true)
         {
-            case "open":
-                OpenSession(session.Id);
-                break;
-            case "delete":
-                if (session.Id == _host.Session?.Id) { Notice("This session is open; open another one (or /new) before deleting it."); return; }
-                if (!Dialogs.Confirm(_app, "Delete session", $"Delete \"{session.DisplayTitle}\" ({session.Id}, {session.MessageCount} messages)?\nThis can't be undone.", "Delete")) return;
-                _host.Admin.Delete(session.Id);
-                Notice($"Deleted session {session.Id}.");
-                break;
-            case "move":
-                if (Dialogs.Ask(_app, "Move session", $"Move \"{session.DisplayTitle}\" to which folder?", folder) is { } target) MoveSession(session.Id, target);
-                break;
+            var sessions = _host.Store.ListSessions(folder);
+            if (sessions.Count == 0) { Notice($"No sessions in {folder}."); return; }
+            var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent}/{s.LastModel}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))}").ToList();
+            var pick = Dialogs.Pick(_app, $"Sessions in {folder}", "Enter opens · d deletes · m moves · Esc closes", rows,
+                new Dictionary<char, string> { ['d'] = "delete", ['m'] = "move" }, Math.Min(selected, sessions.Count - 1));
+            if (pick is not { } chosen) return;
+            selected = chosen.Index;
+            var session = sessions[chosen.Index];
+            switch (chosen.Action)
+            {
+                case "open":
+                    OpenSession(session.Id);
+                    return;
+                case "delete":
+                    if (session.Id == _host.Session?.Id) { Notice("This session is open; open another one (or /new) before deleting it."); continue; }
+                    if (!Dialogs.Confirm(_app, "Delete session", $"Delete \"{session.DisplayTitle}\" ({session.Id}, {session.MessageCount} messages)?\nThis can't be undone.", "Delete")) continue;
+                    _host.Admin.Delete(session.Id);
+                    Notice($"Deleted session {session.Id}.");
+                    continue;
+                case "move":
+                    if (Dialogs.Ask(_app, "Move session", $"Move \"{session.DisplayTitle}\" to which folder?", folder) is { } target) MoveSession(session.Id, target);
+                    return;
+            }
         }
     }
 

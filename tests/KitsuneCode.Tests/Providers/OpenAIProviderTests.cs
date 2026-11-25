@@ -81,7 +81,8 @@ public class OpenAIProviderTests
         var http = new FakeHttp().Fixture("llama/effort-high.sse");
         await Collect(http, Request(effort: "high"));
         var body = JsonNode.Parse(http.Bodies[0])!;
-        Assert.Equal("high", (string?)body["chat_template_kwargs"]!["reasoning_effort"]);
+        Assert.Equal("high", (string?)body["reasoning_effort"]);
+        Assert.Null(body["chat_template_kwargs"]);
         Assert.Equal(1000, (int?)body["max_tokens"]);
         Assert.True((bool?)body["stream_options"]!["include_usage"]);
         Assert.Equal("system prompt", (string?)body["messages"]![0]!["content"]);

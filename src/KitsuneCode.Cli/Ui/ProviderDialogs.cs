@@ -1,3 +1,4 @@
+using System.Globalization;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Providers;
 using Terminal.Gui.App;
@@ -164,7 +165,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
             switch (action)
             {
                 case "list": list = FetchList(name); break;
-                case "add" or "open" when key is null: AddModel(name, id); break;
+                case "add" or "open" when key is null: AddModel(name, id, list: list); break;
                 case "remove" when key is not null:
                     if (Dialogs.Confirm(app, "Remove model", $"Remove the model {key}?", "Remove")) Try(() => _store.RemoveModel(key));
                     break;
@@ -189,18 +190,20 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     }
 
     /// <summary>
-    /// Adds a model. The id is filled in from the list, and the key defaults to the id. What the server reports is shown but left unset in
-    /// the file, so a change on the server is picked up; only what nothing can probe is asked for, all of it optional.
+    /// Adds a model. The id is filled in from the list, and the key defaults to the provider's name and the id. What a llama.cpp server reports is shown but left unset in
+    /// the file, so a change on the server is picked up. What the provider's list says about the model is filled into the form, since nothing
+    /// asks for it again later. Everything is optional.
     /// </summary>
     /// <param name="listedId">An id picked from the provider's list, used as it is; null to ask for one ("add by id").</param>
     /// <param name="prefill">What the id prompt starts with when it is asked.</param>
-    public string? AddModel(string provider, string? listedId, string? prefill = null)
+    /// <param name="list">The provider's list, for what it says about the model.</param>
+    public string? AddModel(string provider, string? listedId, string? prefill = null, ModelList? list = null)
     {
         string? id = listedId ?? Dialogs.Ask(app, "Add model", "The model's id on the provider:", prefill ?? "");
         if (string.IsNullOrWhiteSpace(id)) return null;
         id = id.Trim();
-        // The key is the id; it is asked for only when another model has it already.
-        string? key = id;
+        // Two providers may offer the same model, so the key carries the provider's name; it is asked for only when even that is taken.
+        string? key = $"{provider}-{id}";
         while (ConfigLoader.Load(paths).App.Models.TryGetValue(key, out var taken))
         {
             key = Dialogs.Ask(app, "Add model", $"The key '{key}' is used by a model of {taken.Provider}. Another key (the name /model and agents use):", key);
@@ -208,7 +211,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
             key = key.Trim();
         }
         var info = Probe(provider);
-        if (AskModelForm(id, info) is not { } entry) return null;
+        if (AskModelForm(id, info, list?.Details?.GetValueOrDefault(id)) is not { } entry) return null;
         if (!Try(() => _store.AddModel(provider, key, entry))) return null;
         say($"Added model {key}.");
         return key;
@@ -219,8 +222,17 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     /// server reports is shown beside the field, which stays blank (blank keeps detecting it). Values are checked as <see cref="ModelForm"/>
     /// says and the errors are shown next to their fields. Add with nothing typed is valid; null when cancelled.
     /// </summary>
-    internal ModelEntry? AskModelForm(string id, LoadedModelInfo? info)
+    internal ModelEntry? AskModelForm(string id, LoadedModelInfo? info, ListedModel? listed = null)
     {
+        string[] filled =
+        [
+            listed?.ContextWindow?.ToString(CultureInfo.InvariantCulture) ?? "",
+            listed?.MaxOutputTokens?.ToString(CultureInfo.InvariantCulture) ?? "",
+            listed?.Vision is { } images ? (images ? "yes" : "no") : "",
+            listed?.ReasoningLevels is { } levels ? string.Join(",", levels) : "",
+            listed?.ReasoningLevels is not null ? listed.DefaultLevel ?? "" : "",
+        ];
+        bool anyFilled = filled.Any(f => f.Length > 0);
         string?[] hints =
         [
             info?.ContextWindow is { } window ? $"detected: {window} per slot" : null,
@@ -232,14 +244,14 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         string[] keys = [ModelForm.Context, ModelForm.Output, ModelForm.Vision, ModelForm.Levels, ModelForm.Effort];
         ModelEntry? result = null;
         using var dialog = new Dialog { Title = $"Add model {id}", Width = Dim.Percent(85), Height = 13 + Dialogs.ChromeRows };
-        dialog.Add(new Label { Text = "All optional: blank keeps what kc detects, or the default.", X = 0, Y = 0, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
+        dialog.Add(new Label { Text = anyFilled ? "Filled in from the provider's list. All optional: blank keeps the default." : "All optional: blank keeps what kc detects, or the default.", X = 0, Y = 0, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
         var fields = new TextField[5];
         var errors = new Label[5];
         for (int i = 0; i < 5; i++)
         {
             int y = 2 + i * 2;
             dialog.Add(new Label { Text = names[i] + (hints[i] is { } hint ? $"  [{hint}]" : ""), X = 0, Y = y, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
-            fields[i] = new TextField { X = 3, Y = y + 1, Width = 24 };
+            fields[i] = new TextField { X = 3, Y = y + 1, Width = 24, Text = filled[i] };
             errors[i] = new Label { Text = "", X = 30, Y = y + 1, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier };
             dialog.Add(fields[i], errors[i]);
             Dialogs.Bracket(dialog, fields[i]);
@@ -293,7 +305,8 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         {
             string? provider = ConfigLoader.Load(paths).App.Providers.Keys.FirstOrDefault() ?? AddProvider();
             if (provider is null) return false;
-            string? key = AddModel(provider, null, ProviderModelHint(provider));
+            var list = FetchList(provider);
+            string? key = AddModel(provider, null, list.Ids?.FirstOrDefault(), list);
             if (key is null)
             {
                 if (Dialogs.Confirm(app, "No model yet", "Try adding the model again?", "Again")) continue;
@@ -302,7 +315,4 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
             return Try(() => _store.SetDefaultModel(key)) && ConfigLoader.Load(paths).App.DefaultModelName == key;
         }
     }
-
-    /// <summary>The first id the provider lists, to offer in the add-model dialog.</summary>
-    string? ProviderModelHint(string provider) => FetchList(provider).Ids?.FirstOrDefault();
 }

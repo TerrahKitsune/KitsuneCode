@@ -140,6 +140,32 @@ public class ProviderUseTests
     }
 
     [Fact]
+    public async Task A_list_that_says_more_than_the_id_gives_the_context_the_output_limit_and_whether_the_model_takes_images()
+    {
+        var server = new FakeServer(_ => Json("""
+            { "data": [
+              { "id": "full", "context_window": 1048576, "max_output_tokens": 393216, "input_modalities": ["text", "image"],
+                "effort": { "supported_levels": ["low", "high", "max"], "default_level": "high" } },
+              { "id": "text-only", "context_window": 64000, "input_modalities": ["text"] },
+              { "id": "anthropic-style", "max_input_tokens": 1000000, "max_tokens": 128000 },
+              { "id": "bare" },
+              { "id": "odd", "context_window": "big", "max_output_tokens": 0 }
+            ] }
+            """));
+        var provider = new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "https://cloud/v1" };
+
+        var list = await ModelLister.ListAsync(new HttpClient(server), provider, Token);
+
+        var full = list.Details!["full"];
+        Assert.Equal((1048576, 393216, true, "high"), (full.ContextWindow, full.MaxOutputTokens, full.Vision, full.DefaultLevel));
+        Assert.Equal(["low", "high", "max"], full.ReasoningLevels);
+        Assert.Equal(new ListedModel(64000, null, false), list.Details["text-only"]);
+        Assert.Equal(new ListedModel(1000000, 128000, null), list.Details["anthropic-style"]);
+        Assert.Equal(new ListedModel(null, null, null), list.Details["bare"]);
+        Assert.Equal(new ListedModel(null, null, null), list.Details["odd"]);
+    }
+
+    [Fact]
     public async Task An_anthropic_list_is_asked_with_x_api_key_and_the_version_header()
     {
         var server = new FakeServer(_ => Json("""{ "data": [ { "id": "claude-sonnet-5-5", "type": "model" } ], "has_more": false }"""));
