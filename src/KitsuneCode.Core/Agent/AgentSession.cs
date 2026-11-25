@@ -171,6 +171,8 @@ public sealed partial class AgentSession : IDisposable
         try
         {
             session.Select(agent ?? services.Config.App.Defaults.Agent, model, effort: null);
+            // A new session has shown no model yet: the first one its server reports is no swap.
+            session._announcedModel = null;
             session.InitContextEstimate();
         }
         catch
@@ -318,8 +320,11 @@ public sealed partial class AgentSession : IDisposable
 
     static readonly TimeSpan LoadedModelWait = TimeSpan.FromSeconds(5);
 
-    /// <summary>The effort sent with the next call: the session's choice, else the agent's, else the model's.</summary>
-    public string? EffectiveEffort => ReasoningEffort ?? Agent.Config.ReasoningEffort ?? ModelConfig.ReasoningEffort;
+    /// <summary>
+    /// The effort sent with the next call: the session's choice, else the agent's, else the model's. On a <c>single</c> provider's model the
+    /// levels are the server's, so only a level picked in the session is sent; without one the server's default applies.
+    /// </summary>
+    public string? EffectiveEffort => IsSingle ? ReasoningEffort : ReasoningEffort ?? Agent.Config.ReasoningEffort ?? ModelConfig.ReasoningEffort;
 
     void Select(string agentName, string? modelName, string? effort)
     {
@@ -328,6 +333,7 @@ public sealed partial class AgentSession : IDisposable
         string wanted = modelName ?? agentConfig.Model ?? config.App.DefaultModelName
             ?? throw new SessionException("No model is configured: add a provider and a model with /providers, or put a provider file in providers/.");
         string model = wanted;
+        string? previous = Model?.Name;
         if (!config.App.IsAvailable(wanted))
         {
             // A name without a provider (a bare key, as an older stored session or agent file has) is never taken for one that is gone.
@@ -337,12 +343,16 @@ public sealed partial class AgentSession : IDisposable
             model = config.App.DefaultModelName ?? throw new SessionException($"Model '{wanted}' is not available and there is no default model.");
             Notify($"Model '{wanted}' is not available (it is missing or disabled); using the default model '{model}'.");
         }
+        // Another name for the single model the session is already on keeps the name the server gave it.
+        if (previous is not null && config.App.SameModel(model, previous)) model = previous;
         var modelConfig = config.Model(model);
         Agent = AgentProfile.Load(agentConfig, WorkingFolder);
         if (!IsSubAgent) foreach (var warning in agentConfig.Warnings) Notify(warning);
         ModelConfig = modelConfig;
         Model = RefOf(model, modelConfig);
         model = Model.Name;
+        if (previous is null || !config.App.SameModel(model, previous))
+            _announcedModel = IsSingle && !model.EndsWith("/" + ModelConfig.OfflineKey, StringComparison.Ordinal) ? model : null;
         ReasoningEffort = effort;
         Hooks = new HookRunner(agentConfig, Log, () => WorkingFolder);
         // The loaded-model facts are reset for the new model before the tools describe it.
@@ -362,6 +372,48 @@ public sealed partial class AgentSession : IDisposable
     /// </summary>
     ModelRef RefOf(string name, ModelConfig model) =>
         new(_services.Config.App.SingleProviderOf(name) is not null && !model.IsOffline ? model.FullName : name, model.Provider, model.Id);
+
+    /// <summary>The name of the <c>single</c> model the user last saw: a swap is told against it. Null before the first answer of a new session.</summary>
+    string? _announcedModel;
+
+    /// <summary>
+    /// The start of every turn on a <c>single</c> provider's model: asks the server what it has loaded and takes that. A model other than the
+    /// one the user last saw is told in one notice, with what the conversation may not fit; a picked reasoning level the model does not
+    /// offer is dropped. The session's last model is stored as the loaded one.
+    /// </summary>
+    async Task FollowServerAsync()
+    {
+        LoadedModelLookup = ProbeSingleAsync(_loadedModelFor ?? Model.Name);
+        await LoadedModelLookup;
+        if (ModelConfig.IsOffline || IsSubAgent) return;
+        string? dropped = ReasoningEffort is { } effort && ReasoningLevelNames?.Contains(effort) != true ? effort : null;
+        if (dropped is not null) ReasoningEffort = null;
+        if (_announcedModel is { } was && was != Model.Name) Notify(SwapNotice(was, dropped));
+        else if (dropped is not null) Notify(DroppedLevel(dropped));
+        _announcedModel = Model.Name;
+        if (Info.LastModel != Model.Name || Info.ReasoningEffort != ReasoningEffort)
+        {
+            Info.LastModel = Model.Name;
+            Info.ReasoningEffort = ReasoningEffort;
+            _services.Store.UpdateSession(Info);
+        }
+    }
+
+    string SwapNotice(string was, string? dropped)
+    {
+        var text = new StringBuilder($"The server of {ModelConfig.Provider} now has {Model.Name} loaded (was {was}).");
+        if (ContextWindow is { } window && ContextEstimate > window)
+            text.Append(System.FormattableString.Invariant($" The conversation ({ContextEstimate:N0} tokens) is larger than its context window ({window:N0})."));
+        if (!Vision && HoldsImages())
+            text.Append($" The conversation holds images and {Model.Name} does not take them; they are sent as placeholders.");
+        if (dropped is not null) text.Append(' ').Append(DroppedLevel(dropped));
+        return text.ToString();
+    }
+
+    string DroppedLevel(string level) =>
+        $"The reasoning level '{level}' is not one {Model.Name} offers ({(ReasoningLevelNames is { } levels ? string.Join(", ", levels) : "it has none")}); none is sent, so the server's default applies.";
+
+    bool HoldsImages() => Context().Any(m => m.Parts.Any(p => p is ImagePart || p is ToolCallPart { Images.Count: > 0 }));
 
     bool IsSingle => _services.Config.App.Providers.TryGetValue(ModelConfig.Provider, out var provider) && provider.Type == ProviderType.Single;
 
@@ -384,6 +436,7 @@ public sealed partial class AgentSession : IDisposable
     async Task<RunResult> RunCoreAsync(string prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images, Totals? parentTotals)
     {
         await LoadedModelLookup;
+        if (IsSingle) await FollowServerAsync();
         var watch = Stopwatch.StartNew();
         var totals = new Totals(parentTotals);
         var effective = EffectiveLimits(limits);

@@ -88,6 +88,8 @@ static class RunCommand
                 session.Info.Title = title;
                 store.UpdateSession(session.Info);
             }
+            // A single provider's model is named after what its server has loaded: the first line names it once the server has answered.
+            await session.LoadedModelLookup;
             events.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
             if (options.Interactive)
             {

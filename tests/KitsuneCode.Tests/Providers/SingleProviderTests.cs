@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Tools.Sessions;
 using KitsuneCode.Tests.Agent;
@@ -209,6 +211,108 @@ public class SingleProviderTests
         Assert.Equal("- llama/qwen3.8: provider llama; context 65536; no effort levels\n", lines);
     }
 
+    // ---- the session follows the server
+
+    static string[] Notices(SessionHarness h) => [.. h.Sink.Of<Notice>().Select(n => n.Message)];
+
+    [Fact]
+    public async Task A_model_loaded_between_turns_is_taken_told_once_and_stored_under_its_name()
+    {
+        using var h = Harness();
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.LoadedContext = 131072;
+        h.Provider.LoadedVision = true;
+        h.Provider.LoadedLevels = ["low", "high"];
+        h.Provider.Text("one").Text("two").Text("three");
+        using var session = h.NewSession();
+        await session.RunAsync("look", Token, images: [new ToolImage("p.png", "image/png", 1, 1, 1)]);
+        session.SetReasoningEffort("high");
+        Assert.Equal("high", session.EffectiveEffort);
+
+        h.Provider.ListedModel = "gemma";
+        h.Provider.LoadedContext = 65536;
+        h.Provider.LoadedVision = false;
+        h.Provider.LoadedLevels = ["low"];
+        await session.RunAsync("again", Token);
+        await session.RunAsync("and again", Token);
+
+        var notice = Assert.Single(Notices(h), n => n.StartsWith("The server of llama"));
+        Assert.Equal("The server of llama now has llama/gemma loaded (was llama/qwen3.8). The conversation holds images and llama/gemma does not take them; they are sent as placeholders. " +
+            "The reasoning level 'high' is not one llama/gemma offers (low); none is sent, so the server's default applies.", notice);
+        Assert.Null(h.Provider.Requests[1].ReasoningEffort);
+        Assert.Equal(["llama/qwen3.8", "llama/gemma", "llama/gemma"], h.Provider.Requests.Select(r => r.Model.Name));
+        Assert.Equal(65536, session.ContextWindow);
+        Assert.False(session.Vision);
+        Assert.Equal(["low"], session.ReasoningLevelNames);
+        Assert.Equal(["llama/qwen3.8", "llama/gemma", "llama/gemma"], h.Store.Usage(session.Id).Select(u => u.Model.Name));
+        Assert.Equal(["llama/qwen3.8", "llama/gemma", "llama/gemma"], h.Store.Messages(session.Id).Where(m => m.Role == Role.Assistant).Select(m => m.Model.Name));
+        Assert.Equal("llama/gemma", h.Store.GetSession(session.Id)!.LastModel);
+        Assert.Null(h.Store.GetSession(session.Id)!.ReasoningEffort);
+    }
+
+    [Fact]
+    public async Task A_new_model_with_a_smaller_window_than_the_conversation_is_told_so()
+    {
+        using var h = Harness();
+        h.Provider.ListedModel = "big";
+        h.Provider.LoadedContext = 131072;
+        h.Provider.Text("one").Text("summary").Text("two").Text("three");
+        using var session = h.NewSession();
+        await session.RunAsync("hello", Token);
+
+        h.Provider.ListedModel = "small";
+        h.Provider.LoadedContext = 100;
+        await session.RunAsync("again", Token);
+
+        Assert.Contains("The server of llama now has llama/small loaded (was llama/big). The conversation (105 tokens) is larger than its context window (100).", Notices(h));
+    }
+
+    [Fact]
+    public async Task A_server_that_goes_offline_fails_the_turn_and_one_that_comes_back_with_another_model_is_told()
+    {
+        using var h = Harness();
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.Text("one").Text("two");
+        using var session = h.NewSession();
+        await session.RunAsync("hello", Token);
+
+        h.Provider.LookupFails = true;
+        var offline = await session.RunAsync("anyone?", Token);
+        Assert.Equal("error", offline.Finish);
+        Assert.Equal("llama/(offline)", session.Model.Name);
+        Assert.Single(h.Provider.Requests);
+        Assert.Equal("llama/qwen3.8", h.Store.GetSession(session.Id)!.LastModel);
+
+        h.Provider.LookupFails = false;
+        h.Provider.ListedModel = "gemma";
+        var back = await session.RunAsync("back?", Token);
+
+        Assert.Equal("stop", back.Finish);
+        Assert.Equal("llama/gemma", session.Model.Name);
+        Assert.Contains("The server of llama now has llama/gemma loaded (was llama/qwen3.8).", Notices(h));
+    }
+
+    [Fact]
+    public async Task A_session_resumed_on_another_model_than_it_was_saved_with_says_so_and_a_new_one_does_not()
+    {
+        using var h = Harness();
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.Text("one").Text("two");
+        string id;
+        using (var first = h.NewSession(model: "llama/local"))
+        {
+            await first.RunAsync("hello", Token);
+            id = first.Id;
+        }
+        Assert.Empty(Notices(h));
+
+        h.Provider.ListedModel = "gemma";
+        using var resumed = KitsuneCode.Core.Agent.AgentSession.Resume(h.Services(), h.Sink, id, null, null);
+        await resumed.RunAsync("again", Token);
+
+        Assert.Equal(["The server of llama now has llama/gemma loaded (was llama/qwen3.8)."], Notices(h));
+    }
+
     // ---- kc itself
 
     [Fact]
@@ -269,6 +373,6 @@ public class SingleProviderTests
 
         Assert.Equal(0, run.Exit);
         Assert.Contains("/v1/chat/completions", server.Asked);
-        Assert.Contains("llama/qwen3.8", run.Output);
+        Assert.Contains("\"model\":\"llama/qwen3.8\"", run.Output);
     }
 }
