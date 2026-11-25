@@ -333,7 +333,7 @@ sealed partial class ChatWindow
 
     /// <summary>The picker note for a session open in another kc. Only sessions that record a live process are probed.</summary>
     string OpenInOtherKc(SessionInfo s) =>
-        s.LivePid is { } pid && SessionLock.IsHeld(_host.Config.Paths.SessionLogDir(s.Id), retry: false) ? $"  open in another kc (pid {pid})" : "";
+        s.LivePid is { } pid && SessionLock.IsHeld(_host.Config.Paths.SessionLogDir(s.Id)) ? $"  open in another kc (pid {pid})" : "";
 
     /// <summary>One row of the session list: title, agent and model joined by a dot, last use and size, then <paramref name="note"/>.</summary>
     internal static string SessionRow(SessionInfo s, string note) =>

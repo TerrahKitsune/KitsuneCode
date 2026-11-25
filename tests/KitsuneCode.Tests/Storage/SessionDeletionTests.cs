@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Storage.Sqlite;
@@ -84,22 +83,5 @@ public class SessionDeletionTests
         Assert.False(Directory.Exists(paths.SessionLogDir("abandoned")));
         Assert.True(Directory.Exists(paths.SessionLogDir("open")));
         Assert.NotNull(store.GetSession("open"));
-    }
-
-    [Fact]
-    public void A_probe_that_may_not_sleep_answers_at_once_for_a_held_lock()
-    {
-        using var dir = new TempDir();
-        using var held = SessionLock.TryAcquire(dir.Path);
-        Assert.NotNull(held);
-
-        var patient = Stopwatch.StartNew();
-        Assert.True(SessionLock.IsHeld(dir.Path));
-        patient.Stop();
-        var quick = Stopwatch.StartNew();
-        Assert.True(SessionLock.IsHeld(dir.Path, retry: false));
-        quick.Stop();
-
-        Assert.True(quick.Elapsed < patient.Elapsed, $"{quick.Elapsed} against {patient.Elapsed}");
     }
 }

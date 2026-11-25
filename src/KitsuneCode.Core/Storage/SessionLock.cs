@@ -19,8 +19,8 @@ public sealed class SessionLock : IDisposable
     static string FilePath(string sessionLogDir) => Path.Combine(sessionLogDir, FileName);
 
     /// <summary>
-    /// Takes the lock, or returns null when another process (or handle) holds it. A few quick retries ride out an
-    /// <see cref="IsHeld"/> probe, which holds the file for an instant and must not make a free session look taken.
+    /// Takes the lock, or returns null when another process (or handle) holds it. The retries ride out an
+    /// <see cref="IsHeld"/> probe, which has the file open for an instant and must not make a free session look taken.
     /// </summary>
     public static SessionLock? TryAcquire(string sessionLogDir)
     {
@@ -33,32 +33,25 @@ public sealed class SessionLock : IDisposable
         }
     }
 
-    const int ProbeRetries = 5;
+    const int ProbeRetries = 20;
     const int ProbeRetryDelay = 10;
 
     /// <summary>
-    /// Whether the lock is held: the live check. It takes the lock for an instant and gives it back, so it is
-    /// never a way of holding one.
-    /// <paramref name="retry"/> false answers at once, without the pause that rides out another probe: for a thread that must not sleep, at the price of
-    /// an occasional "held" for a session that is free.
+    /// Whether the lock is held: the live check, answered at once. It opens the file sharing it with other probes, so
+    /// only the lock itself, which shares with no one, makes the open fail: two probes never make a free session look held.
     /// </summary>
-    public static bool IsHeld(string sessionLogDir, bool retry = true)
+    public static bool IsHeld(string sessionLogDir)
     {
         string path = FilePath(sessionLogDir);
-        for (int attempt = 1; ; attempt++)
+        if (!File.Exists(path)) return false;
+        try
         {
-            if (!File.Exists(path)) return false;
-            try
-            {
-                using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                return false;
-            }
-            catch (FileNotFoundException) { return false; }
-            catch (DirectoryNotFoundException) { return false; }
-            // Another probe holds the file for an instant too, and must not make a free session look taken.
-            catch (IOException) when (retry && attempt < ProbeRetries) { Thread.Sleep(ProbeRetryDelay); }
-            catch (IOException) { return true; }
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return false;
         }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (IOException) { return true; }
     }
 
     /// <summary>The refusal text for a session that is open elsewhere, or null when its lock is free.</summary>
