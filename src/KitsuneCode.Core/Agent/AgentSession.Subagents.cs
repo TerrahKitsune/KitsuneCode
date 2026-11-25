@@ -12,7 +12,7 @@ namespace KitsuneCode.Core.Agent;
 /// <param name="Finish">How the run ended: <c>stop</c>, <c>limit</c>, <c>context</c>, <c>error</c> or <c>cancelled</c>.</param>
 /// <param name="Answer">The last answer the sub-agent wrote, if it wrote one.</param>
 /// <param name="Problem">Why it did not finish; null when it did.</param>
-public sealed record SubAgentOutcome(int Task, string SubagentId, string Finish, string? Answer, string? Problem);
+public sealed record SubAgentOutcome(int Task, string? Answer, string? Problem);
 
 /// <summary>
 /// Sub-agents: a run of the agent loop inside this process for one task of the <c>subagent</c> tool. It has its own context on the
@@ -65,7 +65,7 @@ public sealed partial class AgentSession
                 return Task.Run(async () =>
                 {
                     try { await slots.WaitAsync(cancellationToken); }
-                    catch (OperationCanceledException) { return new SubAgentOutcome(task, id, "cancelled", null, "cancelled"); }
+                    catch (OperationCanceledException) { return new SubAgentOutcome(task, null, "cancelled"); }
                     try { return await RunSubAgentAsync(task, id, prompt, model, effort, limits, totals, cancellationToken); }
                     finally { slots.Release(); }
                 }, CancellationToken.None);
@@ -91,12 +91,12 @@ public sealed partial class AgentSession
                 "cancelled" => "cancelled",
                 _ => observer.Error ?? "the run failed",
             };
-            return new SubAgentOutcome(task, id, result.Finish, result.Finish == "stop" ? sub.FinalReply() : sub.LastAnswer(), problem);
+            return new SubAgentOutcome(task, result.Finish == "stop" ? sub.FinalReply() : sub.LastAnswer(), problem);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Log.Write($"sub-agent {id} failed", e);
-            return new SubAgentOutcome(task, id, "error", null, e.Message);
+            return new SubAgentOutcome(task, null, e.Message);
         }
     }
 

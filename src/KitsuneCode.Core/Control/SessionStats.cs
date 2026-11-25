@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Agent;
@@ -155,7 +154,7 @@ public sealed class SessionStats
     {
         static string Pairs(IReadOnlyDictionary<string, int> counts) => counts.Count == 0 ? "none" : string.Join(", ", counts.Select(c => $"{c.Key} {c.Value}"));
         var text = new StringBuilder();
-        text.AppendLine($"Session {Id}  {(Title.Length > 0 ? Title : "(untitled)")}");
+        text.AppendLine($"Session {Id}  {SessionInfo.Display(Title)}");
         text.AppendLine($"  turns:       {Turns} (+ {SyntheticMessages} written by kc)");
         text.AppendLine($"  steps:       {Steps}, {Replies} ended with an answer");
         text.AppendLine($"  finishes:    {Pairs(Finishes)}");

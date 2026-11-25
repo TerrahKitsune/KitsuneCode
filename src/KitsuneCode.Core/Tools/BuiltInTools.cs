@@ -6,7 +6,6 @@ namespace KitsuneCode.Core.Tools;
 /// <summary>The built-in tools, built for one agent.</summary>
 public static class BuiltInTools
 {
-    public static readonly string[] Names = ["read", "write", "edit", "list", "glob", "grep", "bash", "webfetch", "websearch", "question"];
 
     /// <param name="web">The client <c>webfetch</c> uses; without it the tool isn't created.</param>
     /// <param name="search">The configured search provider; without one <c>websearch</c> isn't created.</param>

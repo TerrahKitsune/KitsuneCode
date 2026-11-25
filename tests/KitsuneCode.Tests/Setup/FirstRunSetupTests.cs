@@ -38,7 +38,7 @@ public class FirstRunSetupTests
         Assert.False(string.IsNullOrWhiteSpace(plan.SystemPrompt));
 
         var coordinator = config.Agent("coordinator");
-        Assert.Equal(new[] { "read", "list", "glob", "grep", "question" }.Concat(KitsuneCode.Core.Tools.Sessions.SessionTools.Names).Order(), coordinator.Tools.Keys.Order());
+        Assert.Equal(new[] { "glob", "grep", "list", "question", "read", "session_answer", "session_list", "session_read", "session_send", "session_start", "session_stop", "session_wait" }, coordinator.Tools.Keys.Order());
         Assert.DoesNotContain(coordinator.Tools.Keys, k => k is "edit" or "write" or "bash");
         Assert.All(coordinator.Tools.Values, p => Assert.Equal(Permission.Allow, p.Default));
         Assert.Equal(Permission.Ask, coordinator.ChildPermissions["*"].Default);

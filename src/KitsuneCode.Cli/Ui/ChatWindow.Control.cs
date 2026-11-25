@@ -9,7 +9,7 @@ sealed partial class ChatWindow
     public ControlTarget ControlTargetFor(AgentSession session, PendingInput pending) => new(
         session, () => _host.Session == session && _host.Running, pending,
         (text, ct) => pending.Waiting is null ? OnUi(() => RemoteSend(session, text), ct) : Task.FromResult(QueueWhileAsking(session, text)),
-        ct => pending.Waiting is null ? OnUi(() => RemoteCancel(session), ct) : Task.FromResult(CancelWhileAsking(session)),
+        ct => pending.Waiting is null ? OnUi(() => RemoteCancel(session), ct) : Task.FromResult(CancelWhileAsking()),
         (what, value, ct) => OnUi(() => RemoteSwitch(session, what, value), ct));
 
     Task<string> OnUi(Func<string> action, CancellationToken cancellationToken)
@@ -33,7 +33,7 @@ sealed partial class ChatWindow
         return ControlTarget.Queued;
     }
 
-    string CancelWhileAsking(AgentSession session)
+    string CancelWhileAsking()
     {
         _host.Controller!.Execute(new CancelRun());
         return ControlTarget.Cancelled;

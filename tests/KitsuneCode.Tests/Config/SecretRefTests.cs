@@ -1,5 +1,4 @@
 using KitsuneCode.Core.Config;
-using KitsuneCode.Core.Logging;
 
 namespace KitsuneCode.Tests.Config;
 

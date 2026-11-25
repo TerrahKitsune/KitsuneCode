@@ -1,7 +1,5 @@
 using KitsuneCode.Core;
-using System.Globalization;
 using System.Text;
-using System.Text.Json;
 using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;

@@ -5,7 +5,6 @@ using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
-using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
 using ModelContextProtocol.Protocol;

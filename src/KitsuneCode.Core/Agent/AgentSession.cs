@@ -635,7 +635,7 @@ public sealed partial class AgentSession : IDisposable
     public JsonObject HookInput(string hookEvent) => new()
     {
         ["session_id"] = Id, ["cwd"] = WorkingFolder, ["hook_event_name"] = hookEvent,
-        ["timestamp"] = DateTimeOffset.UtcNow.ToString("O"), ["agent"] = Agent.Name, ["model"] = Model.Name,
+        ["timestamp"] = Timestamps.Utc(DateTimeOffset.UtcNow), ["agent"] = Agent.Name, ["model"] = Model.Name,
     };
 
     /// <summary>The fields every hook gets, plus where the context stands: <c>context_tokens</c>, <c>context_window</c> (null when unknown) and <c>max_output_tokens</c>. For Stop, PreCompact and PostCompact.</summary>
@@ -740,14 +740,6 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
-    /// <summary>Where <see cref="ContextWindow"/> came from: <c>config</c>, <c>server</c> or <c>unknown</c>.</summary>
-    public string ContextWindowSource
-    {
-        get
-        {
-            lock (_loadedModelLock) return ModelConfig.ContextWindow is not null ? "config" : _serverContext is not null ? "server" : "unknown";
-        }
-    }
 
     /// <summary>The slot count the llama.cpp server reported, or null.</summary>
     public int? ServerSlots

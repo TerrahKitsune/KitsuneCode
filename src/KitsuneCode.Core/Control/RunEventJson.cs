@@ -52,7 +52,7 @@ public static class RunEventJson
             {
                 ["path"] = i.Path, ["mimeType"] = i.MimeType, ["width"] = i.Width, ["height"] = i.Height,
             })]);
-        json["ts"] = e.Ts.ToString("O");
+        json["ts"] = Timestamps.Utc(e.Ts);
         return json;
     }
 }

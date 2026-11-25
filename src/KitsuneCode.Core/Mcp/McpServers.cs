@@ -1,5 +1,3 @@
-// MCP roots are deprecated in the newest spec, but servers such as chrome-devtools-mcp still use them to limit file access.
-#pragma warning disable MCP9005
 using System.Text;
 using System.Text.Json;
 using KitsuneCode.Core.Config;
@@ -147,6 +145,8 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         server.Error = null;
         try
         {
+            // MCP roots are deprecated in the newest spec, but servers such as chrome-devtools-mcp still use them to limit file access.
+#pragma warning disable MCP9005
             var options = new McpClientOptions
             {
                 Capabilities = new ClientCapabilities { Roots = new RootsCapability { ListChanged = true } },
@@ -156,6 +156,7 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
                     ElicitationHandler = (request, ct) => elicitation.ElicitAsync(server.Name, request!, ct),
                 },
             };
+#pragma warning restore MCP9005
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Min(server.Config.TimeoutMs, ConnectTimeoutMs)));
             server.Client = await McpClient.CreateAsync(TransportFactory?.Invoke(server.Name) ?? Transport(server), options, cancellationToken: timeout.Token);
@@ -198,7 +199,9 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
     {
         foreach (var server in _servers.Values.Where(s => s.State == McpServerState.Connected && s.Client is not null))
         {
+#pragma warning disable MCP9005
             try { await server.Client!.SendNotificationAsync(NotificationMethods.RootsListChangedNotification); }
+#pragma warning restore MCP9005
             catch (Exception e) when (e is not OperationCanceledException) { log.Write($"mcp {server.Name}: roots notification failed", e); }
         }
     }

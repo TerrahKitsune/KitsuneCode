@@ -111,7 +111,7 @@ public class SkillTests
         var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "write": "allow" }, "externalPaths": "deny" }""", ConfigLoader.JsonOptions)!;
         var box = new GatedToolBox(agent, () => [new Core.Tools.BuiltIn.WriteTool(new Core.Tools.BuiltIn.FileReadTracker())], new SessionPermissions(), new DenyingPermissionPrompt(), null, [folder]);
         using var work = new TempDir();
-        var context = new ToolContext { SessionId = "s", WorkingFolder = work.Path, SessionLogDir = work.Combine("log"), CallId = "c" };
+        var context = new ToolContext { WorkingFolder = work.Path, SessionLogDir = work.Combine("log"), CallId = "c" };
         var result = await box.RunAsync("write", JsonSerializer.SerializeToElement(new { filePath = Path.Combine(folder, "x.txt"), content = "x" }), context, CancellationToken.None);
         Assert.True(result.Denied);
         }

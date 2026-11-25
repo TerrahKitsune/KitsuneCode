@@ -7,7 +7,7 @@ static class Help
         kc: the KitsuneCode agent harness.
 
         Commands:
-          kc [--continue | --session <id>] [--agent <name or .json file>] [--model <id>]   the full-screen view
+          kc [--continue | --session <id>] [--agent <name or .json file>] [--model <id>] [--driver ansi|windows|dotnet]   the full-screen view
           kc run [--agent <name or .json file>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m]
                  [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt
           kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]

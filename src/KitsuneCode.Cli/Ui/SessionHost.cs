@@ -89,11 +89,12 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
         {
             controller.Execute(new CancelRun());
             try { controller.CurrentRun!.Wait(TimeSpan.FromSeconds(5)); }
-            catch (AggregateException) { }
+            catch (AggregateException e) { Session?.Log.Write("the run ended in an error while the session closed", e.GetBaseException()); }
         }
         StopControl();
-        try { Session?.Dispose(); }
-        catch (Exception e) when (e is IOException or InvalidOperationException) { }
+        var closing = Session;
+        try { closing?.Dispose(); }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { closing?.Log.Write("the session could not be released cleanly", e); }
         Session = null;
         Controller = null;
     }

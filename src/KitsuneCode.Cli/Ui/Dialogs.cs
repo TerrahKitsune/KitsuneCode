@@ -20,10 +20,8 @@ static class Dialogs
     // ---- running a dialog
 
     /// <summary>The modal dialogs that are open, innermost last, with their text fields. Only the UI thread touches it.</summary>
-    static readonly List<(View? Dialog, IReadOnlyList<TextField> Fields)> OpenDialogs = [];
+    internal static readonly List<(View? Dialog, IReadOnlyList<TextField> Fields)> OpenDialogs = [];
 
-    /// <summary>Whether a modal dialog is open (a paste then belongs to it, never to the chat input behind it).</summary>
-    public static bool AnyOpen => OpenDialogs.Count > 0;
 
     /// <summary>
     /// Runs a modal dialog. The first of <paramref name="fields"/> gets the focus once the dialog is running (focus set before then ends on the

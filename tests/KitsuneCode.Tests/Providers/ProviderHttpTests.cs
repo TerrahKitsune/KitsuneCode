@@ -1,5 +1,4 @@
 using System.Net;
-using System.Text.Json;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Providers;

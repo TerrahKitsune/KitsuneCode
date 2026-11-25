@@ -6,7 +6,6 @@ using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
 using ModelContextProtocol.Protocol;
 using Terminal.Gui.App;
-using Terminal.Gui.Input;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 

@@ -5,7 +5,6 @@ using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Sessions;
-using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Core.Tools.Sessions;
@@ -17,7 +16,6 @@ namespace KitsuneCode.Core.Tools.Sessions;
 /// </summary>
 public static class SessionTools
 {
-    public static readonly string[] Names = ["session_start", "session_list", "session_read", "session_send", "session_wait", "session_answer", "session_stop"];
 
     /// <param name="agent">The coordinator's agent, for its <c>childPermissions</c>.</param>
     /// <param name="prompt">Asks the coordinator's user when <c>childPermissions</c> says ask.</param>
@@ -181,7 +179,7 @@ public static class SessionTools
                 var status = await Children.Control.StatusAsync(info.Id, cancellationToken);
                 string state = status.Live ? status.State : "ended";
                 string context = status.ContextPercent is { } p ? $", context {p:0}%" : "";
-                text.Append($"{info.Id}  {(info.Title.Length > 0 ? info.Title : "(untitled)")}  agent {status.Agent}, model {status.Model}, {state}{context}\n");
+                text.Append($"{info.Id}  {info.DisplayTitle}  agent {status.Agent}, model {status.Model}, {state}{context}\n");
                 if (status.Live)
                     foreach (var pending in await Children.Control.PendingAsync(info.Id, cancellationToken)) text.Append(PendingLine(pending)).Append('\n');
             }
@@ -350,7 +348,7 @@ public static class SessionTools
 
         static bool IsApproval(string kind, JsonObject answer) => kind switch
         {
-            PendingInfo.Permission => answer["decision"]?.GetValue<string>() is "allow" or "always",
+            PendingInfo.Permission => answer["decision"]?.GetValue<string>() == "allow",
             PendingInfo.Elicitation => answer["action"]?.GetValue<string>() == "accept",
             _ => false,
         };

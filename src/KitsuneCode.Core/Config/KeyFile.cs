@@ -27,13 +27,4 @@ public static class KeyFile
         }
         return new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite });
     }
-
-    /// <summary>Whether only the current user can reach the file.</summary>
-    public static bool IsPrivate(string path)
-    {
-        if (!OperatingSystem.IsWindows()) return (File.GetUnixFileMode(path) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) == 0;
-        var rules = new FileInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
-        return rules.Count == 1 && rules[0].AccessControlType == AccessControlType.Allow
-            && rules[0].IdentityReference.Equals(WindowsIdentity.GetCurrent().User) && !rules[0].IsInherited;
-    }
 }

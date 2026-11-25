@@ -24,7 +24,6 @@ public interface IChildLauncher
 public sealed class ChildSessions(string callerId, Func<string> folder, SessionControl control, ISessionStore store, IChildLauncher launcher)
 {
     public SessionControl Control => control;
-    public string CallerId => callerId;
 
     /// <summary>The child's stored session; refuses an id that is unknown or not one of this session's children.</summary>
     public SessionInfo Child(string id)

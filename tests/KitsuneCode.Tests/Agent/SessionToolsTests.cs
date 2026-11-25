@@ -1,12 +1,10 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Sessions;
-using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
 using KitsuneCode.Core.Tools.Sessions;
@@ -137,7 +135,7 @@ public class SessionToolsTests
 
         public async Task<ToolResult> CallAsync(IReadOnlyList<ITool> tools, string tool, object args) =>
             await tools.Single(t => t.Name == tool).ExecuteAsync(JsonSerializer.SerializeToElement(args),
-                new ToolContext { SessionId = Parent.Id, WorkingFolder = H.Folder, SessionLogDir = H.Dir, CallId = "c" }, Token);
+                new ToolContext { WorkingFolder = H.Folder, SessionLogDir = H.Dir, CallId = "c" }, Token);
 
         public async Task<string> StartAsync(IReadOnlyList<ITool> tools, string prompt = "do it")
         {
@@ -620,7 +618,7 @@ public class SessionToolsTests
             """{ "name": "coordinator", "systemPrompt": "p", "environment": false, "tools": { "session_*": "allow", "read": "allow" } }"""));
         var services = KitsuneCode.Cli.SessionWiring.Services(ConfigLoader.Load(h.Paths), h.Store, new HttpClient(), new DenyingPermissionPrompt(), new FixedElicitationAnswer("decline"));
         using var coordinator = AgentSession.Create(services, h.Sink, h.Folder, "coordinator", null);
-        Assert.Equal(SessionTools.Names.Order(), coordinator.OfferedTools.Select(t => t.Name).Where(n => n.StartsWith("session_")).Order());
+        Assert.Equal(new[] { "session_answer", "session_list", "session_read", "session_send", "session_start", "session_stop", "session_wait" }, coordinator.OfferedTools.Select(t => t.Name).Where(n => n.StartsWith("session_")).Order());
 
         using var child = AgentSession.Create(services, h.Sink, h.Folder, "coordinator", null, coordinator.Id);
         Assert.DoesNotContain(child.OfferedTools, t => t.Name.StartsWith("session_"));

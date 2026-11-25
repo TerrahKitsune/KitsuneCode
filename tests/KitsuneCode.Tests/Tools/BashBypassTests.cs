@@ -1,5 +1,4 @@
 using System.Text.Json;
-using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Setup;
 using KitsuneCode.Core.Tools;
@@ -9,8 +8,8 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>Spellings of a command that must meet the same rule, the same outside-path check and the same prompt as the plain one.</summary>
 public class BashBypassTests
 {
-    const string Work = @"C:\Users\Terrah\Desktop";
-    const string Temp = @"C:\Users\Terrah\AppData\Local\Temp\";
+    const string Work = @"C:\Users\dev\Desktop";
+    const string Temp = @"C:\Users\dev\AppData\Local\Temp\";
 
     static bool Flags(string command, ShellKind shell)
     {
@@ -131,7 +130,7 @@ public class BashBypassTests
         var agent = Agent(toolsJson);
         var dir = new TempDir();
         var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker());
-        return (new GatedToolBox(agent, tools, session ?? new SessionPermissions(), prompt), new ToolContext { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" }, dir);
+        return (new GatedToolBox(agent, tools, session ?? new SessionPermissions(), prompt), new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" }, dir);
     }
 
     [Fact]

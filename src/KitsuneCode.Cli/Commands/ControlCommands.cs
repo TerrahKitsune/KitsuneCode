@@ -8,6 +8,7 @@ using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Processes;
 using KitsuneCode.Storage.Sqlite;
 
@@ -159,7 +160,7 @@ static class ControlCommands
         foreach (var s in live)
         {
             string where = folder is null ? $"  {s.Folder}" : "";
-            stdout.WriteLine($"{s.Id}  pid {s.Pid}  {s.Agent}/{s.Model}  {s.State}  {Percent(s)}  {(s.Title.Length > 0 ? s.Title : "(untitled)")}{where}");
+            stdout.WriteLine($"{s.Id}  pid {s.Pid}  {s.Agent}/{s.Model}  {s.State}  {Percent(s)}  {SessionInfo.Display(s.Title)}{where}");
         }
         return ExitCode.Ok;
     }
@@ -169,7 +170,7 @@ static class ControlCommands
     static void PrintStatus(TextWriter stdout, SessionStatus status)
     {
         stdout.WriteLine($"Session {status.Id}: {status.State}");
-        stdout.WriteLine($"  title:    {(status.Title.Length > 0 ? status.Title : "(untitled)")}");
+        stdout.WriteLine($"  title:    {SessionInfo.Display(status.Title)}");
         stdout.WriteLine($"  folder:   {status.Folder}");
         stdout.WriteLine($"  agent:    {status.Agent}/{status.Model}{(status.Effort is { } effort ? $" ({effort})" : "")}");
         stdout.WriteLine($"  live:     {(status.Live ? $"yes (pid {status.Pid})" : "no")}");

@@ -71,7 +71,7 @@ public class LinuxTests
         Assert.Contains("bash on Linux", tool.Description);
         Assert.DoesNotContain("C:/Users", tool.Description);
         var result = await tool.ExecuteAsync(System.Text.Json.JsonSerializer.SerializeToElement(new { command = "echo hi; echo err >&2" }),
-            new ToolContext { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Path, CallId = "c" }, CancellationToken.None);
+            new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Path, CallId = "c" }, CancellationToken.None);
         Assert.Equal("hi\nerr", result.Output);
     }
 

@@ -28,7 +28,8 @@ public sealed record ToolResult(string Output, bool IsError = false, bool Denied
 /// <summary>What a tool call knows about its session.</summary>
 public sealed class ToolContext
 {
-    public required string SessionId { get; init; }
+    /// <summary>The session the call belongs to, for a tool that needs to know it. The built-in tools don't.</summary>
+    public string SessionId { get; init; } = "";
     public required string WorkingFolder { get; init; }
     /// <summary>The session's log folder, for full outputs; every agent may read it.</summary>
     public required string SessionLogDir { get; init; }

@@ -97,7 +97,7 @@ sealed class InteractiveRun
 
     void End()
     {
-        try { _end.Cancel(); } catch (ObjectDisposedException) { }
+        _end.Cancel();
     }
 
     public async Task<int> RunAsync(string firstPrompt, string startSource)
@@ -128,7 +128,7 @@ sealed class InteractiveRun
             if (turn is not null)
             {
                 try { await turn.WaitAsync(CancelGrace); }
-                catch (Exception e) when (e is TimeoutException or OperationCanceledException) { }
+                catch (Exception e) when (e is TimeoutException or OperationCanceledException) { _session.Log.Write($"the turn did not end within {CancelGrace.TotalSeconds:0} s of the end request"); }
             }
             server?.Dispose();
         }

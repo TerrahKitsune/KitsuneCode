@@ -6,20 +6,20 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>What the bash path guard takes for a path: the commands a coordinator's children really ran, and the ones that must still ask.</summary>
 public class BashPathGuardExpressionTests
 {
-    const string Work = @"C:\Users\Terrah\Desktop";
-    const string Temp = @"C:\Users\Terrah\AppData\Local\Temp\";
+    const string Work = @"C:\Users\dev\Desktop";
+    const string Temp = @"C:\Users\dev\AppData\Local\Temp\";
 
     static BashPathScan Scan(string command) => BashPathGuard.Scan(command, Work, Temp, ShellKind.Bash);
 
     // The children's commands, as stored (`find`, `sed`, `tr`, `grep` and `/tmp` files), working in the Desktop folder.
     [Theory]
-    [InlineData("""find "C:/Users/Terrah/Desktop" -type f \( -iname "*.png" -o -iname "*.jpg" \) -print > /tmp/image_files_raw.txt; wc -l < /tmp/image_files_raw.txt""")]
+    [InlineData("""find "C:/Users/dev/Desktop" -type f \( -iname "*.png" -o -iname "*.jpg" \) -print > /tmp/image_files_raw.txt; wc -l < /tmp/image_files_raw.txt""")]
     [InlineData("""grep -i "\.svg$" /tmp/image_files_raw.txt; for ext in jpe jfif; do n=$(grep -c -i "\.${ext}$" /tmp/image_files_raw.txt); echo "$ext: $n"; done""")]
     [InlineData("""sed 's|/|\\|g' /tmp/image_files_raw.txt > /tmp/image_files_final.txt; wc -l < /tmp/image_files_final.txt; head -5 /tmp/image_files_final.txt""")]
     [InlineData("""sed 's://:\\:g' /tmp/image_files_raw.txt > /tmp/image_files_final.txt; grep -c "/" /tmp/image_files_final.txt""")]
     [InlineData("""tr '/' '\' < /tmp/image_files_raw.txt > /tmp/image_files_final.txt; grep -c "/" /tmp/image_files_final.txt""")]
     [InlineData("""cd /tmp && pwd -W""")]
-    [InlineData("""find "C:/Users/Terrah/Desktop" -type f \( -iname "*.ps1" -o -iname "*.js" \) | sort | wc -l""")]
+    [InlineData("""find "C:/Users/dev/Desktop" -type f \( -iname "*.ps1" -o -iname "*.js" \) | sort | wc -l""")]
     public void The_commands_the_children_ran_name_no_outside_path(string command)
     {
         OnlyOn.Windows();

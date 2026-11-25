@@ -23,7 +23,7 @@ public sealed record PendingInfo(string Id, string Kind, JsonObject Details, Dat
 
     public static PendingInfo FromJson(JsonObject json) => new(
         (string)json["id"]!, (string)json["kind"]!, json["details"]!.AsObject().DeepClone().AsObject(),
-        DateTimeOffset.Parse((string)json["since"]!, System.Globalization.CultureInfo.InvariantCulture));
+        Timestamps.ParseUtc((string)json["since"]!));
 }
 
 /// <summary>

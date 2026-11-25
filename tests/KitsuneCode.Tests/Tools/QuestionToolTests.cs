@@ -73,7 +73,7 @@ public class QuestionToolTests
         Assert.DoesNotContain("question", BuiltInTools.Create(agent, ShellDetector.Detect(), tracker).Select(t => t.Name));
         var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), tracker, questions: new Scripted(_ => null));
         Assert.Contains("question", tools.Select(t => t.Name));
-        Assert.Contains("question", BuiltInTools.Names);
+
         var box = new GatedToolBox(agent, tools, new SessionPermissions(), new DenyingPermissionPrompt());
         Assert.Contains("question", box.Definitions.Select(d => d.Name));
         var denied = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "read": "allow" } }""", ConfigLoader.JsonOptions)!;

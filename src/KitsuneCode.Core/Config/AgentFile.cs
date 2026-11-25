@@ -20,7 +20,7 @@ public static partial class AgentFile
     {
         string path = Path.GetFullPath(KitsunePaths.Expand(file));
         if (!File.Exists(path)) throw new ConfigException(path, null, "agent file not found");
-        var agent = ConfigLoader.ReadAgent(path, config.App);
+        var agent = ConfigLoader.ReadAgent(path);
         Rebase(agent, Path.GetDirectoryName(path)!);
         var agents = new Dictionary<string, AgentConfig>(config.Agents, StringComparer.OrdinalIgnoreCase) { [agent.Name] = agent };
         name = agent.Name;

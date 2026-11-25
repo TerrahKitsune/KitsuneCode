@@ -1,7 +1,6 @@
 using System.Drawing;
 using KitsuneCode.Cli.Ui;
 using Terminal.Gui.App;
-using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
 namespace KitsuneCode.Tests.Ui;
@@ -97,7 +96,7 @@ public class DialogLayoutTests
         Assert.True(focused, "the text field has the focus when the dialog is up");
         Assert.True(handled);
         Assert.Equal("ab/pasted/example.txt", text);
-        Assert.False(Dialogs.AnyOpen);
+        Assert.False((Dialogs.OpenDialogs.Count > 0));
         Assert.Null(answer); // closed by the test, not answered
     }
     [Fact]

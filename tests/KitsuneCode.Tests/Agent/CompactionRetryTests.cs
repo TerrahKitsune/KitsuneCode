@@ -1,6 +1,5 @@
 using System.Text.Json;
 using KitsuneCode.Core.Agent;
-using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Tools;

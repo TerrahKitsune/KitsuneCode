@@ -35,7 +35,7 @@ public class ToolProcessTests
         var session = new SessionPermissions();
         session.AlwaysAllow("bash|kc answer*|"); // remembered by an earlier answer
         var box = new GatedToolBox(agent, BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Where(t => t.Name == "bash"), session, prompt);
-        var context = new ToolContext { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c" };
+        var context = new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c" };
         Assert.True(PermissionRules.ControlsSessions(command));
         var result = await box.RunAsync("bash", JsonSerializer.SerializeToElement(new { command }), context, CancellationToken.None);
 
@@ -94,7 +94,7 @@ public class ToolProcessTests
         try
         {
             var bash = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Single(t => t.Name == "bash");
-            var context = new ToolContext { SessionId = "s", WorkingFolder = h.Folder, SessionLogDir = Path.Combine(h.Dir, "log"), CallId = "c" };
+            var context = new ToolContext { WorkingFolder = h.Folder, SessionLogDir = Path.Combine(h.Dir, "log"), CallId = "c" };
             string command = $"echo \"[${Provider}][${Server}][${Header}][${ToolProcess.Variable}]\"";
             var result = await bash.ExecuteAsync(JsonSerializer.SerializeToElement(new { command }), context, CancellationToken.None);
 

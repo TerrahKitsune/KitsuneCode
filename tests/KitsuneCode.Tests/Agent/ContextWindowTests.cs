@@ -20,18 +20,18 @@ public class ContextWindowTests
         served.Provider.LoadedSlots = 2;
         using var session = served.NewSession("build", "local");
         await session.LoadedModelLookup;
-        Assert.Equal((65536, "server", 2), (session.ContextWindow, session.ContextWindowSource, session.ServerSlots));
+        Assert.Equal((65536, 2), (session.ContextWindow, session.ServerSlots));
 
         using var silent = Unconfigured();
         using var unknown = silent.NewSession("build", "local");
         await unknown.LoadedModelLookup;
-        Assert.Equal((null, "unknown", null), (unknown.ContextWindow, unknown.ContextWindowSource, unknown.ServerSlots));
+        Assert.Equal((null, null), (unknown.ContextWindow, unknown.ServerSlots));
 
         using var configured = new SessionHarness();
         configured.Provider.LoadedContext = 65536;
         using var explicitly = configured.NewSession("build", "local");
         await explicitly.LoadedModelLookup;
-        Assert.Equal((131072, "config"), (explicitly.ContextWindow, explicitly.ContextWindowSource));
+        Assert.Equal(131072, explicitly.ContextWindow);
     }
 
     [Fact]

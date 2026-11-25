@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core;
@@ -380,7 +379,7 @@ static class PartCodec
             ["callId"] = c.CallId, ["tool"] = c.Tool,
             ["input"] = c.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(c.Input.GetRawText()),
             ["rawInput"] = c.RawInput, ["status"] = c.Status.ToString().ToLowerInvariant(),
-            ["startedAt"] = c.StartedAt?.ToString("O"), ["ms"] = c.Ms, ["hookChanged"] = c.HookChanged,
+            ["startedAt"] = c.StartedAt is { } started ? Timestamps.Utc(started) : null, ["ms"] = c.Ms, ["hookChanged"] = c.HookChanged,
             ["truncated"] = c.Truncated, ["pruned"] = c.Pruned ? true : null, ["fullOutputPath"] = c.FullOutputPath,
             ["images"] = c.Images.Count == 0 ? null : JsonSerializer.SerializeToNode(c.Images, Options),
         }.ToJsonString()),
@@ -401,7 +400,7 @@ static class PartCodec
                 Id = id, CallId = (string)d!["callId"]!, Tool = (string)d["tool"]!, Output = text,
                 Input = d["input"] is { } input ? JsonSerializer.Deserialize<JsonElement>(input.ToJsonString()) : default,
                 RawInput = (string?)d["rawInput"], Status = Enum.Parse<ToolStatus>((string)d["status"]!, ignoreCase: true),
-                StartedAt = d["startedAt"] is { } at ? DateTimeOffset.Parse((string)at!, CultureInfo.InvariantCulture) : null,
+                StartedAt = d["startedAt"] is { } at ? Timestamps.ParseUtc((string)at!) : null,
                 Ms = (long?)d["ms"], HookChanged = (bool?)d["hookChanged"] ?? false, Truncated = (bool?)d["truncated"] ?? false, Pruned = (bool?)d["pruned"] ?? false,
                 FullOutputPath = (string?)d["fullOutputPath"],
                 Images = d["images"] is JsonArray images ? images.Deserialize<List<ToolImage>>(Options)! : [],

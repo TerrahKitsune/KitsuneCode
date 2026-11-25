@@ -50,7 +50,7 @@ public class AgentCycleTests
 
         var e = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
 
-        Assert.Equal("color", e.Field);
+        Assert.Contains("color", e.Message);
         Assert.Contains("'pretty'", e.Message);
         Assert.Contains("#5fafff", e.Message);
     }

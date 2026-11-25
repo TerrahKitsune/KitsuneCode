@@ -283,7 +283,7 @@ public sealed partial class AgentSession
         var steps = Enumerable.Range(prompt + 1, context.Count - prompt - 1).Where(i => context[i].Role == Role.Assistant).ToList();
         // The last KeepSteps steps stay, unless that leaves too little to summarize: a few big tool results can be most of the
         // context, and keeping them whole would free nothing. Then fewer stay, down to the last step.
-        int keep = Math.Max(1, Agent.Config.Compaction.KeepSteps);
+        int keep = Agent.Config.Compaction.KeepSteps;
         long total = context.Sum(MessageChars);
         int kept = Math.Min(keep, steps.Count);
         for (; kept > 1; kept--)

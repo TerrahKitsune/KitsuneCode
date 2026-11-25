@@ -130,7 +130,7 @@ public class McpRestartTests
 
         public Task<ToolResult> CallAsync(string tool) =>
             Servers.Tools.Single(t => t.Name == "mcp__fake__" + tool)
-                .ExecuteAsync(JsonSerializer.SerializeToElement(new { }), new ToolContext { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Path, CallId = "c" }, CancellationToken.None);
+                .ExecuteAsync(JsonSerializer.SerializeToElement(new { }), new ToolContext { WorkingFolder = _dir.Path, SessionLogDir = _dir.Path, CallId = "c" }, CancellationToken.None);
 
         public async Task WaitUntilStoppedAsync()
         {

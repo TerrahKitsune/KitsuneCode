@@ -69,7 +69,7 @@ public static class ConfigLoader
         {
             foreach (var file in ConfigFiles(paths.AgentsDir))
             {
-                var agent = ReadAgent(file, app);
+                var agent = ReadAgent(file);
                 if (!agents.TryAdd(agent.Name, agent))
                     throw new ConfigException(file, "name", $"another agent file already uses the name '{agent.Name}'");
             }
@@ -164,10 +164,10 @@ public static class ConfigLoader
     }
 
     /// <summary>Reads and validates one agent file.</summary>
-    internal static AgentConfig ReadAgent(string file, AppConfig app)
+    internal static AgentConfig ReadAgent(string file)
     {
         var agent = Read<AgentConfig>(file)!;
-        Validate(file, agent, app);
+        Validate(file, agent);
         return agent;
     }
 
@@ -233,7 +233,7 @@ public static class ConfigLoader
         }
     }
 
-    static void Validate(string file, AgentConfig agent, AppConfig app)
+    static void Validate(string file, AgentConfig agent)
     {
         if (string.IsNullOrWhiteSpace(agent.Name))
             throw new ConfigException(file, "name", "is required");
@@ -264,7 +264,5 @@ public static class ConfigLoader
             throw new ConfigException(file, "limits.maxSteps", "must be above 0");
         if (agent.Limits.MaxToolCalls is <= 0)
             throw new ConfigException(file, "limits.maxToolCalls", "must be above 0");
-        if (agent.Limits.MaxWallTime is { } wall && wall <= TimeSpan.Zero)
-            throw new ConfigException(file, "limits.maxWallTime", "must be above 0");
     }
 }

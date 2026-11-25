@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
@@ -88,8 +87,6 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         catch (SecretException e) { throw new ProviderException(ProviderErrorKind.Config, $"Provider {name}: {e.Message}"); }
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
     }
-
-    /// <summary>The GGUF file name of the loaded model, without <c>.gguf</c>; null when the server doesn't say.</summary>
 
     /// <summary>
     /// What <c>GET /props</c> reports: the GGUF file name (<c>model_path</c>, without <c>.gguf</c>), whether the model

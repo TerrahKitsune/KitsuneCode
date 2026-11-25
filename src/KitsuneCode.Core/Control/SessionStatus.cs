@@ -1,7 +1,5 @@
-using System.Globalization;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Agent;
-using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Core.Control;
@@ -45,5 +43,5 @@ public sealed record SessionStatus(
     public static SessionStatus FromJson(JsonObject json) => new(
         (string)json["id"]!, (string)json["folder"]!, (string)json["title"]!, (string?)json["agent"], (string?)json["model"], (string?)json["effort"],
         (bool)json["live"]!, (int?)json["pid"], (string)json["state"]!, (long)json["contextTokens"]!, (int?)json["contextWindow"],
-        (int)json["messages"]!, (int)json["queued"]!, DateTimeOffset.Parse((string)json["lastUsedAt"]!, CultureInfo.InvariantCulture));
+        (int)json["messages"]!, (int)json["queued"]!, Timestamps.ParseUtc((string)json["lastUsedAt"]!));
 }

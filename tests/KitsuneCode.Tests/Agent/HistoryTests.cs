@@ -1,6 +1,4 @@
 using System.Text.Json;
-using KitsuneCode.Core.Agent;
-using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Tools;
 
 namespace KitsuneCode.Tests.Agent;

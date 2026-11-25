@@ -1,5 +1,4 @@
 using System.Text.Json;
-using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Providers;
@@ -30,7 +29,7 @@ public class PermissionTests
         var dir = new TempDir();
         var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker());
         var box = new GatedToolBox(agent, tools, session ?? new SessionPermissions(), prompt ?? new DenyingPermissionPrompt());
-        return (box, new ToolContext { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" }, dir);
+        return (box, new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" }, dir);
     }
 
     static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
@@ -426,10 +425,10 @@ public class PermissionTests
         var (box, context, dir) = Box(Agent("""{ "read": "allow", "write": "allow" }"""));
         using (dir)
         {
-            context = new ToolContext { SessionId = "s", WorkingFolder = Directory.CreateDirectory(dir.Combine("work")).FullName, SessionLogDir = dir.Combine("log"), CallId = "c1" };
+            context = new ToolContext { WorkingFolder = Directory.CreateDirectory(dir.Combine("work")).FullName, SessionLogDir = dir.Combine("log"), CallId = "c1" };
             // The temp folder is free for every tool, so the log folder sits outside it for this test.
             string logDir = Path.Combine(AppContext.BaseDirectory, "kc-logtest-" + Guid.NewGuid().ToString("N")[..8]);
-            context = new ToolContext { SessionId = "s", WorkingFolder = context.WorkingFolder, SessionLogDir = logDir, CallId = "c1" };
+            context = new ToolContext { WorkingFolder = context.WorkingFolder, SessionLogDir = logDir, CallId = "c1" };
             try
             {
                 Directory.CreateDirectory(Path.Combine(logDir, "tool-output"));
@@ -529,7 +528,7 @@ public class PermissionTests
         var agent = Agent("""{ "bash": "allow" }""");
         var bash = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Single(t => t.Name == "bash");
         using var dir = new TempDir();
-        var context = new ToolContext { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c" };
+        var context = new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c" };
 
         var result = await bash.ExecuteAsync(Args(new { command = "echo \"[$TMPDIR]\"" }), context, CancellationToken.None);
 

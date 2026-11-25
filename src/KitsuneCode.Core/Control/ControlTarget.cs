@@ -1,5 +1,4 @@
 using KitsuneCode.Core.Agent;
-using KitsuneCode.Core.Conversation;
 
 namespace KitsuneCode.Core.Control;
 

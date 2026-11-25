@@ -7,3 +7,12 @@ obj/
 TestResults/
 .vs/
 *.user
+
+# Local state and secrets that must never be committed
+*.db
+*.db-shm
+*.db-wal
+*.key
+.idea/
+*.binlog
+.claude/

@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Tests.Config;
@@ -90,6 +89,15 @@ public class ProviderFileTests
         Assert.Equal(text, File.ReadAllText(config));
         Assert.False(Directory.Exists(dir.Combine("providers")));
         Assert.Empty(Directory.GetFiles(dir.Path, "*.bak*"));
+    }
+
+    /// <summary>Whether only the current user can reach the file.</summary>
+    static bool OnlyTheCurrentUserCanReach(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return (File.GetUnixFileMode(path) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) == 0;
+        var rules = new FileInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier)).Cast<System.Security.AccessControl.FileSystemAccessRule>().ToList();
+        return rules.Count == 1 && rules[0].AccessControlType == System.Security.AccessControl.AccessControlType.Allow
+            && rules[0].IdentityReference.Equals(System.Security.Principal.WindowsIdentity.GetCurrent().User) && !rules[0].IsInherited;
     }
 
     // ---- writing
@@ -228,7 +236,7 @@ public class ProviderFileTests
 
         string keyFile = dir.Combine("providers", "cloud.key");
         Assert.Equal(Pasted, File.ReadAllText(keyFile));
-        Assert.True(KeyFile.IsPrivate(keyFile));
+        Assert.True(OnlyTheCurrentUserCanReach(keyFile));
         foreach (var file in Directory.GetFiles(dir.Path, "*.json", SearchOption.AllDirectories))
             Assert.DoesNotContain(Pasted, File.ReadAllText(file));
         var reference = ConfigLoader.Load(paths).App.Providers["cloud"].ApiKey!;

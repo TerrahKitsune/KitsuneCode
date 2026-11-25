@@ -27,8 +27,8 @@ public interface ISessionStore : IDisposable
     IReadOnlyList<SessionInfo> Children(string parentId);
 
     /// <summary>
-    /// Marks the session live in process <paramref name="pid"/>. Returns the other live pid instead when another
-    /// process that is still running holds it.
+    /// Releases the session: clears its live process mark, but only when <paramref name="pid"/> is the process that holds it, so a
+    /// process that lost the session to another never clears the other's mark.
     /// </summary>
     void Release(string sessionId, int pid);
 
@@ -72,7 +72,10 @@ public sealed class SessionInfo
     /// <summary>The session that started this one as a child with the session tools, or null for a session a person started.</summary>
     public string? ParentId { get; set; }
     /// <summary>The title, or a placeholder for a session without one.</summary>
-    public string DisplayTitle => Title.Length > 0 ? Title : "(untitled)";
+    public string DisplayTitle => Display(Title);
+
+    /// <summary><paramref name="title"/>, or a placeholder when a session has none.</summary>
+    public static string Display(string title) => title.Length > 0 ? title : "(untitled)";
 }
 
 public sealed record ProjectInfo(string Folder, int Sessions, DateTimeOffset LastUsedAt);
