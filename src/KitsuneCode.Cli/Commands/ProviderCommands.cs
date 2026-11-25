@@ -4,13 +4,13 @@ using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Cli.Commands;
 
-/// <summary><c>kc providers [--json]</c> lists the providers and their models; <c>kc models enable|disable &lt;key&gt;</c> toggles a model.</summary>
+/// <summary><c>kc providers [--json]</c> lists the providers and their models; <c>kc models enable|disable &lt;provider/key&gt;</c> toggles a model.</summary>
 static class ProviderCommands
 {
     public const string Usage = """
         Usage:
           kc providers [--json]
-          kc models enable <key> | disable <key>
+          kc models enable <provider/key> | disable <provider/key>
         """;
 
     static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };

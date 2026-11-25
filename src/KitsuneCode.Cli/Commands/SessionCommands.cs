@@ -75,7 +75,7 @@ static class SessionCommands
         {
             string live = s.LivePid is { } pid && SessionLock.IsHeld(paths.SessionLogDir(s.Id)) ? $"  live (pid {pid})" : "";
             string where = folder is null ? $"  {s.Folder}" : "";
-            Console.WriteLine($"{s.Id}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.LastAgent}/{s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {TerminalText.Clean(s.DisplayTitle)}{where}{live}");
+            Console.WriteLine($"{s.Id}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.LastAgent} · {s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {TerminalText.Clean(s.DisplayTitle)}{where}{live}");
         }
         return ExitCode.Ok;
     }

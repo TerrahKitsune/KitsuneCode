@@ -188,7 +188,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     }
 
     /// <summary>
-    /// Adds a model. The id is filled in from the list, and the key defaults to the provider's name and the id. Only what neither the
+    /// Adds a model. The id is filled in from the list, and the key defaults to the id. Only what neither the
     /// provider's list nor the llama.cpp server says is asked for; with nothing left to ask there is no form. What the list says is written
     /// into the entry, since nothing asks for it again; what a llama.cpp server reports is left out of it, so the entry follows the loaded
     /// model. The notice says what was taken and from where.
@@ -201,8 +201,8 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         string? id = listedId ?? Dialogs.Ask(app, "Add model", "The model's id on the provider:", prefill ?? "");
         if (string.IsNullOrWhiteSpace(id)) return null;
         id = id.Trim();
-        // Two providers may offer the same model, so the key carries the provider's name; it is asked for only when even that is taken.
-        string? key = $"{provider}-{id}";
+        // The key is the id; it is asked for only when the provider's file already has it (another provider's model of that key is no clash).
+        string? key = id;
         while (ConfigLoader.Load(paths).App.Models.ContainsKey(AppConfig.ModelName(provider, key)))
         {
             key = Dialogs.Ask(app, "Add model", $"The key '{key}' is used by a model of {provider}. Another key:", key);

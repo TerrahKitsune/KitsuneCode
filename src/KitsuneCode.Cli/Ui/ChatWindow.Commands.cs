@@ -157,12 +157,15 @@ sealed partial class ChatWindow
         UpdateInfo();
     }
 
-    /// <summary>One row per model for the picker: its id on the provider, the provider, and the key that <c>/model</c> and agent files use.</summary>
-    string[] ModelRows(IReadOnlyList<string> keys)
+    /// <summary>The models the picker lists: those that can be used, sorted by provider and then key, so a provider's models stand together.</summary>
+    internal static List<string> PickerOrder(AppConfig app) =>
+        [.. app.AvailableModels.OrderBy(name => app.Models[name].Provider, StringComparer.Ordinal).ThenBy(name => app.Models[name].Key, StringComparer.Ordinal)];
+
+    /// <summary>One row per model for the picker: its full name, and to the right the id on the provider when that differs from the key.</summary>
+    internal static string[] ModelRows(AppConfig app, IReadOnlyList<string> names)
     {
-        var models = keys.Select(k => (Key: k, Model: _host.Config.App.Models[k])).ToList();
-        int idWidth = models.Max(m => m.Model.Id.Length), providerWidth = models.Max(m => m.Model.Provider.Length);
-        return [.. models.Select(m => $"{m.Model.Id.PadRight(idWidth)}  {m.Model.Provider.PadRight(providerWidth)}  {m.Key}")];
+        int width = names.Max(n => n.Length);
+        return [.. names.Select(n => app.Models[n] is var m && m.Id != m.Key ? $"{n.PadRight(width)}  {m.Id}" : n)];
     }
 
     /// <summary>The levels a model offers are what its server reports, so they are read after the server has answered (a bounded wait; Esc skips it).</summary>
@@ -179,9 +182,9 @@ sealed partial class ChatWindow
         bool picked = name.Length == 0;
         if (picked)
         {
-            var models = _host.Config.App.AvailableModels.ToList();
+            var models = PickerOrder(_host.Config.App);
             if (models.Count == 0) { Notice("No enabled models. /providers adds or enables one."); return; }
-            var pick = Dialogs.Pick(_app, "Model", "Enter switches (enabled models only). Esc closes.", ModelRows(models),
+            var pick = Dialogs.Pick(_app, "Model", "Enter switches (enabled models only). Esc closes.", ModelRows(_host.Config.App, models),
                 selected: models.IndexOf(_host.Session!.Model.Name));
             if (pick is null) { Notice(ModelSummary()); return; }
             name = models[pick.Value.Index];
@@ -300,7 +303,7 @@ sealed partial class ChatWindow
         {
             var sessions = _host.Store.ListSessions(folder);
             if (sessions.Count == 0) { Notice($"No sessions in {folder}."); return; }
-            var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent}/{s.LastModel}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))}").ToList();
+            var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent} · {s.LastModel}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))}").ToList();
             var pick = Dialogs.Pick(_app, $"Sessions in {folder}", "Enter opens · d deletes · m moves · Esc closes", rows,
                 new Dictionary<char, string> { ['d'] = "delete", ['m'] = "move" }, Math.Min(selected, sessions.Count - 1));
             if (pick is not { } chosen) return;

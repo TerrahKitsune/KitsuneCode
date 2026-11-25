@@ -160,7 +160,7 @@ static class ControlCommands
         foreach (var s in live)
         {
             string where = folder is null ? $"  {s.Folder}" : "";
-            stdout.WriteLine($"{s.Id}  pid {s.Pid}  {s.Agent}/{s.Model}  {s.State}  {Percent(s)}  {TerminalText.Clean(SessionInfo.Display(s.Title))}{where}");
+            stdout.WriteLine($"{s.Id}  pid {s.Pid}  {s.Agent} · {s.Model}  {s.State}  {Percent(s)}  {TerminalText.Clean(SessionInfo.Display(s.Title))}{where}");
         }
         return ExitCode.Ok;
     }
@@ -172,7 +172,7 @@ static class ControlCommands
         stdout.WriteLine($"Session {status.Id}: {status.State}");
         stdout.WriteLine($"  title:    {TerminalText.Clean(SessionInfo.Display(status.Title))}");
         stdout.WriteLine($"  folder:   {status.Folder}");
-        stdout.WriteLine($"  agent:    {status.Agent}/{status.Model}{(status.Effort is { } effort ? $" ({effort})" : "")}");
+        stdout.WriteLine($"  agent:    {status.Agent} · {status.Model}{(status.Effort is { } effort ? $" ({effort})" : "")}");
         stdout.WriteLine($"  live:     {(status.Live ? $"yes (pid {status.Pid})" : "no")}");
         stdout.WriteLine($"  context:  {status.ContextTokens:N0} tokens{(status.ContextWindow is { } window ? $" of {window:N0} ({Percent(status)})" : "")}");
         stdout.WriteLine($"  messages: {status.Messages}{(status.Queued > 0 ? $", {status.Queued} queued" : "")}");
@@ -341,7 +341,7 @@ static class ControlCommands
         if (parsed.Positionals.Count != 2) throw new UsageException($"{parsed.Command} takes a session id and one value.");
         var status = await control.SwitchAsync(id, parsed.Command, parsed.Positionals[1], cancellationToken);
         if (parsed.Json) WriteJson(stdout, status.ToJson());
-        else stdout.WriteLine($"Session {id}: {status.Agent}/{status.Model}{(status.Effort is { } effort ? $" ({effort})" : "")}.");
+        else stdout.WriteLine($"Session {id}: {status.Agent} · {status.Model}{(status.Effort is { } effort ? $" ({effort})" : "")}.");
         return ExitCode.Ok;
     }
 

@@ -54,7 +54,7 @@ Times are UTC ISO 8601 with milliseconds. Fields whose value is unknown are `nul
   ],
   "subagentMessages": [ /* messages of the session's sub-agent runs, in time order, the same shape as "messages" */ ],
   "auxiliaryCalls": [                        // model calls that belong to no message: the title call, a summary request that failed
-    { "purpose": "title | compaction", "model": "local", "provider": "llama", "prompt": 0, "cached": 0, "output": 0,
+    { "purpose": "title | compaction", "model": "llama/local", "provider": "llama", "prompt": 0, "cached": 0, "output": 0,
       "reasoning": null, "finish": "stop", "durationMs": 0, "createdAt": "…" }
   ]
 }
