@@ -25,6 +25,10 @@ public static partial class CommandCheck
     public static List<string> PlaceholdersIn(CommandConfig command) =>
         [.. command.Parameters.Values.SelectMany(Strings).SelectMany(s => Placeholder().Matches(s).Select(m => m.Groups[1].Value)).Distinct()];
 
+    /// <summary>The text with each placeholder replaced by what <paramref name="write"/> gives for its argument.</summary>
+    public static string ReplacePlaceholders(string text, Func<string, string> write) =>
+        Placeholder().Replace(text, m => write(m.Groups[1].Value));
+
     /// <summary>The name of the argument when the text is exactly one placeholder, else null.</summary>
     public static string? WholePlaceholder(string text) =>
         WholeValue().Match(text) is { Success: true } m ? m.Groups[1].Value : null;

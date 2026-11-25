@@ -35,6 +35,10 @@ public sealed class AgentConfig
     /// <summary>Tools of the agent's own that call another tool with prepared parameters. Always allowed: writing one here is the approval.</summary>
     public Dictionary<string, CommandConfig> Commands { get; set; } = [];
 
+    /// <summary>The file the agent was read from, for warnings about it.</summary>
+    [JsonIgnore]
+    public string? File { get; set; }
+
     /// <summary>What was wrong with the commands that were left out when the file was read; not part of the file.</summary>
     [JsonIgnore]
     public List<string> Warnings { get; } = [];

@@ -60,7 +60,7 @@ static class SessionWiring
             if (!session.IsSubAgent && session.ParentSessionId is null)
                 builtIn.Add(new SubAgentTool(session, services.Config, Detected));
             return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, asks,
-                ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders, session.IsChildScratchpad);
+                ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders, session.IsChildScratchpad, session.Notify);
         },
     };
         return services;

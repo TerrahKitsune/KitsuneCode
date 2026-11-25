@@ -120,7 +120,10 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         return Status().Single(st => st.Name == name);
     }
 
-    static bool Wanted(AgentConfig agent, string server) => agent.Tools.Where(t => t.Value != Permission.Deny).Any(t => KeyCouldMatchServer(t.Key, server));
+    /// <summary>A server is wanted when the agent offers some of its tools, or a command wraps one of them (the tool itself may be <c>deny</c>).</summary>
+    static bool Wanted(AgentConfig agent, string server) =>
+        agent.Tools.Where(t => t.Value != Permission.Deny).Any(t => KeyCouldMatchServer(t.Key, server))
+        || agent.Commands.Values.Any(c => c.Tool.StartsWith($"mcp__{server}__", StringComparison.Ordinal));
 
     /// <summary>Whether a tools key can match a tool of <paramref name="server"/>: the server segment of <c>mcp__server__tool</c> may itself be a wildcard, as in <c>mcp__*__get_*</c>.</summary>
     static bool KeyCouldMatchServer(string key, string server)

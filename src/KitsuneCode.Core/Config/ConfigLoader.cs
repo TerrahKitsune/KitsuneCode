@@ -170,6 +170,7 @@ public static class ConfigLoader
     internal static AgentConfig ReadAgent(string file)
     {
         var agent = Read<AgentConfig>(file)!;
+        agent.File = file;
         Validate(file, agent);
         CommandCheck.Apply(file, agent);
         return agent;

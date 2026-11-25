@@ -1,17 +1,18 @@
 using System.Text.Json;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Tools.BuiltIn;
+using KitsuneCode.Core.Tools.Commands;
 
 namespace KitsuneCode.Core.Tools;
 
 /// <summary>
 /// An agent's tools with its permissions applied: only tools that are not denied are offered; each call passes the repeat guard, the tool's
-/// allow/ask/deny and <c>externalPaths</c> (for the paths of the file tools and a bash <c>workdir</c>, the only ones kc knows are paths); results are
-/// cut to the output limits.
+/// allow/ask/deny and <c>externalPaths</c> (for the paths of the file tools, a bash <c>workdir</c> and the <c>path</c> arguments of the agent's
+/// commands, the only ones kc knows are paths); results are cut to the output limits. A command is always allowed, but its paths are checked.
 /// </summary>
 public sealed class GatedToolBox(
     AgentConfig agent, Func<IEnumerable<ITool>> available, SessionPermissions session, IPermissionPrompt prompt,
-    Func<CancellationToken, Task>? prepare = null, IReadOnlyList<string>? readableFolders = null, Func<string, bool>? childScratchpad = null) : ToolBox(available)
+    Func<CancellationToken, Task>? prepare = null, IReadOnlyList<string>? readableFolders = null, Func<string, bool>? childScratchpad = null, Action<string>? notify = null) : ToolBox(available)
 {
     readonly Func<string, bool>? _childScratchpad = childScratchpad;
     readonly AgentConfig _agent = agent;
@@ -24,9 +25,40 @@ public sealed class GatedToolBox(
     readonly IReadOnlyList<string> _readableFolders = readableFolders ?? [];
 
     protected override IEnumerable<ITool> Offered =>
-        base.Offered.Where(t => t is Skills.IImplicitTool || PermissionRules.For(_agent.Tools, t.Name) is Permission.Allow or Permission.Ask);
+        base.Offered.Where(t => t is Skills.IImplicitTool || PermissionRules.For(_agent.Tools, t.Name) is Permission.Allow or Permission.Ask)
+            .Concat(Commands.Values.Where(IsUsable));
 
-    public override Task PrepareAsync(CancellationToken cancellationToken) => prepare?.Invoke(cancellationToken) ?? Task.CompletedTask;
+    Dictionary<string, CommandTool>? _commands;
+    Dictionary<string, CommandTool> Commands => _commands ??= _agent.Commands.ToDictionary(c => c.Key, c => new CommandTool(c.Key, c.Value, Wrapped));
+    readonly HashSet<string> _leftOut = [];
+
+    /// <summary>The tool a command wraps, whatever the agent's <c>tools</c> say about it: a command is how a tool that is not offered still runs.</summary>
+    ITool? Wrapped(string name) => base.Offered.FirstOrDefault(t => t.Name == name);
+
+    bool IsUsable(CommandTool command) => !_leftOut.Contains(command.Name) && Wrapped(command.Wraps) is not null;
+
+    public override async Task PrepareAsync(CancellationToken cancellationToken)
+    {
+        if (prepare is not null) await prepare(cancellationToken);
+        LeaveOutCommandsMissingTheirMcpTool();
+    }
+
+    /// <summary>Whether an MCP tool exists is known once its server has connected: a command whose tool the server lacks, or whose parameters the tool lacks, is left out with a warning.</summary>
+    void LeaveOutCommandsMissingTheirMcpTool()
+    {
+        foreach (var command in Commands.Values.Where(c => c.Wraps.StartsWith("mcp__", StringComparison.Ordinal) && !_leftOut.Contains(c.Name)))
+        {
+            int end = command.Wraps.IndexOf("__", "mcp__".Length, StringComparison.Ordinal);
+            string server = end < 0 ? command.Wraps : command.Wraps[..(end + 2)];
+            if (!base.Offered.Any(t => t.Name.StartsWith(server, StringComparison.Ordinal))) continue;
+            string? problem = Wrapped(command.Wraps) is not { } tool
+                ? $"the MCP tool {command.Wraps} does not exist"
+                : _agent.Commands[command.Name].Parameters.Keys.Where(p => !CommandCheck.ParameterNames(tool.Parameters).Contains(p)).Select(p => $"the tool {command.Wraps} has no parameter '{p}'").FirstOrDefault();
+            if (problem is null) continue;
+            _leftOut.Add(command.Name);
+            notify?.Invoke($"{_agent.File ?? _agent.Name}: commands.{command.Name}: {problem}");
+        }
+    }
 
     public override async Task<ToolResult> RunAsync(string tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
@@ -98,7 +130,7 @@ public sealed class GatedToolBox(
     async Task<ToolResult?> CheckPermissionAsync(ITool tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
         if (tool is Skills.IImplicitTool) return null;
-        var rule = PermissionRules.For(_agent.Tools, tool.Name) ?? Permission.Deny;
+        var rule = tool is CommandTool ? Permission.Allow : PermissionRules.For(_agent.Tools, tool.Name) ?? Permission.Deny;
         string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
         string reason = command is null ? tool.Name : $"bash: {command}";
 
