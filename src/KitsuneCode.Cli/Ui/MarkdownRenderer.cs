@@ -149,9 +149,21 @@ static class MarkdownRenderer
     /// <summary>Where an unclosed fence's own text ends: its last line of code, or the end of its opening line. (The block's span doesn't say.)</summary>
     static int OpenFenceEnd(FencedCodeBlock open, string source)
     {
-        if (open.Lines.Count > 0) return Math.Min(source.Length, open.Lines.Lines[open.Lines.Count - 1].Slice.End + 1);
-        int newline = source.IndexOf('\n', open.Span.Start);
-        return newline < 0 ? source.Length : newline;
+        int end;
+        if (open.Lines.Count > 0) end = Math.Min(source.Length, open.Lines.Lines[open.Lines.Count - 1].Slice.End + 1);
+        else
+        {
+            int newline = source.IndexOf('\n', open.Span.Start);
+            end = newline < 0 ? source.Length : newline;
+        }
+        // Inside a list or quote a tab-indented line is not recorded as a line of the fence, though it belongs to it: the container knows where its content stops.
+        if (open.Parent is { } parent and not MarkdownDocument)
+        {
+            int next = parent.IndexOf(open) + 1;
+            int containerEnd = next < parent.Count ? parent[next].Span.Start : Math.Min(source.Length, parent.Span.End + 1);
+            end = Math.Max(end, containerEnd);
+        }
+        return end;
     }
 
     static List<Row> ListRows(ListBlock list, string source, int width, Attribute attr)

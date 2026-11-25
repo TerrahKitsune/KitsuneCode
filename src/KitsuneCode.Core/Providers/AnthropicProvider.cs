@@ -39,7 +39,7 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         }
 
         HttpResponseMessage response;
-        try { response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken); }
+        try { response = await ProviderHttp.SendStreamingAsync(http, message, cancellationToken); }
         catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken)) { throw ConnectionFailure(e); }
 
         using (response)

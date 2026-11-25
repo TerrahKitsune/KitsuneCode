@@ -736,6 +736,35 @@ public class ChatWindowTests
         });
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    static void DenyRead(string path)
+    {
+        var file = new FileInfo(path);
+        var access = file.GetAccessControl();
+        access.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!, System.Security.AccessControl.FileSystemRights.Read, System.Security.AccessControl.AccessControlType.Deny));
+        file.SetAccessControl(access);
+    }
+
+    [Fact]
+    public void Tab_onto_an_agent_whose_prompt_file_cannot_be_read_is_a_notice_and_the_session_stays_as_it_was()
+    {
+        OnlyOn.Windows();
+        using var h = new SessionHarness(paths =>
+        {
+            string prompt = Path.Combine(paths.Root, "locked.md");
+            File.WriteAllText(prompt, "secret prompt");
+            if (OperatingSystem.IsWindows()) DenyRead(prompt);
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "aaa.json"), $$"""{ "name": "aaa", "systemPromptFile": "{{prompt.Replace(Path.DirectorySeparatorChar, '/')}}" }""");
+        });
+        Drive(h, async (app, window) =>
+        {
+            await Key_(app, Key.Tab.WithShift);
+
+            Assert.Equal("build", window.AgentName);
+            await OnUi(app, () => Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.Error && b.Body.ToString().Contains("Can't switch to agent aaa")));
+        });
+    }
+
     [Fact]
     public void Tab_while_a_turn_runs_says_so_and_changes_nothing()
     {

@@ -191,6 +191,9 @@ public class HookTests
     [Theory]
     [InlineData("echo 'not json'", "isn't JSON")]
     [InlineData("sleep 30", "timed out")]
+    [InlineData("echo boom >&2; exit 1", "exited with code 1")]
+    [InlineData("echo '[1]'", "isn't an object")]
+    [InlineData("echo null", "isn't an object")]
     public async Task A_PreToolUse_hook_that_cannot_decide_blocks_the_call(string body, string reason)
     {
         using var h = Harness(h => $$"""

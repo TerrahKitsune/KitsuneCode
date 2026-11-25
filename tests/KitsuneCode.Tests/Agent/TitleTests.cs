@@ -35,6 +35,19 @@ public class TitleTests
     }
 
     [Fact]
+    public async Task A_session_with_a_generated_title_can_be_disposed_twice()
+    {
+        using var h = Generated();
+        h.Provider.Text("Foxes are canids.").Text("Fox Facts");
+        using var session = h.NewSession();
+        await session.RunAsync("Tell me about foxes in detail please", CancellationToken.None);
+        await session.TitleTask;
+
+        session.Dispose();
+        session.Dispose();
+    }
+
+    [Fact]
     public async Task The_title_call_is_recorded_and_marked_but_not_part_of_the_conversation()
     {
         using var h = Generated();

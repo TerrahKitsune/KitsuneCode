@@ -24,7 +24,7 @@ public sealed record SessionStatus(
     /// <summary>Read from the open session itself.</summary>
     public static SessionStatus Of(AgentSession session, bool running, string? waiting, int pid) => new(
         session.Id, session.WorkingFolder, session.Info.Title, session.Agent.Name, session.Model.Name, session.EffectiveEffort,
-        Live: true, pid, waiting ?? (running ? Running : Idle), session.LastUsage?.PromptTokens ?? 0, session.ContextWindow,
+        Live: true, pid, waiting ?? (running ? Running : Idle), session.ContextTokens, session.ContextWindow,
         session.MessageCount, session.QueuedCount, session.Info.LastUsedAt);
 
     /// <summary>Read from the store. The context window is a config matter, so a stored status has none.</summary>

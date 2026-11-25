@@ -22,6 +22,7 @@ public static partial class AgentFile
         if (!File.Exists(path)) throw new ConfigException(path, null, "agent file not found");
         var agent = ConfigLoader.ReadAgent(path);
         Rebase(agent, Path.GetDirectoryName(path)!);
+        ConfigLoader.KeepSecretsOutOfProcesses(agent, config.App, config.Mcp);
         var agents = new Dictionary<string, AgentConfig>(config.Agents, StringComparer.OrdinalIgnoreCase) { [agent.Name] = agent };
         name = agent.Name;
         return new LoadedConfig(config.Paths, config.App, config.Mcp, agents);

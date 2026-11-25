@@ -110,14 +110,14 @@ public static partial class ShellRunner
     /// The output in arrival order, bounded in memory: past <see cref="MemoryLimit"/> characters it keeps the head and
     /// a rolling tail, and writes everything to <paramref name="spillPath"/> when one is given.
     /// </summary>
-    sealed class InterleavedOutput(string? spillPath) : IDisposable
+    internal sealed class InterleavedOutput(string? spillPath, long spillLimit = InterleavedOutput.DefaultSpillLimit) : IDisposable
     {
         public const int MemoryLimit = 1_000_000;
         const int Keep = MemoryLimit / 4;
 
         readonly StringBuilder _head = new();
         readonly StringBuilder _tail = new();
-        const long SpillLimit = 200_000_000;
+        public const long DefaultSpillLimit = 200_000_000;
         long _dropped, _spilled;
         StreamWriter? _spill;
         bool _spillStarted, _spillStopped;
@@ -161,13 +161,13 @@ public static partial class ShellRunner
         }
 
         /// <summary>
-        /// Writes to the spill file. A file that can't be written, or has grown past <see cref="SpillLimit"/>, is given up: the command goes on
+        /// Writes to the spill file. A file that can't be written, or has grown past the spill limit, is given up: the command goes on
         /// (a reader that stopped would leave it blocked on a full pipe until its timeout) and the output says so.
         /// </summary>
         void WriteToSpill(ReadOnlySpan<char> chars)
         {
             if (_spill is null) return;
-            if (_spilled + chars.Length > SpillLimit) { StopSpill($"the file stops at {SpillLimit / 1_000_000} million characters"); return; }
+            if (_spilled + chars.Length > spillLimit) { StopSpill($"the file stops at {spillLimit / 1_000_000.0:0.##} million characters"); return; }
             try { _spill.Write(chars); _spilled += chars.Length; }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { StopSpill($"it could not be written ({e.GetType().Name})"); }
         }
@@ -180,8 +180,8 @@ public static partial class ShellRunner
             _spill = null;
         }
 
-        /// <summary>The file holding the output, once it has outgrown memory.</summary>
-        public string? SpilledTo { get { lock (_head) return _spillStarted ? spillPath : null; } }
+        /// <summary>The file holding the whole output, once it has outgrown memory; none when the file was given up and holds only the start.</summary>
+        public string? SpilledTo { get { lock (_head) return _spillStarted && !_spillStopped ? spillPath : null; } }
 
         public override string ToString()
         {

@@ -214,12 +214,16 @@ public sealed class ControlServer : IDisposable
             Volatile.Write(ref queued, sent == ControlTarget.Queued);
             bool active = sent is not null || _target.Status().State != SessionStatus.Idle;
             var deadline = timeout is { } t ? DateTime.UtcNow + t : (DateTime?)null;
+            bool handedBack = false;
             while (true)
             {
                 if (!active) return (Outcome("finished", sent, Volatile.Read(ref _lastDone)), null, release);
                 if (Volatile.Read(ref done) is { } finished) return (Outcome("finished", sent, finished), null, release);
-                // The turn that would have taken the queued message was cancelled and the message handed back: no turn is coming.
-                if (Volatile.Read(ref queued) && _target.Status() is { State: SessionStatus.Idle, Queued: 0 }) return (Outcome("finished", sent, Volatile.Read(ref _lastDone)), null, release);
+                // The turn that would have taken the queued message was cancelled and the message handed back: no turn is coming. A front end that
+                // starts the next turn from the queue takes a moment between emptying it and starting, so this has to hold on two polls in a row.
+                bool noTurnComing = Volatile.Read(ref queued) && _target.Status() is { State: SessionStatus.Idle, Queued: 0 };
+                if (noTurnComing && handedBack) return (Outcome("finished", sent, Volatile.Read(ref _lastDone)), null, release);
+                handedBack = noTurnComing;
                 if (_target.Pending() is { Count: > 0 }) return (Outcome("pending", sent, null), null, release);
                 if (deadline is { } at && DateTime.UtcNow >= at) return (Outcome("timeout", sent, null), null, release);
                 lock (_gate) if (_disposed) return (Outcome("finished", sent, Volatile.Read(ref _lastDone)), null, release);

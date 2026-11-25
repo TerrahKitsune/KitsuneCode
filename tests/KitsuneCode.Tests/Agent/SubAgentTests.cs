@@ -747,9 +747,12 @@ public class SubAgentTests
         Assert.Contains("FROM THE START HOOK", rig.Provider.Requests[1].SystemPrompt);
     }
 
-    sealed class SlowProvider : IChatProvider, IProviderFactory
+    sealed class SlowProvider : IChatProvider, IProviderFactory, ILoadedModelLookup
     {
         int _running, _most;
+        /// <summary>The slot count the server reports when asked; none when null.</summary>
+        public int? Slots { get; set; }
+        public Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false) => Task.FromResult(new LoadedModelInfo(null, null, null, askSlots ? Slots : null));
         public int MostAtOnce => _most;
         public IChatProvider For(string providerName) => this;
 
@@ -785,6 +788,17 @@ public class SubAgentTests
         Assert.Equal("stop", result.Finish);
         Assert.InRange(provider.MostAtOnce, 2, AgentSession.MaxParallelSubAgents);
         Assert.Equal(10, rig.ToolOutput().Split("## Task ").Length - 1);
+    }
+
+    [Fact]
+    public async Task A_server_asked_for_its_slots_when_the_sub_agents_start_limits_them_though_the_model_is_fully_configured()
+    {
+        var provider = new SlowProvider { Slots = 1 };
+        using var rig = new Rig(providers: provider);
+
+        await rig.Parent.RunAsync("go", Token);
+
+        Assert.Equal(1, provider.MostAtOnce);
     }
 
     [Fact]

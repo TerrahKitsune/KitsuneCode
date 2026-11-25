@@ -29,7 +29,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         HttpResponseMessage response;
         try
         {
-            response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response = await ProviderHttp.SendStreamingAsync(http, message, cancellationToken);
         }
         catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken))
         {
@@ -162,8 +162,8 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             foreach (var call in calls)
             {
                 var function = call!["function"];
-                string? id = call["id"] is { } i && i.GetValueKind() == JsonValueKind.String ? (string)i! : null;
-                string? functionName = function?["name"] is { } n && n.GetValueKind() == JsonValueKind.String ? (string)n! : null;
+                string? id = call["id"] is { } i && i.GetValueKind() == JsonValueKind.String ? NonEmpty((string)i!) : null;
+                string? functionName = function?["name"] is { } n && n.GetValueKind() == JsonValueKind.String ? NonEmpty((string)n!) : null;
                 int? sourceIndex = call["index"] is { } x && x.GetValueKind() == JsonValueKind.Number ? (int)x! : null;
                 int slot = toolCalls.Slot(sourceIndex, id, functionName, out var begun);
                 if (begun is { } started) yield return new ToolCallBegun(slot, started.Id, started.Name);
@@ -177,6 +177,9 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
     /// Keeps the calls of one stream apart. Servers differ in how they send them: an <c>index</c> per call, or none; the id and name once, or
     /// on every delta; a name without an id. Each call gets a slot of its own, and a delta that only continues a call goes to it.
     /// </summary>
+    /// <summary>Some servers send <c>""</c> for an id or name on the deltas that only continue a call.</summary>
+    static string? NonEmpty(string text) => text.Length == 0 ? null : text;
+
     sealed class ToolCallTracker
     {
         readonly Dictionary<int, (string Id, int Slot)> _bySourceIndex = [];
@@ -192,7 +195,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             if (sourceIndex is null && _last >= 0 && (!starts || id == _lastId)) return _last;
 
             int slot = _next++;
-            string callId = id ?? $"call_{slot}";
+            string callId = id ?? $"call_{Guid.NewGuid().ToString("N")[..12]}";
             begun = (callId, name ?? "");
             if (sourceIndex is { } source) _bySourceIndex[source] = (callId, slot);
             _lastId = callId;

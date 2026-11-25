@@ -88,6 +88,17 @@ public class MarkdownRendererTests
         Assert.Equal(1, rows.Count(r => r.Contains("code")));
     }
 
+    [Theory]
+    [InlineData("- item\n  ```\n\tcode")]
+    [InlineData("> ```\n> \tcode")]
+    [InlineData("- item\n  ```\n  a\n\tb")]
+    public void A_tab_indented_last_line_of_an_unclosed_fence_inside_a_container_is_shown(string markdown)
+    {
+        var rows = Text(markdown);
+
+        Assert.Contains(rows, r => r.Contains("code") || r.Contains('b'));
+    }
+
     [Fact]
     public void Html_entities_render_as_the_characters_they_stand_for()
     {

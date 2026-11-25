@@ -336,6 +336,27 @@ public class OpenAIProviderTests
     }
 
     [Fact]
+    public async Task An_empty_id_or_name_on_a_continuation_delta_does_not_start_another_call()
+    {
+        var (begun, arguments) = await ToolCalls(
+            Chunk("""{"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{\"fi"}}]}"""),
+            Chunk("""{"tool_calls":[{"id":"","function":{"name":"","arguments":"le\":1"}}]}"""),
+            Chunk("""{"tool_calls":[{"id":"","function":{"name":"","arguments":"}"}}]}"""));
+
+        var call = Assert.Single(begun);
+        Assert.Equal("""{"file":1}""", arguments[call.Index]);
+    }
+
+    [Fact]
+    public async Task Ids_made_up_for_calls_without_one_differ_from_reply_to_reply()
+    {
+        var first = await ToolCalls(Chunk("""{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{}"}}]}"""));
+        var second = await ToolCalls(Chunk("""{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{}"}}]}"""));
+
+        Assert.NotEqual(first.Begun.Single().CallId, second.Begun.Single().CallId);
+    }
+
+    [Fact]
     public async Task Reasoning_is_read_from_either_field_a_server_uses()
     {
         var events = await Collect(new FakeHttp().Sse(Chunk("""{"reasoning":"thinking "}""") + Chunk("""{"reasoning_content":"on","content":"hi"}""", "stop") + "data: [DONE]\n\n"), Request());

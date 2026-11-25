@@ -80,7 +80,14 @@ sealed class InteractiveRun
         lock (_gate)
         {
             _idleSince = DateTime.UtcNow;
-            if (result.ExitCode == ExitCode.Cancelled || _end.IsCancellationRequested || _closing) return;
+            if (_end.IsCancellationRequested || _closing) return;
+            if (result.ExitCode == ExitCode.Cancelled)
+            {
+                // There is no input box to hand them back to, and a sender may be waiting on one: they are the next turn's prompt.
+                var stopped = _session.UnqueueAll();
+                if (stopped.Count > 0) StartTurn(string.Join("\n\n", stopped.Select(m => m.Text)));
+                return;
+            }
             if (_session.UnqueueOldest() is { } next) StartTurn(next.Text);
         }
     }

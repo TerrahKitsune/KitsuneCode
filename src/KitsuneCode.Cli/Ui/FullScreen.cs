@@ -74,7 +74,7 @@ static class FullScreen
         }
 
         using var store = new SqliteSessionStore(paths.Database);
-        store.DeleteAbandonedSessions();
+        new Core.Storage.SessionAdmin(paths, store).DeleteAbandoned();
         using var http = ProviderFactory.CreateHttpClient();
         using IApplication app = Application.Create();
         bool initialized = false;

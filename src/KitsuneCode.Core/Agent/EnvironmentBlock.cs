@@ -50,11 +50,14 @@ public static class EnvironmentBlock
         return text.Length == 0 ? null : text;
     }
 
-    public static string GitLine(string folder)
+    public static string GitLine(string folder) => GitLine(folder, GitTimeout);
+
+    internal static string GitLine(string folder, TimeSpan timeout)
     {
         // One process for all of it: this runs on the thread that switches agent or model.
-        var status = Git(folder, "status", "--porcelain=v2", "--branch");
+        var status = Git(folder, timeout, "status", "--porcelain=v2", "--branch");
         if (status is null) return "git not available";
+        if (status.Value.Exit == TimedOut) return $"repository (git status took longer than {timeout.TotalSeconds:0.###} s, so the branch and changes are not shown)";
         if (status.Value.Exit != 0)
             return "not a repository (no version control; deleted or overwritten files can't be restored)";
         var lines = status.Value.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -66,10 +69,13 @@ public static class EnvironmentBlock
 
     static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(3);
 
+    /// <summary>The exit code <see cref="Git"/> reports for a git that was stopped for taking too long.</summary>
+    const int TimedOut = -1;
+
     static string NullDevice => OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
 
-    /// <summary>Runs git; null when git can't be started.</summary>
-    static (int Exit, string Output)? Git(string folder, params string[] args)
+    /// <summary>Runs git; null when git can't be started, <see cref="TimedOut"/> as the exit code when it took too long.</summary>
+    static (int Exit, string Output)? Git(string folder, TimeSpan timeout, params string[] args)
     {
         var start = new ProcessStartInfo("git") { WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         // The repository's config and hooks are files the model can write, and git runs what they name.
@@ -80,10 +86,10 @@ public static class EnvironmentBlock
             using var process = Process.Start(start)!;
             var output = process.StandardOutput.ReadToEndAsync();
             _ = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(GitTimeout))
+            if (!process.WaitForExit(timeout))
             {
                 process.Kill(true);
-                return null;
+                return (TimedOut, "");
             }
             return output.Wait(TimeSpan.FromSeconds(2)) ? (process.ExitCode, output.Result) : null;
         }

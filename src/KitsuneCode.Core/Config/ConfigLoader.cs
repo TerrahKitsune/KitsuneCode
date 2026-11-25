@@ -1,3 +1,4 @@
+using KitsuneCode.Core.Mcp;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -27,7 +28,6 @@ public sealed class ConfigException(string file, string? field, string problem)
     : Exception(field is null ? $"{file}: {problem}" : $"{file}: {field}: {problem}")
 {
     public string File { get; } = file;
-    public string? Field { get; } = field;
 }
 
 /// <summary>The shape of a provider file: how to reach the provider, and its models by key (without a <c>provider</c>: the file is the provider).</summary>
@@ -75,19 +75,22 @@ public static class ConfigLoader
             }
         }
         // A secret kept in the environment stays out of the processes the agent starts: the shell, hooks and MCP servers.
-        var referenced = ReferencedEnvironment(app, mcp);
-        foreach (var agent in agents.Values)
-            foreach (var name in referenced.Where(n => !agent.EnvRemove.Contains(n, StringComparer.OrdinalIgnoreCase))) agent.EnvRemove.Add(name);
+        foreach (var agent in agents.Values) KeepSecretsOutOfProcesses(agent, app, mcp);
         return new LoadedConfig(paths, app, mcp, agents);
     }
 
-    /// <summary>The environment variables the config reads secrets or settings from: <c>{env:NAME}</c> in providers, search and MCP servers.</summary>
-    static IEnumerable<string> ReferencedEnvironment(AppConfig app, McpConfig mcp)
+    /// <summary>The variables the config reads secrets from are removed from what the agent starts: the shell, hooks and MCP servers.</summary>
+    internal static void KeepSecretsOutOfProcesses(AgentConfig agent, AppConfig app, McpConfig mcp)
+    {
+        foreach (var name in SecretEnvironment(app, mcp).Where(n => !agent.EnvRemove.Contains(n, StringComparer.OrdinalIgnoreCase))) agent.EnvRemove.Add(name);
+    }
+
+    /// <summary>The variables the config reads secrets from: provider and search keys, and an MCP server's <c>env</c> or header value that is one whole <c>{env:NAME}</c> (a path or a setting named in a command is not a secret).</summary>
+    static IEnumerable<string> SecretEnvironment(AppConfig app, McpConfig mcp)
     {
         var secrets = app.Providers.Values.Select(p => p.ApiKey).Append(app.Search?.ApiKey).OfType<SecretRef>().Where(s => s.Kind == SecretKind.Env).Select(s => s.Target);
-        var texts = mcp.Servers.Values.SelectMany(s => s.Args.Concat(s.Headers.Values).Concat(s.Env.Values).Append(s.Command ?? "").Append(s.Url ?? ""));
-        var embedded = texts.SelectMany(EnvReference.Names);
-        return secrets.Concat(embedded).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var wholeReferences = mcp.Servers.Values.SelectMany(s => s.Headers.Values.Concat(s.Env.Values)).Select(EnvReference.WholeName).OfType<string>();
+        return secrets.Concat(wholeReferences).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>Providers and models moved to <c>providers\</c>; a config that still has them is an error, not read.</summary>
@@ -250,6 +253,9 @@ public static class ConfigLoader
                 if (string.IsNullOrWhiteSpace(hooks[i].Command))
                     throw new ConfigException(file, $"hooks.{hookEvent}[{i}].command", "is required");
         }
+        foreach (var key in agent.Tools.Keys)
+            if (key.StartsWith("mcp__", StringComparison.Ordinal) && !McpServers.IsMatchableKey(key))
+                throw new ConfigException(file, $"tools.{key}", "MCP tool names use only letters, digits, _ and -; write any other character as _, as the model sees the name");
         if (agent.Compaction.At is <= 0 or > 1)
             throw new ConfigException(file, "compaction.at", "must be a share of the context window, above 0 and at most 1");
         if (agent.Compaction.KeepSteps < 1)

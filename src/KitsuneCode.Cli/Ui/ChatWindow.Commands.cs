@@ -138,7 +138,7 @@ sealed partial class ChatWindow
         if (next == session.Agent.Name) return;
         // A key has no command line to report a failure on: an agent that can't be loaded is a notice and the session stays as it was.
         try { SwitchAgent(next); }
-        catch (Exception e) when (e is SessionException or ConfigException or IOException) { Notice($"Can't switch to agent {next}: {e.Message}", error: true); }
+        catch (Exception e) when (e is SessionException or ConfigException or IOException or UnauthorizedAccessException or ArgumentException) { Notice($"Can't switch to agent {next}: {e.Message}", error: true); }
     }
 
     void SwitchAgent(string name)
@@ -238,7 +238,7 @@ sealed partial class ChatWindow
         Start("startup");
     }
 
-    /// <summary>`/resume <id>` opens that session; without an id, the most recently used other session of this folder.</summary>
+    /// <summary><c>/resume &lt;id&gt;</c> opens that session; without an id, the most recently used other session of this folder.</summary>
     void ResumeSession(string id)
     {
         if (id.Length > 0) { OpenSession(id); return; }
@@ -272,7 +272,7 @@ sealed partial class ChatWindow
 
     /// <summary>The picker note for a session open in another kc. Only sessions that record a live process are probed.</summary>
     string OpenInOtherKc(SessionInfo s) =>
-        s.LivePid is { } pid && SessionLock.IsHeld(_host.Config.Paths.SessionLogDir(s.Id)) ? $"  open in another kc (pid {pid})" : "";
+        s.LivePid is { } pid && SessionLock.IsHeld(_host.Config.Paths.SessionLogDir(s.Id), retry: false) ? $"  open in another kc (pid {pid})" : "";
 
     void ShowSessions(string folder)
     {

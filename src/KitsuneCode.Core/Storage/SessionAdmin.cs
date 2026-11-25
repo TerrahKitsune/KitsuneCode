@@ -33,8 +33,23 @@ public sealed class SessionAdmin(KitsunePaths paths, ISessionStore store)
     {
         var session = Get(id);
         using (Hold(id)) store.DeleteSession(id);
-        paths.DeleteSessionLogs(id);
+        RemoveLogs(id);
         return session;
+    }
+
+    /// <summary>Removes the log folder of a session whose row is already gone; a folder that stays is reported, not left unmentioned.</summary>
+    void RemoveLogs(string id)
+    {
+        if (!paths.DeleteSessionLogs(id))
+            throw new IOException($"Deleted session {id}, but its log folder {paths.SessionLogDir(id)} could not be removed completely; remove it by hand.");
+    }
+
+    /// <summary>Deletes the sessions that were never started, are an hour old and are open in no kc, with their log folders; returns how many.</summary>
+    public int DeleteAbandoned()
+    {
+        var ids = store.DeleteAbandonedSessions(id => SessionLock.IsHeld(paths.SessionLogDir(id)));
+        foreach (var id in ids) paths.DeleteSessionLogs(id);
+        return ids.Count;
     }
 
     /// <summary>Moves a session to an existing folder and returns the folder.</summary>
@@ -67,7 +82,7 @@ public sealed class SessionAdmin(KitsunePaths paths, ISessionStore store)
             SessionLock? held = SessionLock.TryAcquire(paths.SessionLogDir(session.Id));
             if (held is null) { skipped.Add(session.Id); continue; }
             using (held) store.DeleteSession(session.Id);
-            paths.DeleteSessionLogs(session.Id);
+            RemoveLogs(session.Id);
             deleted++;
         }
         return (deleted, skipped);

@@ -135,11 +135,12 @@ public sealed class GlobTool : ITool, IPathTool
     }
 }
 
-public sealed class GrepTool : ITool, IPathTool
+/// <param name="maxDuration">How long a search may run before it stops with what it has; 30 seconds when null.</param>
+public sealed class GrepTool(TimeSpan? maxDuration = null) : ITool, IPathTool
 {
     const int Limit = 100;
     const int MaxLineLength = 2000;
-    static readonly TimeSpan MaxDuration = TimeSpan.FromSeconds(30);
+    readonly TimeSpan _maxDuration = maxDuration ?? TimeSpan.FromSeconds(30);
 
     public string Name => "grep";
 
@@ -187,9 +188,9 @@ public sealed class GrepTool : ITool, IPathTool
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (clock.Elapsed > MaxDuration) { stopped = true; break; }
+            if (clock.Elapsed > _maxDuration) { stopped = true; break; }
             // A pattern with a / is matched against the path from the search root, as glob does; one without, against the file name.
-            if (include is not null && !include.IsMatch(includeText!.Contains('/') || includeText.Contains('\\') ? ToolPaths.Relative(root, file) : Path.GetFileName(file))) continue;
+            if (include is not null && !include.IsMatch(includeText!.Contains('/') || includeText.Contains('\\') ? ToolPaths.Relative(Directory.Exists(root) ? root : Path.GetDirectoryName(root)!, file) : Path.GetFileName(file))) continue;
             if (ToolPaths.LooksBinary(file)) continue;
             List<(int, string)> lines = [];
             int number = 0, matched = 0;
@@ -208,7 +209,7 @@ public sealed class GrepTool : ITool, IPathTool
             total += matched;
             hits.Add((file, File.GetLastWriteTimeUtc(file), lines));
         }
-        string note = ToolPaths.SkippedNote(skipped) + (stopped ? $"\n\n(The search stopped after {MaxDuration.TotalSeconds:0} seconds; the results are partial.)" : "");
+        string note = ToolPaths.SkippedNote(skipped) + (stopped ? $"\n\n(The search stopped after {_maxDuration.TotalSeconds:0.###} seconds; the results are partial.)" : "");
         if (total == 0) return Task.FromResult(new ToolResult("No files found" + note));
 
         var output = new StringBuilder($"Found {total} matches\n");

@@ -29,6 +29,37 @@ public class ProviderHttpTests
         throw new InvalidOperationException("the call did not fail");
     }
 
+    /// <summary>A server that takes the request and never answers it.</summary>
+    sealed class SilentServer : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
+    }
+
+    [Fact]
+    public async Task A_server_that_never_sends_the_response_headers_is_a_connection_failure_after_the_wait()
+    {
+        using var http = new HttpClient(new SilentServer());
+        using var message = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:1/v1");
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => ProviderHttp.SendStreamingAsync(http, message, TestContext.Current.CancellationToken, TimeSpan.FromMilliseconds(100)));
+
+        Assert.True(ProviderHttp.IsConnectionFailure(error, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_cancelled_run_is_not_reported_as_a_header_timeout()
+    {
+        using var http = new HttpClient(new SilentServer());
+        using var message = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:1/v1");
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ProviderHttp.SendStreamingAsync(http, message, cancel.Token, TimeSpan.FromSeconds(30)));
+    }
+
     [Theory]
     [MemberData(nameof(Providers))]
     public async Task A_connect_timeout_is_a_retryable_connection_error(string kind, string _)

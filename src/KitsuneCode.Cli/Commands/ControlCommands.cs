@@ -43,9 +43,9 @@ static class ControlCommands
 
     static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet, bool Subagents);
+    internal sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet, bool Subagents);
 
-    static Parsed Parse(string[] args)
+    internal static Parsed Parse(string[] args)
     {
         var positionals = new List<string>();
         bool json = false, all = false, wait = false, quiet = false, subagents = false;
@@ -54,8 +54,8 @@ static class ControlCommands
         string? jsonValue = null;
         for (int i = 1; i < args.Length; i++)
         {
-            // After a bare -- everything is text, so a message can start with -- or hold --json.
-            if (args[i] == "--") { positionals.AddRange(args[(i + 1)..]); break; }
+            // After a bare -- that follows the session id everything is text, so a message can start with -- or hold --json; a later -- is part of the message.
+            if (args[i] == "--" && positionals.Count <= 1) { positionals.AddRange(args[(i + 1)..]); break; }
             switch (args[i])
             {
                 case "--json":
@@ -160,7 +160,7 @@ static class ControlCommands
         foreach (var s in live)
         {
             string where = folder is null ? $"  {s.Folder}" : "";
-            stdout.WriteLine($"{s.Id}  pid {s.Pid}  {s.Agent}/{s.Model}  {s.State}  {Percent(s)}  {SessionInfo.Display(s.Title)}{where}");
+            stdout.WriteLine($"{s.Id}  pid {s.Pid}  {s.Agent}/{s.Model}  {s.State}  {Percent(s)}  {TerminalText.Clean(SessionInfo.Display(s.Title))}{where}");
         }
         return ExitCode.Ok;
     }
@@ -170,7 +170,7 @@ static class ControlCommands
     static void PrintStatus(TextWriter stdout, SessionStatus status)
     {
         stdout.WriteLine($"Session {status.Id}: {status.State}");
-        stdout.WriteLine($"  title:    {SessionInfo.Display(status.Title)}");
+        stdout.WriteLine($"  title:    {TerminalText.Clean(SessionInfo.Display(status.Title))}");
         stdout.WriteLine($"  folder:   {status.Folder}");
         stdout.WriteLine($"  agent:    {status.Agent}/{status.Model}{(status.Effort is { } effort ? $" ({effort})" : "")}");
         stdout.WriteLine($"  live:     {(status.Live ? $"yes (pid {status.Pid})" : "no")}");

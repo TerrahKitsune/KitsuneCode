@@ -27,11 +27,13 @@ public sealed class KitsunePaths(string root)
 
     public string SessionLogDir(string sessionId) => Path.Combine(LogsDir, sessionId);
 
-    /// <summary>Removes a session's log folder: its log, the full tool outputs and the images. Best effort; the session's lock must have been released.</summary>
-    public void DeleteSessionLogs(string sessionId)
+    /// <summary>Removes a session's log folder: its log, the full tool outputs and the images. Best effort, so a folder that can't be removed (a file in use) is not an error here: false says it is still there. The session's lock must have been released.</summary>
+    public bool DeleteSessionLogs(string sessionId)
     {
         try { Directory.Delete(SessionLogDir(sessionId), recursive: true); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        return true;
     }
 
     public static KitsunePaths ForUserProfile(string userProfile) =>

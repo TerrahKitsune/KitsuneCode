@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core;
@@ -109,9 +108,11 @@ public sealed class SqliteSessionStore : ISessionStore
     {
         lock (_gate)
         {
+            using var tx = _db.BeginTransaction(deferred: false);
             Exec("DELETE FROM sessions WHERE id = $id", ("$id", id));
             // The agent snapshots hold full system prompts; one that no session uses any more goes too.
             Exec("DELETE FROM agent_snapshots WHERE hash NOT IN (SELECT hash FROM session_agents)");
+            tx.Commit();
         }
     }
 
@@ -145,17 +146,17 @@ public sealed class SqliteSessionStore : ISessionStore
                 ("$folder", Folders.Normalize(newFolder)), ("$key", Folders.Key(newFolder)), ("$old", Folders.Key(oldFolder)));
     }
 
-    public int DeleteAbandonedSessions()
+    public IReadOnlyList<string> DeleteAbandonedSessions(Func<string, bool> isOpen)
     {
         lock (_gate)
         {
-            // Never started (the flag is the truth: a note about the folder is a message too), and either with no live process or with one that is gone.
+            // Never started (the flag is the truth: a note about the folder is a message too) and open in no kc: the session lock says so, as a pid may
+            // belong to another program by now.
             // An hour's grace keeps a session that another kc is just creating.
             string cutoff = Timestamps.Utc(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
-            var abandoned = Query("SELECT s.id, s.live_pid FROM sessions s WHERE s.started = 0 AND s.created_at < $cutoff",
-                r => (Id: r.GetString(0), Pid: r.IsDBNull(1) ? (int?)null : r.GetInt32(1)), ("$cutoff", cutoff)).Where(s => s.Pid is not { } pid || !IsRunning(pid)).ToList();
-            foreach (var session in abandoned) Exec("DELETE FROM sessions WHERE id = $id", ("$id", session.Id));
-            return abandoned.Count;
+            var abandoned = Query("SELECT s.id FROM sessions s WHERE s.started = 0 AND s.created_at < $cutoff", r => r.GetString(0), ("$cutoff", cutoff)).Where(id => !isOpen(id)).ToList();
+            foreach (var id in abandoned) Exec("DELETE FROM sessions WHERE id = $id", ("$id", id));
+            return abandoned;
         }
     }
 
@@ -178,26 +179,17 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate) Exec("UPDATE sessions SET live_pid = NULL WHERE id = $id AND live_pid = $pid", ("$id", sessionId), ("$pid", pid));
     }
 
-    static bool IsRunning(int pid)
-    {
-        try
-        {
-            using var process = Process.GetProcessById(pid);
-            return !process.HasExited;
-        }
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
-    }
-
     // ---- agent snapshots
 
     public void SaveAgentSnapshot(string sessionId, AgentSnapshot snapshot)
     {
         lock (_gate)
         {
+            using var tx = _db.BeginTransaction(deferred: false);
             Exec("INSERT OR IGNORE INTO agent_snapshots (hash, name, json) VALUES ($hash, $name, $json)",
                 ("$hash", snapshot.Hash), ("$name", snapshot.Name), ("$json", snapshot.Json));
             Exec("INSERT OR IGNORE INTO session_agents (session_id, hash) VALUES ($s, $hash)", ("$s", sessionId), ("$hash", snapshot.Hash));
+            tx.Commit();
         }
     }
 

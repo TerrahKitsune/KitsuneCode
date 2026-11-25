@@ -20,6 +20,46 @@ public class ConfigWriteTests
     }
 
     [Fact]
+    public async Task A_reader_never_sees_half_of_a_file_while_it_is_being_replaced()
+    {
+        using var dir = new TempDir();
+        const int Size = 8_000_000;
+        string path = dir.File("big.json", new string('a', Size));
+        var reading = true;
+        var torn = new List<int>();
+        var reader = Task.Run(() =>
+        {
+            while (Volatile.Read(ref reading))
+            {
+                try
+                {
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var text = new StreamReader(stream);
+                    int length = text.ReadToEnd().Length;
+                    if (length != Size) torn.Add(length);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // the instant of the replacement
+                Thread.Sleep(3); // the replacement needs the file free for an instant
+            }
+        }, TestContext.Current.CancellationToken);
+
+        for (int i = 0; i < 6; i++)
+        {
+            string content = new string(i % 2 == 0 ? 'b' : 'a', Size);
+            for (int attempt = 0; ; attempt++)
+            {
+                try { AtomicFile.WriteAllText(path, content); break; }
+                catch (Exception e) when ((e is IOException or UnauthorizedAccessException) && attempt < 2000) { await Task.Delay(5, TestContext.Current.CancellationToken); } // a reader holds the file at this instant
+            }
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+        Volatile.Write(ref reading, false);
+        await reader;
+
+        Assert.Empty(torn);
+    }
+
+    [Fact]
     public void A_write_that_fails_leaves_the_original_and_no_temporary_file()
     {
         OnlyOn.Windows();

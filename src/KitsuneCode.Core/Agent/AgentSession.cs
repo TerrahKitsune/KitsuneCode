@@ -214,9 +214,12 @@ public sealed partial class AgentSession : IDisposable
         Info.LivePid = null;
     }
 
+    bool _disposed;
+
     public void Dispose()
     {
-        if (IsSubAgent) return;
+        if (IsSubAgent || _disposed) return;
+        _disposed = true;
         _titleCancel?.Cancel();
         _titleCancel?.Dispose();
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -935,8 +938,12 @@ public sealed partial class AgentSession : IDisposable
             {
                 // Every call of the reply needs a result, or the next request is malformed.
                 string why = e is LimitReachedException limit ? $"the run limit {limit.Limit} was reached" : e is OperationCanceledException ? "the run was stopped" : $"it failed: {e.Message}";
-                foreach (var unfinished in calls.Skip(i))
-                    Finish(unfinished, ToolResult.Error($"Not completed: {why}."), unfinished.StartedAt is { } at ? (long)(DateTimeOffset.UtcNow - at).TotalMilliseconds : 0);
+                // A call that already has its result (storing it is what failed) keeps it; a store that keeps failing must not stop the rest being finished in memory.
+                foreach (var unfinished in calls.Skip(i).Where(c => c.Status == ToolStatus.Running))
+                {
+                    try { Finish(unfinished, ToolResult.Error($"Not completed: {why}."), unfinished.StartedAt is { } at ? (long)(DateTimeOffset.UtcNow - at).TotalMilliseconds : 0); }
+                    catch (Exception finishing) { Log.Write($"could not store the result of {unfinished.Tool}", finishing); }
+                }
                 throw;
             }
         }

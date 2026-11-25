@@ -1,5 +1,6 @@
 <Project>
-  <PropertyGroup>
+  <!-- The throwaway experiments in prototypes keep their own settings. -->
+  <PropertyGroup Condition="!$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)prototypes'))">
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -9,7 +10,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);CS1591;CS1573;CS1587;CS1570;CS1572;CS1574;CS1580;CS1581;CS1584;CS1658;CS1711;CS1712;CS1734</NoWarn>
+    <NoWarn>$(NoWarn);CS1591;CS1573;CS1587;CS1572;CS1580;CS1581;CS1711;CS1712;CS1734</NoWarn>
     <Version>0.1.0</Version>
   </PropertyGroup>
 </Project>

@@ -82,6 +82,9 @@ public sealed partial class AgentSession
     /// <summary>A rough count of the context the next call sends: the last call's prompt and reply, plus what came since.</summary>
     public long ContextEstimate => _contextTokens + _pendingChars / 4;
 
+    /// <summary>The context's size to show: the prompt of the last call; after a compaction (or when the last call is not the last message) the estimate, until the next call says.</summary>
+    public long ContextTokens => _contextTokens > 0 || LastUsage is null ? LastUsage?.PromptTokens ?? 0 : ContextEstimate;
+
     void InitContextEstimate()
     {
         var last = _messages.LastOrDefault(m => m.State == MessageState.Complete);

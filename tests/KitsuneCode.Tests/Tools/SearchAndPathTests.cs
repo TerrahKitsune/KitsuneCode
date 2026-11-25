@@ -38,6 +38,28 @@ public class SearchAndPathTests : IDisposable
     }
 
     [Fact]
+    public void A_junction_loop_is_not_inside_anything()
+    {
+        OnlyOn.Windows();
+        string work = Path.Combine(_dir.Path, "work");
+        Directory.CreateDirectory(work);
+        string a = Path.Combine(work, "a"), b = Path.Combine(work, "b");
+        // a points at b while b is still a folder; b is then replaced by a junction back to a.
+        Directory.CreateDirectory(b);
+        Junction(a, b);
+        Directory.Delete(b);
+        Junction(b, a);
+
+        Assert.False(ToolPaths.IsInside(Path.Combine(a, "file.txt"), work));
+    }
+
+    static void Junction(string link, string target)
+    {
+        using var make = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, target]) { CreateNoWindow = true, RedirectStandardOutput = true })!;
+        make.WaitForExit();
+    }
+
+    [Fact]
     public void A_symbolic_link_loop_is_not_inside_anything()
     {
         string work = Path.Combine(_dir.Path, "work");
@@ -129,6 +151,26 @@ public class SearchAndPathTests : IDisposable
 
         Assert.Contains("a.cs", result.Output);
         Assert.DoesNotContain("b.cs", result.Output);
+    }
+
+    [Fact]
+    public async Task Grep_on_one_file_applies_an_include_with_a_slash_to_the_file()
+    {
+        string file = _dir.File("src/a.cs", "needle");
+
+        var result = await new GrepTool().ExecuteAsync(Args(new { pattern = "needle", path = file, include = "**/*.cs" }), Context(), CancellationToken.None);
+
+        Assert.Contains("a.cs", result.Output);
+    }
+
+    [Fact]
+    public async Task Grep_stops_at_its_deadline_and_says_the_results_are_partial()
+    {
+        for (int i = 0; i < 20; i++) _dir.File($"f{i}.txt", "needle");
+
+        var result = await new GrepTool(TimeSpan.Zero).ExecuteAsync(Args(new { pattern = "needle" }), Context(), CancellationToken.None);
+
+        Assert.Contains("the results are partial", result.Output);
     }
 
     [Fact]

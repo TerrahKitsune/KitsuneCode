@@ -52,7 +52,8 @@ public sealed class SessionStats
         var info = store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
         var messages = store.Messages(sessionId);
         var allUsage = store.Usage(sessionId);
-        var usage = allUsage.Where(u => u.Purpose.Length == 0).ToList();
+        // The session's own calls, and the summary requests of its compactions: both are the conversation's cost.
+        var usage = allUsage.Where(u => u.Purpose.Length == 0 || u.Purpose == AgentSession.CompactionPurpose).ToList();
         var subagentUsage = allUsage.Where(u => u.Purpose == AgentSession.SubagentPurpose).ToList();
 
         var finishes = new SortedDictionary<string, int>(StringComparer.Ordinal);

@@ -39,8 +39,10 @@ public sealed class SessionLock : IDisposable
     /// <summary>
     /// Whether the lock is held: the live check. It takes the lock for an instant and gives it back, so it is
     /// never a way of holding one.
+    /// <paramref name="retry"/> false answers at once, without the pause that rides out another probe: for a thread that must not sleep, at the price of
+    /// an occasional "held" for a session that is free.
     /// </summary>
-    public static bool IsHeld(string sessionLogDir)
+    public static bool IsHeld(string sessionLogDir, bool retry = true)
     {
         string path = FilePath(sessionLogDir);
         for (int attempt = 1; ; attempt++)
@@ -54,7 +56,7 @@ public sealed class SessionLock : IDisposable
             catch (FileNotFoundException) { return false; }
             catch (DirectoryNotFoundException) { return false; }
             // Another probe holds the file for an instant too, and must not make a free session look taken.
-            catch (IOException) when (attempt < ProbeRetries) { Thread.Sleep(ProbeRetryDelay); }
+            catch (IOException) when (retry && attempt < ProbeRetries) { Thread.Sleep(ProbeRetryDelay); }
             catch (IOException) { return true; }
         }
     }
@@ -71,3 +73,6 @@ public sealed class SessionLock : IDisposable
 
 /// <summary>The session is open in another <c>kc</c>.</summary>
 public sealed class SessionLockedException(string message) : SessionException(message);
+
+/// <summary>The session database is from a newer <c>kc</c> than this one and may not be written to.</summary>
+public sealed class SessionDatabaseException(string message) : SessionException(message);

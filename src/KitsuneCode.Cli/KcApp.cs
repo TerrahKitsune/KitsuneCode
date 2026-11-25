@@ -3,6 +3,7 @@ using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Processes;
 using KitsuneCode.Core.Setup;
+using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Cli;
 
@@ -33,6 +34,19 @@ static class KcApp
             Console.WriteLine(Help.Text);
             return ExitCode.Ok;
         }
+        try
+        {
+            return await DispatchAsync(paths, args);
+        }
+        catch (SessionDatabaseException e)
+        {
+            Console.Error.WriteLine($"kc: {e.Message}");
+            return ExitCode.Failure;
+        }
+    }
+
+    static async Task<int> DispatchAsync(KitsunePaths paths, string[] args)
+    {
         if (args.Length == 0 || args[0].StartsWith("--")) return Ui.FullScreen.Run(paths, args);
         if (args is ["run", ..]) return await Headless.RunCommand.RunAsync(paths, args[1..]);
         if (args is ["status" or "read" or "stats" or "send" or "wait" or "pending" or "answer" or "agent" or "model" or "effort" or "cancel" or "end" or "events", ..] || args is ["sessions", ..] && args.Contains("--live"))

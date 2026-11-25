@@ -43,6 +43,35 @@ public class AgentLoopFixTests
         Assert.Contains("the front end broke", reply.ToolCalls.Single().Output);
     }
 
+    /// <summary>A sink that fails whenever a tool call is reported finished, as a store that fails to save the result would.</summary>
+    sealed class FailingOnFinishSink(IRunEventSink inner) : IRunEventSink
+    {
+        public void Emit(RunEvent e)
+        {
+            if (e is ToolFinished) throw new InvalidOperationException("the result could not be saved");
+            inner.Emit(e);
+        }
+    }
+
+    [Fact]
+    public async Task A_call_that_ran_keeps_its_result_when_saving_it_failed_and_later_calls_are_still_finished()
+    {
+        using var h = new SessionHarness();
+        h.Tools.Add(new EchoTool());
+        var usage = new KitsuneCode.Core.Providers.ProviderUsage(100, 10, 5, null, null, null);
+        h.Provider.Reply(new KitsuneCode.Core.Providers.ToolCallBegun(0, "c1", "echo"), new KitsuneCode.Core.Providers.ToolCallArguments(0, "{}"),
+            new KitsuneCode.Core.Providers.ToolCallBegun(1, "c2", "echo"), new KitsuneCode.Core.Providers.ToolCallArguments(1, "{}"),
+            new KitsuneCode.Core.Providers.CallFinished("tool_calls", usage));
+        using var session = AgentSession.Create(h.Services(), new FailingOnFinishSink(h.Sink), h.Folder, null, null);
+
+        var result = await session.RunAsync("go", CancellationToken.None);
+
+        Assert.Equal("error", result.Finish);
+        var calls = h.Store.Messages(session.Id).Single(m => m.Role == Role.Assistant).ToolCalls.ToList();
+        Assert.Equal(("echo", ToolStatus.Ok), (calls[0].Output, calls[0].Status));
+        Assert.DoesNotContain(calls, c => c.Status == ToolStatus.Running);
+    }
+
     [Fact]
     public async Task Messages_a_cancelled_turn_never_reached_are_not_sent_with_the_next_prompt()
     {

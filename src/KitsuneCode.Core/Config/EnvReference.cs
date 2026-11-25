@@ -14,6 +14,9 @@ public static partial class EnvReference
     /// <summary>The variable names <paramref name="text"/> refers to.</summary>
     public static IEnumerable<string> Names(string text) => Pattern().Matches(text).Where(m => m.Groups[1].Success).Select(m => m.Groups[1].Value);
 
+    /// <summary>The variable name when <paramref name="text"/> is exactly one <c>{env:NAME}</c> or <c>{env:NAME:default}</c>, else null.</summary>
+    public static string? WholeName(string text) => Pattern().Match(text) is { Success: true, Length: var length } match && length == text.Length && match.Groups[1].Success ? match.Groups[1].Value : null;
+
     public static string Expand(string text, Func<string, string?>? lookup = null)
     {
         lookup ??= Environment.GetEnvironmentVariable;

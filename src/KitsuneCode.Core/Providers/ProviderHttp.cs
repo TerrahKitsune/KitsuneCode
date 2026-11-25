@@ -32,6 +32,22 @@ internal static class ProviderHttp
     public static bool IsConnectionFailure(Exception e, CancellationToken cancellationToken) =>
         !cancellationToken.IsCancellationRequested && e is HttpRequestException or TaskCanceledException { InnerException: TimeoutException };
 
+    /// <summary>
+    /// Sends a streaming request and returns once the response headers are there. The server gets <paramref name="headerTimeout"/>
+    /// (<see cref="Sse.IdleTimeout"/> when null) to start answering, as the stream gets to say something; one that doesn't is a connection failure.
+    /// </summary>
+    public static async Task<HttpResponseMessage> SendStreamingAsync(HttpClient http, HttpRequestMessage message, CancellationToken cancellationToken, TimeSpan? headerTimeout = null)
+    {
+        var wait = headerTimeout ?? Sse.IdleTimeout;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(wait);
+        try { return await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, limit.Token); }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new HttpRequestException($"The server did not start answering within {wait.TotalSeconds:0.##} seconds.");
+        }
+    }
+
     /// <summary>Whether a base URL is an absolute http or https address.</summary>
     public static bool IsValidBaseUrl(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";

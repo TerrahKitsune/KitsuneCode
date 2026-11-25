@@ -2,6 +2,7 @@ using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Mcp;
+using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Storage;
 using ModelContextProtocol.Protocol;
 
@@ -38,6 +39,28 @@ public sealed partial class AgentSession
         ReportProgress(totals);
     }
 
+    /// <summary>The slot count of the model's server: what it reported, else asked now (a session whose model is fully configured never asked), at most 3 seconds; null when unknown.</summary>
+    async Task<int?> AskServerSlotsAsync(CancellationToken cancellationToken)
+    {
+        if (ServerSlots is { } reported) return reported;
+        if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic || _services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return null;
+        string alias = Model.Name;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            var info = await lookup.LoadedModelAsync(timeout.Token, askSlots: true);
+            lock (_loadedModelLock)
+                if (_loadedModelFor == alias) _serverSlots = info.Slots;
+            return info.Slots;
+        }
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            Log.Write($"could not read the slot count from {ModelConfig.Provider}: {e.Message}");
+            return null;
+        }
+    }
+
     /// <summary>Tells the session's front end how far this sub-agent has got.</summary>
     void ReportProgress(Totals totals, bool done = false)
     {
@@ -57,7 +80,8 @@ public sealed partial class AgentSession
         try
         {
             // A model server with one slot gains nothing from two tasks at once but twice the wait for each.
-            using var slots = new SemaphoreSlim(model == Model.Name && ServerSlots is { } known ? Math.Max(1, known) : MaxParallelSubAgents);
+            int? serverSlots = model == Model.Name ? await AskServerSlotsAsync(cancellationToken) : null;
+            using var slots = new SemaphoreSlim(serverSlots is { } known ? Math.Max(1, known) : MaxParallelSubAgents);
             var runs = prompts.Select((prompt, i) =>
             {
                 int task = i + 1;

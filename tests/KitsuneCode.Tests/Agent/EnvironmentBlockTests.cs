@@ -16,6 +16,18 @@ public class EnvironmentBlockTests
     }
 
     [Fact]
+    public void A_git_that_takes_too_long_is_not_reported_as_missing()
+    {
+        using var dir = new TempDir();
+        Git(dir.Path, "init", "-q", "-b", "work");
+
+        string line = EnvironmentBlock.GitLine(dir.Path, TimeSpan.FromMilliseconds(1));
+
+        Assert.Contains("took longer", line);
+        Assert.DoesNotContain("not available", line);
+    }
+
+    [Fact]
     public void Git_line_describes_repo_state()
     {
         using var dir = new TempDir();

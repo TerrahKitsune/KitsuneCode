@@ -109,4 +109,19 @@ public class McpToolNameTests
             foreach (var fake in fakes) await fake.DisposeAsync();
         }
     }
+    [Fact]
+    public async Task A_stdio_env_value_with_a_reference_inside_it_is_filled_in_and_an_unset_one_is_an_error_naming_the_variable()
+    {
+        using var dir = new TempDir();
+        var config = new McpConfig();
+        config.Servers["s"] = new McpServerConfig { Type = McpTransport.Stdio, Command = "dotnet", TimeoutMs = 5000, Env = { ["TOKEN"] = "Bearer {env:KC_TEST_UNSET_VARIABLE_FOR_MCP_ENV}" } };
+        await using var mcp = new McpServers(config, dir.Path, new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt")));
+        var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "mcp__s__*": "allow" } }""", ConfigLoader.JsonOptions)!;
+        var notices = new List<string>();
+
+        await mcp.EnsureConnectedAsync(agent, notices.Add, CancellationToken.None);
+
+        Assert.Contains("KC_TEST_UNSET_VARIABLE_FOR_MCP_ENV", Assert.Single(notices));
+    }
+
 }

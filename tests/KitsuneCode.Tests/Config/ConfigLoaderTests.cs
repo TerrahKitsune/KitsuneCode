@@ -124,6 +124,34 @@ public class ConfigLoaderTests
         Assert.Contains(field, error.Message);
     }
 
+    [Theory]
+    [InlineData("mcp__my.srv__*")]
+    [InlineData("mcp__srv__fs/read")]
+    [InlineData("mcp__srv__a b")]
+    public void A_tools_key_for_an_mcp_tool_that_a_model_api_name_cannot_hold_is_refused_with_the_field(string key)
+    {
+        using var dir = new TempDir();
+        dir.File("agents/a.json", $$"""{ "name": "a", "tools": { "{{key}}": "deny" } }""");
+
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+
+        Assert.Contains("tools.", error.Message);
+        Assert.Contains("MCP tool names", error.Message);
+    }
+
+    [Theory]
+    [InlineData("mcp__my_srv__*")]
+    [InlineData("mcp__*__get_?")]
+    [InlineData("mcp__srv__list-files")]
+    [InlineData("bash")]
+    public void A_tools_key_that_can_match_an_mcp_tool_name_loads(string key)
+    {
+        using var dir = new TempDir();
+        dir.File("agents/a.json", $$"""{ "name": "a", "tools": { "{{key}}": "deny" } }""");
+
+        Assert.Contains("a", ConfigLoader.Load(new KitsunePaths(dir.Path)).Agents.Keys);
+    }
+
     [Fact]
     public void Mcp_errors_name_the_file_and_field()
     {

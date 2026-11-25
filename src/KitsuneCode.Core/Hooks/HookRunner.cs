@@ -117,10 +117,18 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
         if (process.ExitCode != 0)
         {
             log.Write($"hook {hookEvent} '{hook.Command}' failed: {Shorten(error)}");
-            return HookOutcome.None;
+            return Failed($"exited with code {process.ExitCode}");
         }
         if (output.Length == 0) return HookOutcome.None;
-        try { return Parse(hookEvent, JsonNode.Parse(output)); }
+        try
+        {
+            if (JsonNode.Parse(output) is not JsonObject json)
+            {
+                log.Write($"hook {hookEvent} '{hook.Command}' wrote JSON that isn't an object: {Shorten(output)}");
+                return Failed("wrote JSON that isn't an object");
+            }
+            return Parse(hookEvent, json);
+        }
         catch (JsonException)
         {
             log.Write($"hook {hookEvent} '{hook.Command}' wrote output that isn't JSON: {Shorten(output)}");
@@ -128,9 +136,8 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
         }
     }
 
-    static HookOutcome Parse(string hookEvent, JsonNode? output)
+    static HookOutcome Parse(string hookEvent, JsonObject json)
     {
-        if (output is not JsonObject json) return HookOutcome.None;
         var specific = json["hookSpecificOutput"] as JsonObject;
         string? context = Text(specific?["additionalContext"]);
         if (hookEvent == "PreToolUse" && Text(specific?["permissionDecision"]) == "deny")

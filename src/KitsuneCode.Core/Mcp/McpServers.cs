@@ -224,7 +224,7 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         foreach (var name in server.EnvRemove) env[name] = null;
         env[ToolProcess.Variable] = "1";
         foreach (var name in ToolProcess.TempVariables) env[name] = KitsuneCode.Core.Tools.BuiltIn.ToolPaths.TempFolder;
-        foreach (var (name, value) in c.Env) env[name] = SecretRef.TryParse(value, out var secret) ? secret!.Resolve() : value;
+        foreach (var (name, value) in c.Env) env[name] = EnvReference.Expand(value);
         return new StdioClientTransport(new StdioClientTransportOptions
         {
             Name = server.Name,
@@ -270,6 +270,9 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
 
     internal static string Sanitized(string text) => UnsafeNameCharacters().Replace(text, "_");
 
+    /// <summary>Whether a <c>tools</c> key naming an MCP tool uses only characters a tool name can hold (wildcards allowed); the names the model sees are sanitised, so a key with other characters never matches.</summary>
+    internal static bool IsMatchableKey(string key) => !UnsafeKeyCharacters().IsMatch(key);
+
     static string UniqueName(string name, HashSet<string> taken, Dictionary<string, McpTool> named)
     {
         if (name.Length > MaxToolNameLength) name = name[..MaxToolNameLength];
@@ -284,6 +287,9 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
 
     [System.Text.RegularExpressions.GeneratedRegex("[^A-Za-z0-9_-]")]
     private static partial System.Text.RegularExpressions.Regex UnsafeNameCharacters();
+
+    [System.Text.RegularExpressions.GeneratedRegex("[^A-Za-z0-9_*?-]")]
+    private static partial System.Text.RegularExpressions.Regex UnsafeKeyCharacters();
 
     public async ValueTask DisposeAsync()
     {

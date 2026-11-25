@@ -212,7 +212,7 @@ sealed partial class ChatWindow : Window
     void UpdateInfo()
     {
         if (_host.Session is not { } s) return;
-        long context = s.LastUsage?.PromptTokens ?? 0;
+        long context = s.ContextTokens;
         string percent = s.ContextWindow is { } window and > 0 ? $"{100.0 * context / window:0.0}%" : "?";
         string effort = s.EffectiveEffort is { } level ? $" · {level}" : "";
         _agentName.Text = s.Agent.Name;

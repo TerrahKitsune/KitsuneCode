@@ -1,3 +1,4 @@
+using KitsuneCode.Core.Storage;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 
@@ -14,7 +15,7 @@ static partial class SchemaMigrator
         var scripts = Scripts().ToList();
         // A database a newer kc has changed is not one this kc may write to.
         if (scripts.Count > 0 && current > scripts.Max(s => s.Version))
-            throw new InvalidOperationException($"The session database is from a newer kc (schema version {current}); this kc knows up to {scripts.Max(s => s.Version)}. Update kc.");
+            throw new SessionDatabaseException($"The session database is from a newer kc (schema version {current}); this kc knows up to {scripts.Max(s => s.Version)}. Update kc.");
         foreach (var (version, sql) in scripts.Where(s => s.Version > current))
         {
             Run(db, sql);

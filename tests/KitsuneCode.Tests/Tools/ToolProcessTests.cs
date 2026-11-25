@@ -73,6 +73,29 @@ public class ToolProcessTests
     }
 
     [Fact]
+    public void A_variable_named_in_a_command_or_an_embedded_reference_is_not_a_secret_and_stays_and_an_agent_file_gets_the_same_removals()
+    {
+        const string Provider = "KITSUNECODE_TEST_PROVIDER_KEY", ToolsDir = "KITSUNECODE_TEST_TOOLS_DIR", Embedded = "KITSUNECODE_TEST_EMBEDDED";
+        using var h = new SessionHarness(paths =>
+        {
+            File.WriteAllText(paths.McpFile, $$"""
+                { "servers": { "one": { "type": "stdio", "command": "{env:{{ToolsDir}}}/x.exe", "args": ["--dir={env:{{Embedded}}}"] } } }
+                """);
+            SessionHarness.EditLlama(paths, text => text.Replace("\"baseUrl\": \"http://127.0.0.1:1/v1\"", $"\"baseUrl\": \"http://127.0.0.1:1/v1\", \"apiKey\": \"{{env:{Provider}}}\""));
+        });
+        var config = h.Services().Config;
+        using var dir = new TempDir();
+        string file = dir.File("agent.json", """{ "name": "mine" }""");
+
+        var fromFile = AgentFile.Add(config, file, out string name).Agent(name);
+
+        Assert.Contains(Provider, config.Agent("build").EnvRemove);
+        Assert.Contains(Provider, fromFile.EnvRemove);
+        Assert.DoesNotContain(ToolsDir, config.Agent("build").EnvRemove);
+        Assert.DoesNotContain(Embedded, config.Agent("build").EnvRemove);
+    }
+
+    [Fact]
     public async Task A_started_process_has_the_marker_and_none_of_the_variables_the_config_reads_secrets_from()
     {
         const string Provider = "KITSUNECODE_TEST_PROVIDER_KEY", Server = "KITSUNECODE_TEST_SERVER_TOKEN", Header = "KITSUNECODE_TEST_HEADER_TOKEN";
@@ -81,7 +104,7 @@ public class ToolProcessTests
             File.WriteAllText(paths.McpFile, $$"""
                 { "servers": {
                     "one": { "type": "stdio", "command": "x", "env": { "TOKEN": "{env:{{Server}}}" } },
-                    "two": { "type": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer {env:{{Header}}:none}" } } } }
+                    "two": { "type": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "{env:{{Header}}}" } } } }
                 """);
             SessionHarness.EditLlama(paths, text => text.Replace("\"baseUrl\": \"http://127.0.0.1:1/v1\"", $"\"baseUrl\": \"http://127.0.0.1:1/v1\", \"apiKey\": \"{{env:{Provider}}}\""));
         });

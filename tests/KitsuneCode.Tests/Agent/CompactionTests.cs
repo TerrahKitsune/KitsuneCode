@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Export;
@@ -79,6 +80,25 @@ public class CompactionTests
         Assert.Equal(32768, (int)input["max_output_tokens"]!);
         Assert.True(input["context_tokens"]!.GetValueKind() == System.Text.Json.JsonValueKind.Number);
         Assert.Equal("sys\n\nAFTER COMPACT", h.Provider.Requests[3].SystemPrompt);
+    }
+
+    [Fact]
+    public async Task After_a_compaction_the_shown_context_size_is_an_estimate_of_the_new_context_until_the_next_call_and_the_stats_count_the_summary_call()
+    {
+        using var h = TinyWindow();
+        h.Provider.Reply(Reply("one", 400)).Reply(Reply("two", 900)).Reply(Reply("SUMMARY", 950)).Reply(Reply("three", 120));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        Assert.Equal(900, session.ContextTokens);
+
+        Assert.True(await session.CompactAsync("manual", CancellationToken.None));
+
+        Assert.InRange(session.ContextTokens, 1, 400);
+        Assert.Equal(session.ContextTokens, SessionStatus.Of(session, running: false, waiting: null, pid: 1).ContextTokens);
+        await session.RunAsync("third", CancellationToken.None);
+        Assert.Equal(120, session.ContextTokens);
+        Assert.Equal(400 + 900 + 950 + 120, new SessionControl(h.Paths, h.Store).Stats(session.Id).Tokens.Prompt);
     }
 
     [Fact]

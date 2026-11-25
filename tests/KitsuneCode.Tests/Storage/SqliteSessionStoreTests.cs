@@ -44,28 +44,27 @@ public class SqliteSessionStoreTests
     }
 
     [Fact]
-    public void Unstarted_sessions_of_dead_processes_are_deleted_at_startup_and_live_or_used_ones_are_kept()
+    public void Unstarted_sessions_open_in_no_kc_are_deleted_at_startup_whatever_pid_they_record_and_open_or_used_ones_are_kept()
     {
         using var dir = new TempDir();
         using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
-        int dead = 2_000_000_000; // no such process
         store.CreateSession(new SessionInfo { Id = "abandoned", Folder = dir.Path });
         store.CreateSession(new SessionInfo { Id = "live", Folder = dir.Path });
         store.CreateSession(new SessionInfo { Id = "used", Folder = dir.Path });
         store.CreateSession(new SessionInfo { Id = "unclaimed", Folder = dir.Path });
         store.SaveAgentSnapshot("used", new("abc", "build", "{}"));
         store.AppendMessage(new Message { SessionId = "used", Role = Role.User, AgentHash = "abc", Model = Local, Parts = { new TextPart { Text = "hi" } } });
-        SetLivePid(store, "abandoned", dead);
-        SetLivePid(store, "used", dead);
-        SetLivePid(store, "live", Environment.ProcessId);
+        // A recorded pid proves nothing (it may be reused by another program): the lock decides, and "abandoned" has the pid of this very process.
+        SetLivePid(store, "abandoned", Environment.ProcessId);
+        SetLivePid(store, "live", 2_000_000_000);
         foreach (var id in new[] { "abandoned", "live", "used", "unclaimed" }) Age(dir, id);
 
-        Assert.Equal(2, store.DeleteAbandonedSessions()); // "abandoned" and "unclaimed": no live process at all
+        Assert.Equal(["abandoned", "unclaimed"], store.DeleteAbandonedSessions(id => id == "live").Order());
         Assert.Null(store.GetSession("abandoned"));
         Assert.NotNull(store.GetSession("live"));
         Assert.NotNull(store.GetSession("used"));
         Assert.Null(store.GetSession("unclaimed"));
-        Assert.Equal(0, store.DeleteAbandonedSessions());
+        Assert.Empty(store.DeleteAbandonedSessions(id => id == "live"));
     }
 
     [Fact]
@@ -79,7 +78,7 @@ public class SqliteSessionStoreTests
         store.AppendMessage(new Message { SessionId = "noted", Role = Role.User, Synthetic = true, Source = "working folder", AgentHash = "abc", Model = Local, Parts = { new TextPart { Text = "Working folder changed." } } });
         Age(dir, "noted");
 
-        Assert.Equal(1, store.DeleteAbandonedSessions());
+        Assert.Equal(["noted"], store.DeleteAbandonedSessions(_ => false));
 
         Assert.NotNull(store.GetSession("new"));
         Assert.Null(store.GetSession("noted"));
@@ -99,7 +98,7 @@ public class SqliteSessionStoreTests
             insert.ExecuteNonQuery();
         }
 
-        var error = Assert.Throws<InvalidOperationException>(() => new SqliteSessionStore(path));
+        var error = Assert.Throws<SessionDatabaseException>(() => new SqliteSessionStore(path));
 
         Assert.Contains("newer kc", error.Message);
         File.Delete(path); // the failed open released the file
