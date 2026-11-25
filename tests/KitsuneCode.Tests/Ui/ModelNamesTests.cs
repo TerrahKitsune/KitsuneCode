@@ -19,7 +19,32 @@ public class ModelNamesTests
         var order = ChatWindow.PickerOrder(app);
 
         Assert.Equal(["a/m", "a-b/m", "b/x", "b/z"], order);
-        Assert.Equal(["a/m", "a-b/m", "b/x    x-long-id", "b/z"], ChatWindow.ModelRows(app, order).Select(r => r.TrimEnd()));
+        Assert.Equal(
+        [
+            "a/m    ctx ?  out 32,768  images ?",
+            "a-b/m  ctx ?  out 32,768  images ?",
+            "b/x    ctx ?  out 32,768  images ?   x-long-id",
+            "b/z    ctx ?  out 32,768  images ?",
+        ], ChatWindow.ModelRows(app, order));
+    }
+
+    [Fact]
+    public void A_picker_row_shows_the_context_window_the_output_limit_and_whether_the_model_takes_images()
+    {
+        using var dir = new TempDir();
+        dir.File("providers/a.json", """{ "connection": { "type": "anthropic", "baseUrl": "http://a" }, "models": { "big": { "id": "big", "contextWindow": 1048576, "maxOutputTokens": 393216 } } }""");
+        dir.File("providers/o.json", """{ "connection": { "type": "openai", "baseUrl": "http://o/v1" }, "models": { "blind": { "id": "blind", "contextWindow": 65536, "vision": false }, "local": { "id": "local" }, "other": { "id": "other" } } }""");
+        var app = ConfigLoader.Load(new KitsunePaths(dir.Path)).App;
+
+        var rows = ChatWindow.ModelRows(app, ChatWindow.PickerOrder(app), name => name == "o/local" ? (229376, true) : (null, null));
+
+        Assert.Equal(
+        [
+            "a/big    ctx 1,048,576  out 393,216  images",
+            "o/blind  ctx    65,536  out  32,768  no images",
+            "o/local  ctx   229,376  out  32,768  images",
+            "o/other  ctx         ?  out  32,768  images ?",
+        ], rows);
     }
 
     [Fact]

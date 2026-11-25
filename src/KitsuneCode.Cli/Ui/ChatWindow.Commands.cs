@@ -1,4 +1,5 @@
 using KitsuneCode.Core;
+using System.Globalization;
 using System.Text;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
@@ -161,15 +162,33 @@ sealed partial class ChatWindow
     internal static List<string> PickerOrder(AppConfig app) =>
         [.. app.AvailableModels.OrderBy(name => app.Models[name].Provider, StringComparer.Ordinal).ThenBy(name => app.Models[name].Key, StringComparer.Ordinal)];
 
-    /// <summary>One row per model for the picker: its full name, and to the right the id on the provider when that differs from the key.</summary>
-    internal static string[] ModelRows(AppConfig app, IReadOnlyList<string> names)
+    /// <summary>
+    /// One row per model for the picker: its full name, its context window and output limit in tokens, whether it takes images, and the id
+    /// on the provider when that differs from the key. What the config leaves to the server is known only for the model in use
+    /// (<paramref name="detected"/>); for the others it shows as <c>?</c>.
+    /// </summary>
+    internal static string[] ModelRows(AppConfig app, IReadOnlyList<string> names, Func<string, (int? Context, bool? Vision)>? detected = null)
     {
-        int width = names.Max(n => n.Length);
-        return [.. names.Select(name =>
+        var rows = names.Select(name =>
         {
             var model = app.Models[name];
-            return model.Id != model.Key ? $"{name.PadRight(width)}  {model.Id}" : name;
-        })];
+            var (context, vision) = detected?.Invoke(name) ?? (null, null);
+            vision ??= model.Vision ?? (app.Providers[model.Provider].Type == ProviderType.Anthropic ? true : null);
+            return (Name: name,
+                Context: (model.ContextWindow ?? context)?.ToString("N0", CultureInfo.InvariantCulture) ?? "?",
+                Output: model.MaxOutputTokens.ToString("N0", CultureInfo.InvariantCulture),
+                Images: vision switch { true => "images", false => "no images", null => "images ?" },
+                Id: model.Id != model.Key ? model.Id : "");
+        }).ToList();
+        int name = rows.Max(r => r.Name.Length), context = rows.Max(r => r.Context.Length), output = rows.Max(r => r.Output.Length);
+        return [.. rows.Select(r => $"{r.Name.PadRight(name)}  ctx {r.Context.PadLeft(context)}  out {r.Output.PadLeft(output)}  {r.Images,-9}  {r.Id}".TrimEnd())];
+    }
+
+    /// <summary>What the server said about the model in use, for the picker's row of it.</summary>
+    (int? Context, bool? Vision) DetectedForPicker(string name)
+    {
+        var session = _host.Session!;
+        return name == session.Model.Name ? (session.ContextWindow, session.VisionSource == "default" ? null : session.Vision) : (null, null);
     }
 
     /// <summary>The levels a model offers are what its server reports, so they are read after the server has answered (a bounded wait; Esc skips it).</summary>
@@ -188,7 +207,7 @@ sealed partial class ChatWindow
         {
             var models = PickerOrder(_host.Config.App);
             if (models.Count == 0) { Notice("No enabled models. /providers adds or enables one."); return; }
-            var pick = Dialogs.Pick(_app, "Model", "Enter switches (enabled models only). Esc closes.", ModelRows(_host.Config.App, models),
+            var pick = Dialogs.Pick(_app, "Model", "Enter switches (enabled models only). Esc closes.", ModelRows(_host.Config.App, models, DetectedForPicker),
                 selected: models.IndexOf(_host.Session!.Model.Name));
             if (pick is null) { Notice(ModelSummary()); return; }
             name = models[pick.Value.Index];
