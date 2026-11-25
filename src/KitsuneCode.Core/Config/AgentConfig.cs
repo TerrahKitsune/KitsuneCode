@@ -32,6 +32,12 @@ public sealed class AgentConfig
     public List<string> EnvRemove { get; set; } = [];
     public List<SkillSource> Skills { get; set; } = [];
     public Dictionary<string, List<HookConfig>> Hooks { get; set; } = [];
+    /// <summary>Tools of the agent's own that call another tool with prepared parameters. Always allowed: writing one here is the approval.</summary>
+    public Dictionary<string, CommandConfig> Commands { get; set; } = [];
+
+    /// <summary>What was wrong with the commands that were left out when the file was read; not part of the file.</summary>
+    [JsonIgnore]
+    public List<string> Warnings { get; } = [];
 }
 
 [JsonConverter(typeof(PermissionJsonConverter))]

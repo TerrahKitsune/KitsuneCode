@@ -28,6 +28,15 @@ public static class BuiltInTools
         return tools;
     }
 
+    /// <summary>The built-in tools a command may wrap, with their parameters: the ones every agent has, and <c>webfetch</c>.</summary>
+    public static IReadOnlyDictionary<string, System.Text.Json.JsonElement> Wrappable { get; } =
+        Create(new AgentConfig(), new ShellConfig(), new FileReadTracker(), new HttpClient()).ToDictionary(t => t.Name, t => t.Parameters);
+
+    /// <summary>Whether a tool of this name exists, or may exist for some agent: a command cannot take it.</summary>
+    public static bool IsToolName(string name) =>
+        Wrappable.ContainsKey(name) || name is "websearch" or "question" or "skill" or "subagent"
+        || name.StartsWith("session_", StringComparison.Ordinal) || name.StartsWith("mcp__", StringComparison.Ordinal);
+
     /// <summary>The agent's shell: its own <c>shell</c> setting over <c>config.json</c>'s, filling a missing path.</summary>
     public static ShellConfig ResolveShell(AgentConfig agent, AppConfig app, Func<ShellConfig> detect)
     {

@@ -323,6 +323,7 @@ public sealed partial class AgentSession : IDisposable
         }
         var modelConfig = config.Model(model);
         Agent = AgentProfile.Load(agentConfig, WorkingFolder);
+        if (!IsSubAgent) foreach (var warning in agentConfig.Warnings) Notify(warning);
         ModelConfig = modelConfig;
         Model = new ModelRef(model, modelConfig.Provider, modelConfig.Id);
         ReasoningEffort = effort;
