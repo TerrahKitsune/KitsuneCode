@@ -142,22 +142,26 @@ public class ControlTests
         h.Provider.Text("streamed answer");
         using var live = new LiveSession(h);
 
-        var lines = new List<string>();
+        // Written by the follower's task and read by this one.
+        var heard = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var following = Task.Run(async () =>
         {
-            await foreach (var line in live.Control.EventsAsync(live.Id, Timeout)) lines.Add(line);
+            await foreach (var line in live.Control.EventsAsync(live.Id, Timeout)) heard.Enqueue(line);
         }, TestContext.Current.CancellationToken);
         // Notices ping the follower until it hears one, so it is subscribed before the turn starts.
-        for (int i = 0; i < 200 && lines.Count == 0; i++)
+        for (int i = 0; i < 200 && heard.IsEmpty; i++)
         {
             live.Events.Emit(new KitsuneCode.Core.Events.Notice("ping"));
             await Task.Delay(25, Timeout);
         }
-        Assert.NotEmpty(lines);
+        Assert.False(heard.IsEmpty);
         await live.Control.SendAsync(live.Id, "go", Timeout);
         await live.FinishRunAsync();
+        // The events reach the follower through the pipe after the run has finished: closing the pipe before the last one is written would cut it off.
+        for (int i = 0; i < 400 && !heard.Any(l => l.Contains("\"type\":\"done\"")); i++) await Task.Delay(25, Timeout);
         live.Server.Dispose();
         await following.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        var lines = heard.ToList();
 
         var types = lines.Select(l => JsonNode.Parse(l)!["type"]!.GetValue<string>()).ToList();
         Assert.Contains("text", types);

@@ -7,8 +7,8 @@ static class Help
         kc: the KitsuneCode agent harness.
 
         Commands:
-          kc [--continue | --session <id>] [--agent <name or .json file>] [--model <id>] [--driver ansi|windows|dotnet]   the full-screen view
-          kc run [--agent <name or .json file>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m]
+          kc [--continue | --session <id>] [--agent <name or .json file>] [--model <provider/key>] [--driver ansi|windows|dotnet]   the full-screen view
+          kc run [--agent <name or .json file>] [--model <provider/key>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m]
                  [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt
           kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]
                  headless, alive between turns; asks wait for kc answer; ends with kc end, Ctrl+C or SIGTERM
@@ -16,7 +16,7 @@ static class Help
           kc projects                                  kc projects move <old folder> <new folder>
           kc export <id> [--out file.json]             kc compact <id>
           kc providers [--json]                        the providers, their models, which are enabled and the default
-          kc models enable <provider/key> | disable <provider/key>       turn a model on or off (not the default; not in a .jsonc file)
+          kc models enable|disable <provider/key>      turn a model on or off (not the default; not in a .jsonc file)
 
         Running sessions (every command takes --json; the output then has a formatVersion):
           kc sessions --live [--all]                   live sessions of this folder (--all: every folder)
@@ -30,7 +30,7 @@ static class Help
           kc pending <id>                              what the session waits for, each with an id
           kc answer <id> <pending id> <answer>         allow | always | deny; decline | cancel | '{json}';
                                                        per question an option label, other:<text>, a|b for several
-          kc agent <id> <name>   kc model <id> <name>   kc effort <id> <level>      between turns only
+          kc agent <id> <name>   kc model <id> <provider/key>   kc effort <id> <level>   between turns only
           kc cancel <id>                               stop the running turn, like Esc Esc
           kc end <id>                                  end a kc run --cli-interactive session
           kc events <id>                               follow the live events as JSON lines

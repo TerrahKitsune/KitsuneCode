@@ -270,7 +270,8 @@ public class ProviderUseTests
 
         Assert.Equal(0, exit);
         var json = JsonNode.Parse(output)!;
-        Assert.Equal(1, (int)json["formatVersion"]!);
+        Assert.Equal(2, (int)json["formatVersion"]!);
+        Assert.Equal("llama/local", (string?)json["providers"]!.AsArray().Single(p => (string?)p!["name"] == "llama")!["models"]!.AsArray().Single(m => (string?)m!["key"] == "local")!["name"]);
         Assert.Equal("llama/local", (string?)json["defaultModel"]);
         var providers = json["providers"]!.AsArray().ToDictionary(p => (string)p!["name"]!);
         Assert.False((bool)providers["llama"]!["readOnly"]!);

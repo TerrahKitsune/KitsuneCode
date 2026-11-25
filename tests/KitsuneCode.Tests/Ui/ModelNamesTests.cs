@@ -23,7 +23,7 @@ public class ModelNamesTests
     }
 
     [Fact]
-    public async Task Kc_sessions_and_status_show_the_agent_and_the_full_model_name_joined_by_a_dot()
+    public async Task Kc_sessions_writes_the_agent_and_the_full_model_name_joined_by_a_dot_as_utf8_even_when_captured()
     {
         using var h = new SessionHarness();
         h.Provider.Text("ok");
@@ -35,7 +35,23 @@ public class ModelNamesTests
         var listed = await KcProcess.RunWithErrorsAsync(h.Dir, h.Paths.Root, "sessions", "--all");
 
         Assert.Equal(0, listed.Exit);
-        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(listed.Output, @"build \S llama/local"), listed.Output); // the dot, whatever the console makes of it
-        Assert.DoesNotContain("build/llama", listed.Output);
+        Assert.Contains("build · llama/local", listed.Output);
+        Assert.DoesNotContain('\uFFFD', listed.Output);
+    }
+
+    static KitsuneCode.Core.Control.SessionStatus Status() =>
+        new("ses_1", "C:/work", "a title", "build", "llama/local", "low", true, 42, "idle", 1000, 131072, 3, 0, DateTimeOffset.UtcNow);
+
+    [Fact]
+    public void Kc_status_and_the_live_list_and_the_session_dialog_row_join_agent_and_model_by_a_dot()
+    {
+        var text = new StringWriter();
+        KitsuneCode.Cli.Commands.ControlCommands.PrintStatus(text, Status());
+        Assert.Contains("agent:    build · llama/local (low)", text.ToString());
+
+        Assert.Contains("build · llama/local", KitsuneCode.Cli.Commands.ControlCommands.LiveRow(Status(), ""));
+
+        var info = new KitsuneCode.Core.Storage.SessionInfo { Id = "ses_1", Folder = "C:/work", Title = "t", LastAgent = "build", LastModel = "llama/local" };
+        Assert.Contains("build · llama/local", ChatWindow.SessionRow(info, ""));
     }
 }

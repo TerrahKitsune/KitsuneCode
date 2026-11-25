@@ -67,7 +67,7 @@ static class ProviderCommands
                     ["type"] = provider.Type == ProviderType.Anthropic ? "anthropic" : "openai", ["baseUrl"] = provider.BaseUrl, ["models"] = models,
                 });
             }
-            Console.WriteLine(new JsonObject { ["formatVersion"] = 1, ["defaultModel"] = def, ["providers"] = providers }.ToJsonString(Indented));
+            Console.WriteLine(new JsonObject { ["formatVersion"] = 2, ["defaultModel"] = def, ["providers"] = providers }.ToJsonString(Indented));
             return 0;
         }
         if (app.Providers.Count == 0) Console.WriteLine("No providers. Run kc to add one, or add providers/<name>.json.");

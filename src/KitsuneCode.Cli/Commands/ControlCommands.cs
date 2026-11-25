@@ -29,7 +29,7 @@ static class ControlCommands
           kc answer <id> <pending id> allow | always | deny
           kc answer <id> <pending id> decline | cancel | '{"field":"value"}'     (elicitation; JSON may come from stdin)
           kc answer <id> <pending id> <value per question> | decline            (question: option label, other:<text>, a|b for several)
-          kc agent <id> <name> | kc model <id> <name> | kc effort <id> <level>   (between turns)
+          kc agent <id> <name> | kc model <id> <provider/key> | kc effort <id> <level>   (between turns)
           kc cancel <id> [--json]
           kc end <id> [--json]                                                   (a kc run --cli-interactive session)
           kc events <id>
@@ -160,14 +160,17 @@ static class ControlCommands
         foreach (var s in live)
         {
             string where = folder is null ? $"  {s.Folder}" : "";
-            stdout.WriteLine($"{s.Id}  pid {s.Pid}  {s.Agent} · {s.Model}  {s.State}  {Percent(s)}  {TerminalText.Clean(SessionInfo.Display(s.Title))}{where}");
+            stdout.WriteLine(LiveRow(s, where));
         }
         return ExitCode.Ok;
     }
 
+    internal static string LiveRow(SessionStatus s, string where) =>
+        $"{s.Id}  pid {s.Pid}  {s.Agent} · {s.Model}  {s.State}  {Percent(s)}  {TerminalText.Clean(SessionInfo.Display(s.Title))}{where}";
+
     static string Percent(SessionStatus s) => s.ContextPercent is { } p ? $"{p.ToString("0.0", CultureInfo.InvariantCulture)}% ctx" : "- ctx";
 
-    static void PrintStatus(TextWriter stdout, SessionStatus status)
+    internal static void PrintStatus(TextWriter stdout, SessionStatus status)
     {
         stdout.WriteLine($"Session {status.Id}: {status.State}");
         stdout.WriteLine($"  title:    {TerminalText.Clean(SessionInfo.Display(status.Title))}");

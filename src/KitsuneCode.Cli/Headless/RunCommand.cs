@@ -17,7 +17,7 @@ namespace KitsuneCode.Cli.Headless;
 /// </summary>
 static class RunCommand
 {
-    public const string Usage = "Usage: kc run [--agent <name or .json file>] [--model <id>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt\n       kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]   (stays alive between turns; control it with kc send, answer, cancel and end)";
+    public const string Usage = "Usage: kc run [--agent <name or .json file>] [--model <provider/key>] [--session <id> | --continue] [--cwd <dir>] [--max-wall-time 45m] [--max-tool-calls N] [--max-steps N] [--elicitation decline|cancel] < prompt.txt\n       kc run --cli-interactive [--idle-timeout 30m] [the options above] [< first-prompt.txt]   (stays alive between turns; control it with kc send, answer, cancel and end)";
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
     {

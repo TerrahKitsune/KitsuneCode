@@ -11,7 +11,7 @@ namespace KitsuneCode.Cli.Ui;
 /// <summary><c>kc [--continue | --session &lt;id&gt;] [--agent &lt;name or .json file&gt;] [--model &lt;id&gt;]</c>: the full-screen view.</summary>
 static class FullScreen
 {
-    public const string Usage = "Usage: kc [--continue | --session <id>] [--agent <name or .json file>] [--model <id>] [--driver ansi|windows|dotnet]";
+    public const string Usage = "Usage: kc [--continue | --session <id>] [--agent <name or .json file>] [--model <provider/key>] [--driver ansi|windows|dotnet]";
 
     /// <summary>What the command line asked for. Throws <see cref="UsageException"/> for a bad one.</summary>
     internal sealed record Options(string? Session, string? Agent, string? Model, string? Driver, bool ResumeLatest)

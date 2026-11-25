@@ -307,8 +307,9 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>
-    /// Waits for the server lookup of the loaded model, which is bounded, so a check against the levels it reports does not run before they are known.
-    /// The lookup never waits on the caller's thread, so this cannot deadlock.
+    /// Blocks the calling thread until the server lookup of the loaded model is done (it is bounded by its own timeout; this waits 5 s at most), so a
+    /// check against the levels it reports does not run before they are known. The lookup runs on the thread pool and never needs the caller's
+    /// thread, so this cannot deadlock. A caller on a UI thread waits first, with a dialog, and this then returns at once.
     /// </summary>
     public void WaitForLoadedModel()
     {

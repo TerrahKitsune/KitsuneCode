@@ -211,7 +211,8 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         }
         var listed = list?.Details?.GetValueOrDefault(id);
         // The server is asked only when the list left something unknown.
-        var known = KnownModel.Of(listed, KnownModel.Of(listed, null).Unknown.Count > 0 ? Probe(provider) : null);
+        var fromList = KnownModel.Of(listed, null);
+        var known = fromList.Unknown.Count > 0 ? KnownModel.Of(listed, Probe(provider)) : fromList;
         if (AskModelForm(id, known) is not { } entry) return null;
         if (!Try(() => _store.AddModel(provider, key, entry))) return null;
         string name = AppConfig.ModelName(provider, key);

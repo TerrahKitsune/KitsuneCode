@@ -165,15 +165,19 @@ sealed partial class ChatWindow
     internal static string[] ModelRows(AppConfig app, IReadOnlyList<string> names)
     {
         int width = names.Max(n => n.Length);
-        return [.. names.Select(n => app.Models[n] is var m && m.Id != m.Key ? $"{n.PadRight(width)}  {m.Id}" : n)];
+        return [.. names.Select(name =>
+        {
+            var model = app.Models[name];
+            return model.Id != model.Key ? $"{name.PadRight(width)}  {model.Id}" : name;
+        })];
     }
 
     /// <summary>The levels a model offers are what its server reports, so they are read after the server has answered (a bounded wait; Esc skips it).</summary>
-    void AwaitLoadedModel()
+    bool AwaitLoadedModel()
     {
         var session = _host.Session!;
-        if (session.LoadedModelLookup.IsCompleted) return;
-        Dialogs.Wait(_app, "Model", "Asking the server what it has loaded… (Esc skips)", async ct => { await session.LoadedModelLookup.WaitAsync(ct); return true; });
+        if (session.LoadedModelLookup.IsCompleted) return true;
+        return Dialogs.Wait(_app, "Model", "Asking the server what it has loaded… (Esc skips)", async ct => { await session.LoadedModelLookup.WaitAsync(ct); return true; }).Finished;
     }
 
     void SwitchModel(string name)
@@ -190,7 +194,7 @@ sealed partial class ChatWindow
             name = models[pick.Value.Index];
         }
         _host.Controller!.Execute(new SwitchModel(name));
-        AwaitLoadedModel();
+        if (picked) AwaitLoadedModel();
         // A model with reasoning levels asks for one, since the right level depends on the model.
         if (picked && _host.Session!.ReasoningLevelNames?.ToList() is { Count: > 0 } levels
             && Dialogs.Pick(_app, "Reasoning effort", $"{name}: Enter sets the level. Esc keeps {_host.Session.EffectiveEffort ?? "its default"}.", levels, selected: Math.Max(0, levels.IndexOf(_host.Session.EffectiveEffort ?? ""))) is { } level)
@@ -219,7 +223,8 @@ sealed partial class ChatWindow
     {
         if (RefuseWhileRunning()) return;
         var session = _host.Session!;
-        AwaitLoadedModel();
+        // Skipped, the wait would otherwise be made again, without a dialog, when the level is checked.
+        if (!AwaitLoadedModel()) { Notice("The server has not said which reasoning levels the model has; try again."); return; }
         if (level.Length == 0)
         {
             var levels = session.ReasoningLevelNames?.ToList() ?? [];
@@ -295,6 +300,10 @@ sealed partial class ChatWindow
     string OpenInOtherKc(SessionInfo s) =>
         s.LivePid is { } pid && SessionLock.IsHeld(_host.Config.Paths.SessionLogDir(s.Id), retry: false) ? $"  open in another kc (pid {pid})" : "";
 
+    /// <summary>One row of the session list: title, agent and model joined by a dot, last use and size, then <paramref name="note"/>.</summary>
+    internal static string SessionRow(SessionInfo s, string note) =>
+        $"{s.DisplayTitle,-40} {s.LastAgent} · {s.LastModel}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.MessageCount} msgs{note}";
+
     void ShowSessions(string folder)
     {
         // Deleting is often done several in a row, or on the way to the session that is wanted: the list stays up after a delete.
@@ -303,7 +312,7 @@ sealed partial class ChatWindow
         {
             var sessions = _host.Store.ListSessions(folder);
             if (sessions.Count == 0) { Notice($"No sessions in {folder}."); return; }
-            var rows = sessions.Select(s => $"{s.DisplayTitle,-40} {s.LastAgent} · {s.LastModel}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.MessageCount} msgs{(s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))}").ToList();
+            var rows = sessions.Select(s => SessionRow(s, s.Id == _host.Session?.Id ? "  (open)" : OpenInOtherKc(s))).ToList();
             var pick = Dialogs.Pick(_app, $"Sessions in {folder}", "Enter opens · d deletes · m moves · Esc closes", rows,
                 new Dictionary<char, string> { ['d'] = "delete", ['m'] = "move" }, Math.Min(selected, sessions.Count - 1));
             if (pick is not { } chosen) return;
