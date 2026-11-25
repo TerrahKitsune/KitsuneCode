@@ -273,10 +273,11 @@ static class ControlCommands
             switch (p.Kind)
             {
                 case PendingInfo.Permission:
-                    stdout.WriteLine($"{p.Id}  permission  the agent wants to run {d["reason"]}");
+                    bool repeated = d["repeatedCalls"] is not null;
+                    stdout.WriteLine(repeated ? $"{p.Id}  permission  the model has made the same {d["tool"]} call {d["repeatedCalls"]} times and was told to stop" : $"{p.Id}  permission  the agent wants to run {d["reason"]}");
                     foreach (var line in ((string?)d["text"] ?? "").Split('\n')) stdout.WriteLine($"    {line}");
                     if (d["remembers"] is { } remembers) stdout.WriteLine($"    \"always\" remembers {remembers} for this session");
-                    stdout.WriteLine("    answer: allow | always | deny");
+                    stdout.WriteLine(repeated ? "    answer: allow | deny" : "    answer: allow | always | deny");
                     break;
                 case PendingInfo.Elicitation:
                     stdout.WriteLine($"{p.Id}  elicitation  {d["server"]} asks: {d["message"]}");

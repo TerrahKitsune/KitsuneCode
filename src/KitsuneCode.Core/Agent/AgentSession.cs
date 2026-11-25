@@ -984,7 +984,7 @@ public sealed partial class AgentSession : IDisposable
             Log.Write($"tool {call.Tool} was cancelled from within", e);
             result = ToolResult.Error($"{call.Tool} was cancelled before it finished.");
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (e is not (OperationCanceledException or LimitReachedException))
         {
             Log.Write($"tool {call.Tool} threw", e);
             result = ToolResult.Error($"{call.Tool} failed: {e.Message}");
@@ -1004,11 +1004,6 @@ public sealed partial class AgentSession : IDisposable
 
     /// <summary>Whether the last reply used up the context window: prompt and output together reach it.</summary>
     bool FilledContextWindow() => ContextWindow is { } window && LastUsage is { } u && u.PromptTokens + u.OutputTokens >= window * 0.99;
-
-    sealed class LimitReachedException(string limit) : Exception($"Run limit {limit} reached.")
-    {
-        public string Limit { get; } = limit;
-    }
 
     /// <summary>Builds the assistant message of one call from streamed provider events, saving it as it grows.</summary>
     sealed class StreamingReply(AgentSession session)
@@ -1146,3 +1141,9 @@ public sealed partial class AgentSession : IDisposable
 
 /// <summary>A session can't be opened or changed as asked.</summary>
 public class SessionException(string message) : Exception(message);
+
+/// <summary>A run limit was reached; the run ends with finish <c>limit</c>. A tool gate raises it too (the repeat guard, in a run nobody can answer).</summary>
+public sealed class LimitReachedException(string limit) : Exception($"Run limit {limit} reached.")
+{
+    public string Limit { get; } = limit;
+}

@@ -384,6 +384,20 @@ public class SubAgentTests
     }
 
     [Fact]
+    public async Task A_sub_agent_that_repeats_a_call_past_the_refusal_ends_as_a_limit_and_the_task_says_so()
+    {
+        using var rig = new Rig();
+        rig.Call(new { tasks = new[] { "t" } });
+        for (int i = 0; i < 5; i++) rig.Provider.ToolCall("glob", """{"pattern":"*.nothing"}""", $"sub-{i}");
+        rig.Provider.Text("done");
+
+        var result = await rig.Parent.RunAsync("go", Token);
+
+        Assert.Equal("stop", result.Finish); // only the sub-agent ran into it
+        Assert.Contains("stopped at the run limit repeatLimit", rig.ToolOutput());
+    }
+
+    [Fact]
     public async Task A_sub_agents_tool_calls_count_toward_the_runs_tool_call_limit()
     {
         using var rig = new Rig();

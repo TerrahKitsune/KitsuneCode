@@ -31,8 +31,7 @@ public sealed class GatedToolBox(
         if (Find(tool) is not { } implementation)
             return await base.RunAsync(tool, input, context, cancellationToken);
 
-        if (_agent.RepeatLimit > 0 && _session.CountRepeat(tool, input) >= _agent.RepeatLimit)
-            return ToolResult.Deny($"Denied: this {tool} call is identical to the previous {_agent.RepeatLimit} in a row. It will not give a different result; try another approach.");
+        if (_agent.RepeatLimit > 0 && await RefuseRepeatAsync(tool, input, context, cancellationToken) is { } repeated) return repeated;
 
         ToolResult? refusal;
         try { refusal = await CheckPermissionAsync(implementation, input, context, cancellationToken); }
@@ -47,6 +46,30 @@ public sealed class GatedToolBox(
             return ToolResult.Error($"{tool} failed: {e.Message}");
         }
         return implementation is ReadTool ? result : OutputTruncator.Apply(result, _agent.Output, context.SessionLogDir, context.CallId);
+    }
+
+    /// <summary>
+    /// The repeat guard, in two stages. At the limit the model is told; if it makes the same call again anyway, the user is asked
+    /// (Allow starts the guard over), and where nobody can be asked the run ends as the limit <c>repeatLimit</c>. Null lets the call on.
+    /// </summary>
+    async Task<ToolResult?> RefuseRepeatAsync(string tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
+    {
+        int repeats = _session.CountRepeat(tool, input);
+        if (repeats < _agent.RepeatLimit) return null;
+        if (repeats == _agent.RepeatLimit)
+            return ToolResult.Deny($"Denied: this {tool} call is identical to the previous {_agent.RepeatLimit} in a row. It will not give a different result; try another approach. If you are waiting for something, wait longer in a single call.");
+
+        if (!_prompt.CanAsk) throw new Agent.LimitReachedException("repeatLimit");
+        int times = repeats + 1;
+        string reason = $"the same {tool} call {times} times in a row, after being told to stop";
+        switch (await _prompt.AskAsync(new PermissionRequest(tool, input, reason, WorkingFolder: context.WorkingFolder, RepeatedCalls: times), cancellationToken))
+        {
+            case PermissionAnswer.Deny:
+                return ToolResult.Deny($"The user refused this call: the same {tool} call has been made {times} times in a row. Do not repeat it; try a different approach or explain what is blocking you.");
+            default:
+                _session.ResetRepeats();
+                return null;
+        }
     }
 
     // The session log folder and skill folders are readable, not writable, outside the working folder.

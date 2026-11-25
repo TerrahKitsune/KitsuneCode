@@ -24,9 +24,15 @@ sealed class DialogPermissionPrompt(IApplication app) : IPermissionPrompt
             if (answer.Task.IsCompleted) return;
             string input = PermissionText.Describe(request.Tool, request.Input, Directory.GetCurrentDirectory());
             input = PermissionText.Fit(input);
-            string remembers = request.Remembers is { } r ? $"\n\n\"Always allow\" remembers {r} for this session." : "";
             // Cancelled by the run, or answered through kc answer: the dialog closes too.
             using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => app.TopRunnableView as Dialog);
+            if (request.RepeatedCalls is { } times)
+            {
+                int? repeat = Dialogs.Choose(app, "Repeated call", $"The model has made the same {request.Tool} call {times} times and was told to stop.\n\n{input}", "Allow", "Refuse");
+                answer.TrySetResult(repeat == 0 ? PermissionAnswer.AllowOnce : PermissionAnswer.Deny);
+                return;
+            }
+            string remembers = request.Remembers is { } r ? $"\n\n\"Always allow\" remembers {r} for this session." : "";
             int? choice = Dialogs.Choose(app, "Permission", $"The agent wants to run {request.Reason}.\n\n{input}{remembers}", "Allow once", "Always allow", "Deny");
             answer.TrySetResult(choice switch { 0 => PermissionAnswer.AllowOnce, 1 => PermissionAnswer.AlwaysAllow, _ => PermissionAnswer.Deny });
         });

@@ -10,18 +10,25 @@ public enum PermissionAnswer { AllowOnce, AlwaysAllow, Deny }
 /// <summary>
 /// A tool call that needs the user's approval, and why. <paramref name="Remembers"/> is what "Always allow" will remember;
 /// <paramref name="Places"/> are the paths outside the working folder (and redirect targets that can't be checked) that made it ask.
+/// <paramref name="RepeatedCalls"/> marks the request that the model made the same call that many times in a row and was told to stop:
+/// it is answered with allow or deny only.
 /// </summary>
-public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null, IReadOnlyList<string>? Places = null, bool PowerShell = false, string? WorkingFolder = null);
+public sealed record PermissionRequest(string Tool, JsonElement Input, string Reason, string? Remembers = null, IReadOnlyList<string>? Places = null, bool PowerShell = false, string? WorkingFolder = null, int? RepeatedCalls = null);
 
 /// <summary>Asks the user about a call whose permission is <c>ask</c>.</summary>
 public interface IPermissionPrompt
 {
     Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken);
+
+    /// <summary>Whether anyone can answer: false when nobody is attached, so a call that would ask is refused instead.</summary>
+    bool CanAsk => true;
 }
 
 /// <summary>Headless mode: nobody can answer, so <c>ask</c> counts as deny.</summary>
 public sealed class DenyingPermissionPrompt : IPermissionPrompt
 {
+    public bool CanAsk => false;
+
     public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken) =>
         Task.FromResult(PermissionAnswer.Deny);
 }
@@ -30,6 +37,8 @@ public sealed class DenyingPermissionPrompt : IPermissionPrompt
 public sealed class SessionPermissions(SessionPermissions? parent = null)
 {
     readonly HashSet<string> _alwaysAllowed = [];
+    readonly Lock _repeatGate = new();
+    readonly HashSet<string> _repeatsAllowedFor = [];
     string? _lastCall;
     int _repeats;
 
@@ -47,12 +56,31 @@ public sealed class SessionPermissions(SessionPermissions? parent = null)
     public int CountRepeat(string tool, JsonElement input)
     {
         string signature = tool + "\n" + (input.ValueKind == JsonValueKind.Undefined ? "" : JsonNode.Parse(input.GetRawText())?.ToJsonString());
-        lock (_alwaysAllowed)
+        lock (_repeatGate)
         {
             _repeats = signature == _lastCall ? _repeats + 1 : 0;
             _lastCall = signature;
             return _repeats;
         }
+    }
+
+    /// <summary>Starts the repeat guard over, as if the last call had not been made (the user allowed a repeated call).</summary>
+    public void ResetRepeats()
+    {
+        lock (_repeatGate)
+        {
+            _lastCall = null;
+            _repeats = 0;
+        }
+    }
+
+    /// <summary>
+    /// Whether a coordinator may allow this repeated call of a child on its own: the first time for a given call it may, a second
+    /// time it may not. Returns true (and remembers the call) for the first.
+    /// </summary>
+    public bool AllowRepeatOnce(string call)
+    {
+        lock (_repeatGate) return _repeatsAllowedFor.Add(call);
     }
 }
 

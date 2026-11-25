@@ -26,6 +26,7 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
 
     public async Task<Verdict> CheckAsync(string childId, string? childAgent, PendingInfo pending, string? reason, CancellationToken cancellationToken)
     {
+        if (pending.Details["repeatedCalls"]?.GetValue<int>() is { } times) return await CheckRepeatedCallAsync(childId, pending, times, cancellationToken);
         bool elicitation = pending.Kind == PendingInfo.Elicitation;
         string tool = elicitation ? "elicitation" : (string?)pending.Details["tool"] ?? "";
         string? command = tool == "bash" ? (string?)pending.Details["input"]?["command"] : null;
@@ -60,5 +61,20 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
             default:
                 return Verdict.UserDenied;
         }
+    }
+
+    /// <summary>
+    /// A child's repeated call: the coordinator may allow it once for a given call (same tool and arguments) without the user. A second allow
+    /// for the same call goes to the user's prompt, and is a no where nobody can answer. Denying is always possible and needs no check.
+    /// </summary>
+    async Task<Verdict> CheckRepeatedCallAsync(string childId, PendingInfo pending, int times, CancellationToken cancellationToken)
+    {
+        string tool = (string?)pending.Details["tool"] ?? "";
+        string call = $"{childId}|{tool}|{pending.Details["input"]?.ToJsonString()}";
+        if (permissions.AllowRepeatOnce(call)) return Verdict.Allowed;
+        if (!prompt.CanAsk) return Verdict.UserDenied;
+        var input = pending.Details["input"] is { } node ? JsonSerializer.SerializeToElement(node) : default;
+        var answer = await prompt.AskAsync(new PermissionRequest(tool, input, $"a child's {tool} call, made {times} times in a row", RepeatedCalls: times), cancellationToken);
+        return answer == PermissionAnswer.Deny ? Verdict.UserDenied : Verdict.Allowed;
     }
 }
