@@ -18,9 +18,9 @@ public static partial class ToolPaths
             throw new ArgumentException($"{path} is relative to a drive's current folder; write C:\\file or a path from the working folder.");
         if (OperatingSystem.IsWindows() && MsysDrive().Match(path) is { Success: true } m)
             path = $"{char.ToUpperInvariant(m.Groups[1].Value[0])}:\\{m.Groups[2].Value}";
-        // Git Bash's /tmp is the temp folder; a file written there by a command is read back through the same name.
+        // Git Bash's /tmp is the Windows temp folder; a file written there by a command is read back through the same name.
         else if (OperatingSystem.IsWindows() && MsysTmp().IsMatch(path))
-            path = TempFolder + path[4..].TrimStart('/');
+            path = Path.GetTempPath() + path[4..].TrimStart('/');
         return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(workingFolder, path));
     }
 
@@ -46,25 +46,6 @@ public static partial class ToolPaths
         var comparison = PathComparison;
         return full.Equals(root, comparison) || full.StartsWith(prefix, comparison);
     }
-
-    /// <summary>
-    /// This process's own temp folder, a new one inside the system's: free for every tool and for bash, like the working folder, and given to
-    /// the processes they start as their <c>TEMP</c> (Git Bash's <c>/tmp</c> is it). The system's temp folder is shared with other programs, so it is not free.
-    /// It is removed when the process ends.
-    /// </summary>
-    public static string TempFolder => OwnTemp.Value;
-
-    static readonly Lazy<string> OwnTemp = new(() =>
-    {
-        string folder = Path.Combine(Path.GetTempPath(), "kitsunecode", $"{Environment.ProcessId}-{Guid.NewGuid():N}"[..24]);
-        Directory.CreateDirectory(folder);
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            try { Directory.Delete(folder, recursive: true); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        };
-        return folder + Path.DirectorySeparatorChar;
-    });
 
     /// <summary>Whether the path is in a <c>.git</c> folder (or is the <c>.git</c> file of a worktree).</summary>
     public static bool IsInGitFolder(string path) =>

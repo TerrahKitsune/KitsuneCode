@@ -171,10 +171,10 @@ public class PermissionTests
     }
 
     [Fact]
-    public void Git_Bash_tmp_is_the_temp_folder()
+    public void Git_Bash_tmp_is_the_windows_temp_folder_and_outside()
     {
         OnlyOn.Windows();
-        Assert.Empty(Scan("cat /tmp/a.txt").Outside);
+        Assert.Equal([Path.Combine(Path.GetTempPath(), "a.txt")], Scan("cat /tmp/a.txt").Outside);
     }
 
     [Theory]
@@ -351,42 +351,6 @@ public class PermissionTests
         using (dir) Assert.False((await box.RunAsync("bash", Bash("echo x > out.txt"), context, CancellationToken.None)).Denied);
     }
 
-    ToolContext OutsideTempContext(ToolContext context) =>
-        new() { SessionId = context.SessionId, WorkingFolder = AppContext.BaseDirectory, SessionLogDir = context.SessionLogDir, CallId = context.CallId };
-
-    [Fact]
-    public async Task The_temp_folder_is_free_for_the_file_tools_with_externalPaths_ask_and_a_lookalike_is_not()
-    {
-        var prompt = new ScriptedPrompt();
-        var (box, context, dir) = Box(Agent("""{ "write": "allow", "read": "allow" }""", externalPaths: "ask"), prompt);
-        using (dir)
-        {
-            var work = OutsideTempContext(context);
-            string file = Path.Combine(Core.Tools.BuiltIn.ToolPaths.TempFolder, "kc-tests", "free-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            try
-            {
-                Assert.False((await box.RunAsync("write", Args(new { filePath = file, content = "hi" }), work, CancellationToken.None)).IsError);
-                Assert.Contains("hi", (await box.RunAsync("read", Args(new { filePath = file }), work, CancellationToken.None)).Output);
-                Assert.Empty(prompt.Asked);
-            }
-            finally { File.Delete(file); }
-
-            var (strict, _, strictDir) = Box(Agent("""{ "read": "allow" }""", externalPaths: "deny"));
-            using (strictDir)
-            {
-                string lookalike = Path.TrimEndingDirectorySeparator(Core.Tools.BuiltIn.ToolPaths.TempFolder) + "-not" + Path.DirectorySeparatorChar + "f.txt";
-                Assert.True((await strict.RunAsync("read", Args(new { filePath = lookalike }), work, CancellationToken.None)).Denied);
-            }
-        }
-    }
-
-    [Fact]
-    public void Git_Bash_mkdir_in_tmp_is_inside()
-    {
-        OnlyOn.Windows();
-        Assert.Empty(Scan("mkdir -p /tmp/x").Outside);
-    }
 
     [Fact]
     public async Task Always_allow_for_bash_remembers_the_prefix_and_the_outside_paths()
@@ -503,38 +467,6 @@ public class PermissionTests
             Assert.Equal(string.Join("\n", Enumerable.Range(1, 100)), File.ReadAllText(result.FullOutputPath!));
             Assert.StartsWith(context.SessionLogDir, result.FullOutputPath);
         }
-    }
-    [Fact]
-    public async Task The_system_temp_folder_is_shared_with_other_programs_so_only_the_processs_own_temp_folder_is_free()
-    {
-        var prompt = new ScriptedPrompt(PermissionAnswer.Deny);
-        var (box, context, dir) = Box(Agent("""{ "read": "allow" }""", externalPaths: "ask"), prompt);
-        using (dir)
-        {
-            var work = OutsideTempContext(context);
-            string shared = Path.Combine(Path.GetTempPath(), "kc-not-ours-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
-
-            var result = await box.RunAsync("read", Args(new { filePath = shared }), work, CancellationToken.None);
-
-            Assert.True(result.Denied);
-            Assert.Single(prompt.Asked);
-            Assert.StartsWith(Path.Combine(Path.GetTempPath(), "kitsunecode"), Core.Tools.BuiltIn.ToolPaths.TempFolder, StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
-    [Fact]
-    public async Task A_started_process_has_the_own_temp_folder_as_its_temp_folder()
-    {
-        var agent = Agent("""{ "bash": "allow" }""");
-        var bash = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Single(t => t.Name == "bash");
-        using var dir = new TempDir();
-        var context = new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c" };
-
-        var result = await bash.ExecuteAsync(Args(new { command = "echo \"[$TMPDIR]\"" }), context, CancellationToken.None);
-
-        // Git Bash shows the folder as /tmp/…: it is the one the file tools call the temp folder too.
-        string own = Path.GetFileName(Core.Tools.BuiltIn.ToolPaths.TempFolder.TrimEnd(Path.DirectorySeparatorChar));
-        Assert.Contains("kitsunecode/" + own, result.Output.Replace(Path.DirectorySeparatorChar, '/'), StringComparison.OrdinalIgnoreCase);
     }
 }
 

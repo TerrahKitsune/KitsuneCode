@@ -75,6 +75,18 @@ public sealed partial class AgentSession : IDisposable
     public string? ReasoningEffort { get; private set; }
     public FileLog Log { get; }
     public string LogDir => _services.Config.Paths.SessionLogDir(Id);
+
+    /// <summary>The session's scratchpad (a sub-agent has its spawner's, as it shares the session).</summary>
+    public string ScratchDir => _services.Config.Paths.SessionScratchDir(Id);
+
+    /// <summary>Whether <paramref name="path"/> is in the scratchpad of a session this one started: a parent has full access to its children's.</summary>
+    public bool IsChildScratchpad(string path)
+    {
+        string relative = Path.GetRelativePath(_services.Config.Paths.LogsDir, Path.GetFullPath(path));
+        if (Path.IsPathRooted(relative) || relative.StartsWith("..", StringComparison.Ordinal)) return false;
+        string childId = relative.Split(Path.DirectorySeparatorChar, 2)[0];
+        return _services.Store.GetSession(childId)?.ParentId == Id && ToolPaths.IsInside(path, _services.Config.Paths.SessionScratchDir(childId));
+    }
     public IReadOnlyList<Message> Messages => _messages;
     public int MessageCount { get { lock (_messagesLock) return _messages.Count; } }
 
@@ -127,7 +139,7 @@ public sealed partial class AgentSession : IDisposable
         Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
         FilesRead = new FileReadTracker((path, stamp) => services.Store.SaveFileRead(info.Id, path, stamp));
         if (services.ChildLauncher is { } launcher)
-            Children = new Sessions.ChildSessions(info.Id, () => WorkingFolder, new Control.SessionControl(services.Config.Paths, services.Store), services.Store, launcher);
+            Children = new Sessions.ChildSessions(info.Id, () => WorkingFolder, new Control.SessionControl(services.Config.Paths, services.Store), services.Store, launcher, services.Config.Paths);
         LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
         // The session waits in its subagent call while sub-agents run, so any elicitation then comes from one of theirs: nobody can answer it.
         Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, new SubAgentElicitation(services.Elicitation, () => Volatile.Read(ref _subAgentsRunning) > 0), Log);
@@ -200,6 +212,7 @@ public sealed partial class AgentSession : IDisposable
     void Claim()
     {
         _lock = SessionLock.TryAcquire(LogDir) ?? throw new SessionLockedException(SessionLock.OpenElsewhere(Id, Info.LivePid));
+        Directory.CreateDirectory(ScratchDir);
         Info.LivePid = _services.ProcessId;
         _services.Store.UpdateSession(Info);
     }
@@ -770,7 +783,7 @@ public sealed partial class AgentSession : IDisposable
             var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
             Environment = Agent.Config.Environment
                 ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
-                    _services.Config.App.Providers[ModelConfig.Provider].Type, loadedName, DateTimeOffset.Now, StartedByLine())
+                    _services.Config.App.Providers[ModelConfig.Provider].Type, loadedName, DateTimeOffset.Now, StartedByLine(), ScratchDir)
                 : null;
         }
     }
@@ -972,7 +985,7 @@ public sealed partial class AgentSession : IDisposable
             call.HookChanged = true;
             return denied;
         }
-        var context = new ToolContext { SessionId = Id, WorkingFolder = WorkingFolder, SessionLogDir = LogDir, CallId = call.CallId };
+        var context = new ToolContext { SessionId = Id, WorkingFolder = WorkingFolder, SessionLogDir = LogDir, ScratchDir = ScratchDir, CallId = call.CallId };
         ToolResult result;
         try
         {

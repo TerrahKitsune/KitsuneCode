@@ -27,6 +27,9 @@ public sealed class KitsunePaths(string root)
 
     public string SessionLogDir(string sessionId) => Path.Combine(LogsDir, sessionId);
 
+    /// <summary>The session's scratchpad: a folder for throwaway files, inside the session's log folder, so deleting the session deletes it.</summary>
+    public string SessionScratchDir(string sessionId) => Path.Combine(SessionLogDir(sessionId), "scratch");
+
     /// <summary>Removes a session's log folder: its log, the full tool outputs and the images. Best effort, so a folder that can't be removed (a file in use) is not an error here: false says it is still there. The session's lock must have been released.</summary>
     public bool DeleteSessionLogs(string sessionId)
     {

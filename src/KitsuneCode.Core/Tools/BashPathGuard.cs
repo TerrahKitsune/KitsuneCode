@@ -29,7 +29,7 @@ public static partial class BashPathGuard
     static readonly HashSet<string> DisplayCommands = new(StringComparer.OrdinalIgnoreCase) { "echo", "printf", "write-output", "write-host" };
     static readonly HashSet<string> SpecialVariables = new(StringComparer.OrdinalIgnoreCase) { "_", "null", "true", "false", "PSItem" };
 
-    public static BashPathScan Scan(string command, string workingFolder, string tempFolder, ShellKind shell, string? runsIn = null)
+    public static BashPathScan Scan(string command, string workingFolder, string? scratchpad, ShellKind shell, string? runsIn = null)
     {
         var outside = new List<string>();
         var unresolvable = new List<string>();
@@ -37,7 +37,7 @@ public static partial class BashPathGuard
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string baseFolder = runsIn ?? workingFolder;
 
-        bool IsOutside(string path) => !ToolPaths.IsInside(path, workingFolder) && !ToolPaths.IsInside(path, tempFolder);
+        bool IsOutside(string path) => !ToolPaths.IsInside(path, workingFolder) && !(scratchpad is not null && ToolPaths.IsInside(path, scratchpad));
         void Check(string path) { if (IsOutside(path) && !outside.Contains(path)) outside.Add(path); }
         void CannotCheck(string word) { if (!unresolvable.Contains(word)) unresolvable.Add(word); }
 
@@ -63,7 +63,7 @@ public static partial class BashPathGuard
                     string target = tokens[++i];
                     if (IgnoredTargets.Contains(target)) continue;
                     string expanded = ExpandHome(target, home);
-                    if (expanded.AsSpan().IndexOfAny("$`%") >= 0 || TildeUser().IsMatch(expanded) || Resolve(expanded, baseFolder, tempFolder, shell) is not { } path) CannotCheck(target);
+                    if (expanded.AsSpan().IndexOfAny("$`%") >= 0 || TildeUser().IsMatch(expanded) || Resolve(expanded, baseFolder, shell) is not { } path) CannotCheck(target);
                     else
                     {
                         Check(path);
@@ -78,7 +78,7 @@ public static partial class BashPathGuard
                     targetSeen = true;
                     if (argument == "-") continue;
                     if (VariableStart(ExpandHome(argument, home)) || TildeUser().IsMatch(argument)) CannotCheck(argument);
-                    else if (Resolve(ExpandHome(argument, home), baseFolder, tempFolder, shell) is { } directory) Check(directory);
+                    else if (Resolve(ExpandHome(argument, home), baseFolder, shell) is { } directory) Check(directory);
                     continue;
                 }
                 bool expression = expressions || (i > 0 && ExpressionOperators.Contains(tokens[i - 1]));
@@ -86,7 +86,7 @@ public static partial class BashPathGuard
                 switch (Classify(argument, expression, displays, home, shell))
                 {
                     case (WordKind.Unresolvable, var word): CannotCheck(word); break;
-                    case (WordKind.Path, var candidate) when Resolve(candidate, baseFolder, tempFolder, shell) is { } resolved: Check(resolved); break;
+                    case (WordKind.Path, var candidate) when Resolve(candidate, baseFolder, shell) is { } resolved: Check(resolved); break;
                 }
             }
             // A bare cd goes to the home folder.
@@ -158,14 +158,14 @@ public static partial class BashPathGuard
     static string[]? SplitCdDots(string word) =>
         CdDots().Match(word) is { Success: true } m ? [m.Groups[1].Value, m.Groups[2].Value] : null;
 
-    static string? Resolve(string path, string workingFolder, string tempFolder, ShellKind shell)
+    static string? Resolve(string path, string workingFolder, ShellKind shell)
     {
         try
         {
             if (OperatingSystem.IsWindows() && shell == ShellKind.Bash)
             {
                 if (MsysDriveOnly().IsMatch(path)) path += "/";
-                else if (MsysTemp().IsMatch(path)) path = tempFolder + path[4..];
+                else if (MsysTemp().IsMatch(path)) path = Path.GetTempPath() + path[4..];
             }
             return ToolPaths.Resolve(path, workingFolder);
         }

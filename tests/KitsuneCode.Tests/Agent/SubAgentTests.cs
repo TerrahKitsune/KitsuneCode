@@ -384,6 +384,18 @@ public class SubAgentTests
     }
 
     [Fact]
+    public async Task A_sub_agents_environment_names_the_scratchpad_of_the_session_that_spawned_it()
+    {
+        using var rig = new Rig();
+        rig.Call(new { tasks = new[] { "t" } });
+        rig.Provider.Text("x").Text("all done");
+
+        await rig.Parent.RunAsync("go", Token);
+
+        Assert.Contains($"Scratchpad: {rig.Parent.ScratchDir} (temporary files for this session; not part of the project)", rig.Provider.Requests[1].SystemPrompt);
+    }
+
+    [Fact]
     public async Task A_sub_agent_that_repeats_a_call_past_the_refusal_ends_as_a_limit_and_the_task_says_so()
     {
         using var rig = new Rig();

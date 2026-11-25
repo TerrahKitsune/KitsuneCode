@@ -163,7 +163,7 @@ public static class SessionTools
                 return ToolResult.Error($"Started {id} but could not give it its task: {e.Message} Stop it with session_stop(end) or send it the task with session_send.");
             }
             var status = await control.StatusAsync(id, cancellationToken);
-            return new ToolResult($"Started session {id} (agent {status.Agent}, model {status.Model}) and sent it the prompt. Use session_wait to wait for it.");
+            return new ToolResult($"Started session {id} (agent {status.Agent}, model {status.Model}; scratchpad {Children.ScratchDir(id)}) and sent it the prompt. Use session_wait to wait for it.");
         }
     }
 
@@ -179,7 +179,7 @@ public static class SessionTools
                 var status = await Children.Control.StatusAsync(info.Id, cancellationToken);
                 string state = status.Live ? status.State : "ended";
                 string context = status.ContextPercent is { } p ? $", context {p:0}%" : "";
-                text.Append($"{info.Id}  {info.DisplayTitle}  agent {status.Agent}, model {status.Model}, {state}{context}\n");
+                text.Append($"{info.Id}  {info.DisplayTitle}  agent {status.Agent}, model {status.Model}, {state}{context}, scratchpad {Children.ScratchDir(info.Id)}\n");
                 if (status.Live)
                     foreach (var pending in await Children.Control.PendingAsync(info.Id, cancellationToken)) text.Append(PendingLine(pending)).Append('\n');
             }

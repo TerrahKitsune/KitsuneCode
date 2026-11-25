@@ -1,4 +1,5 @@
 using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Storage;
 
@@ -21,9 +22,12 @@ public interface IChildLauncher
 /// session started (decision 3), a child that has ended is started again by a send, and one a person has open is not
 /// touched. Tools call this; it calls <see cref="SessionControl"/>, the same API as the CLI.
 /// </summary>
-public sealed class ChildSessions(string callerId, Func<string> folder, SessionControl control, ISessionStore store, IChildLauncher launcher)
+public sealed class ChildSessions(string callerId, Func<string> folder, SessionControl control, ISessionStore store, IChildLauncher launcher, KitsunePaths paths)
 {
     public SessionControl Control => control;
+
+    /// <summary>The child's scratchpad, which its parent may read and write without asking.</summary>
+    public string ScratchDir(string childId) => paths.SessionScratchDir(childId);
 
     /// <summary>The child's stored session; refuses an id that is unknown or not one of this session's children.</summary>
     public SessionInfo Child(string id)

@@ -34,4 +34,6 @@ public sealed class ToolContext
     /// <summary>The session's log folder, for full outputs; every agent may read it.</summary>
     public required string SessionLogDir { get; init; }
     public required string CallId { get; init; }
+    /// <summary>The session's scratchpad, free to read and write like the working folder; null when the context has none.</summary>
+    public string? ScratchDir { get; init; }
 }

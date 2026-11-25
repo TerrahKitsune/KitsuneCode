@@ -223,7 +223,6 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         var env = new Dictionary<string, string?>();
         foreach (var name in server.EnvRemove) env[name] = null;
         env[ToolProcess.Variable] = "1";
-        foreach (var name in ToolProcess.TempVariables) env[name] = KitsuneCode.Core.Tools.BuiltIn.ToolPaths.TempFolder;
         foreach (var (name, value) in c.Env) env[name] = EnvReference.Expand(value);
         return new StdioClientTransport(new StdioClientTransportOptions
         {

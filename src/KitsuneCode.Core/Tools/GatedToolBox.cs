@@ -10,8 +10,9 @@ namespace KitsuneCode.Core.Tools;
 /// </summary>
 public sealed class GatedToolBox(
     AgentConfig agent, Func<IEnumerable<ITool>> available, SessionPermissions session, IPermissionPrompt prompt,
-    Func<CancellationToken, Task>? prepare = null, IReadOnlyList<string>? readableFolders = null) : ToolBox(available)
+    Func<CancellationToken, Task>? prepare = null, IReadOnlyList<string>? readableFolders = null, Func<string, bool>? childScratchpad = null) : ToolBox(available)
 {
+    readonly Func<string, bool>? _childScratchpad = childScratchpad;
     readonly AgentConfig _agent = agent;
     readonly SessionPermissions _session = session;
     readonly IPermissionPrompt _prompt = prompt;
@@ -72,6 +73,10 @@ public sealed class GatedToolBox(
         }
     }
 
+    /// <summary>Inside: the working folder, the session's scratchpad, and the scratchpad of a session this one started.</summary>
+    bool IsInside(string path, ToolContext context) =>
+        ToolPaths.IsInside(path, context.WorkingFolder) || (context.ScratchDir is { } scratch && ToolPaths.IsInside(path, scratch)) || (_childScratchpad?.Invoke(path) ?? false);
+
     // The session log folder and skill folders are readable, not writable, outside the working folder.
     static bool ReadsOnly(ITool tool) => tool is ReadTool or GlobTool or GrepTool or ListTool;
 
@@ -92,14 +97,14 @@ public sealed class GatedToolBox(
 
         string? workdir = tool is BashTool && ToolArgs.OptionalString(input, "workdir") is { } dir ? ResolveWorkdir(dir, context.WorkingFolder) : null;
         var scan = tool is BashTool bash && command is not null
-            ? BashPathGuard.Scan(command, context.WorkingFolder, ToolPaths.TempFolder, bash.Shell, workdir)
+            ? BashPathGuard.Scan(command, context.WorkingFolder, context.ScratchDir, bash.Shell, workdir)
             : BashPathScan.None;
         var outside = tool is IPathTool paths
             ? paths.Paths(input, context.WorkingFolder)
-                .Where(p => !ToolPaths.IsInside(p, context.WorkingFolder) && !ToolPaths.IsInside(p, ToolPaths.TempFolder)
+                .Where(p => !IsInside(p, context)
                     && !(ReadsOnly(tool) && (ToolPaths.IsInside(p, context.SessionLogDir) || _readableFolders.Any(f => ToolPaths.IsInside(p, f))))).ToList()
             : [.. scan.Outside];
-        if (workdir is not null && !ToolPaths.IsInside(workdir, context.WorkingFolder) && !ToolPaths.IsInside(workdir, ToolPaths.TempFolder) && !outside.Contains(workdir)) outside.Insert(0, workdir);
+        if (workdir is not null && !IsInside(workdir, context) && !outside.Contains(workdir)) outside.Insert(0, workdir);
         if (outside.Count > 0)
         {
             permission = PermissionRules.Stricter(permission, _agent.ExternalPaths);

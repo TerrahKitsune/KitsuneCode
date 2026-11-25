@@ -13,12 +13,11 @@ public class BashPathGuardExpressionTests
 
     // The children's commands, as stored (`find`, `sed`, `tr`, `grep` and `/tmp` files), working in the Desktop folder.
     [Theory]
-    [InlineData("""find "C:/Users/dev/Desktop" -type f \( -iname "*.png" -o -iname "*.jpg" \) -print > /tmp/image_files_raw.txt; wc -l < /tmp/image_files_raw.txt""")]
-    [InlineData("""grep -i "\.svg$" /tmp/image_files_raw.txt; for ext in jpe jfif; do n=$(grep -c -i "\.${ext}$" /tmp/image_files_raw.txt); echo "$ext: $n"; done""")]
-    [InlineData("""sed 's|/|\\|g' /tmp/image_files_raw.txt > /tmp/image_files_final.txt; wc -l < /tmp/image_files_final.txt; head -5 /tmp/image_files_final.txt""")]
-    [InlineData("""sed 's://:\\:g' /tmp/image_files_raw.txt > /tmp/image_files_final.txt; grep -c "/" /tmp/image_files_final.txt""")]
-    [InlineData("""tr '/' '\' < /tmp/image_files_raw.txt > /tmp/image_files_final.txt; grep -c "/" /tmp/image_files_final.txt""")]
-    [InlineData("""cd /tmp && pwd -W""")]
+    [InlineData("""find "C:/Users/dev/Desktop" -type f \( -iname "*.png" -o -iname "*.jpg" \) -print > ./image_files_raw.txt; wc -l < ./image_files_raw.txt""")]
+    [InlineData("""grep -i "\.svg$" ./image_files_raw.txt; for ext in jpe jfif; do n=$(grep -c -i "\.${ext}$" ./image_files_raw.txt); echo "$ext: $n"; done""")]
+    [InlineData("""sed 's|/|\\|g' ./image_files_raw.txt > ./image_files_final.txt; wc -l < ./image_files_final.txt; head -5 ./image_files_final.txt""")]
+    [InlineData("""sed 's://:\\:g' ./image_files_raw.txt > ./image_files_final.txt; grep -c "/" ./image_files_final.txt""")]
+    [InlineData("""tr '/' '\' < ./image_files_raw.txt > ./image_files_final.txt; grep -c "/" ./image_files_final.txt""")]
     [InlineData("""find "C:/Users/dev/Desktop" -type f \( -iname "*.ps1" -o -iname "*.js" \) | sort | wc -l""")]
     public void The_commands_the_children_ran_name_no_outside_path(string command)
     {
@@ -45,10 +44,10 @@ public class BashPathGuardExpressionTests
     [InlineData(""">>/tmp/x""")]
     [InlineData(""">"/tmp/x" """)]
     [InlineData("""--out="/tmp/x" """)]
-    public void Tmp_is_the_temp_folder_after_quotes_redirects_equals_and_a_short_flag(string argument)
+    public void Tmp_is_the_windows_temp_folder_and_outside_after_quotes_redirects_equals_and_a_short_flag(string argument)
     {
         OnlyOn.Windows();
-        Assert.Empty(Scan("tool " + argument).Outside);
+        Assert.Single(Scan("tool " + argument).Outside);
     }
 
     [Theory]
