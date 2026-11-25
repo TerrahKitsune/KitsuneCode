@@ -22,14 +22,14 @@ public class VisionTests
         using (var on = Harness("\"vision\": true,"))
         {
             on.Provider.LoadedVision = false;
-            using var session = on.NewSession("build", "local");
+            using var session = on.NewSession("build", "llama/local");
             await session.LoadedModelLookup;
             Assert.True(session.Vision);
             Assert.Equal("config", session.VisionSource);
         }
         using var off = Harness("\"vision\": false,");
         off.Provider.LoadedVision = true;
-        using var second = off.NewSession("build", "local");
+        using var second = off.NewSession("build", "llama/local");
         await second.LoadedModelLookup;
         Assert.False(second.Vision);
         Assert.Equal("config", second.VisionSource);
@@ -43,7 +43,7 @@ public class VisionTests
     {
         using var h = Harness();
         h.Provider.LoadedVision = server;
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.LoadedModelLookup;
 
         Assert.Equal(expected, session.Vision);
@@ -55,7 +55,7 @@ public class VisionTests
     {
         using var h = Harness();
         h.Provider.LookupFails = true;
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.LoadedModelLookup;
 
         Assert.False(session.Vision);
@@ -67,17 +67,17 @@ public class VisionTests
     {
         using var h = Harness();
         h.Provider.LoadedVision = false;
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.LoadedModelLookup;
         Assert.False(session.Vision);
 
-        session.SwitchModel("opus");
+        session.SwitchModel("anthropic/opus");
         await session.LoadedModelLookup;
         Assert.True(session.Vision);
         Assert.Equal("Anthropic", session.VisionSource);
 
         h.Provider.LoadedVision = true;
-        session.SwitchModel("local");
+        session.SwitchModel("llama/local");
         await session.LoadedModelLookup;
         Assert.True(session.Vision);
         Assert.Equal("server", session.VisionSource);
@@ -89,7 +89,7 @@ public class VisionTests
         using var h = Harness();
         h.Provider.LoadedVision = true;
         h.Provider.Text("ok");
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.RunAsync("hi", CancellationToken.None);
 
         Assert.True(h.Provider.Requests[0].Vision);

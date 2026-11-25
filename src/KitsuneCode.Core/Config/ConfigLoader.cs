@@ -20,7 +20,7 @@ public sealed class LoadedConfig(KitsunePaths paths, AppConfig app, McpConfig mc
 
     public ModelConfig Model(string name) =>
         App.Models.TryGetValue(name, out var model) ? model
-        : throw new ConfigException(Paths.ProvidersDir, "models", $"no model named '{name}' (models: {string.Join(", ", App.Models.Keys.Order())})");
+        : throw new ConfigException(Paths.ProvidersDir, "models", $"no model named '{name}' (models: {string.Join(", ", App.Models.Keys.Order())}).{App.FullNameHint(name)}");
 }
 
 /// <summary>A config problem, naming the file and, when known, the field.</summary>
@@ -117,12 +117,11 @@ public static class ConfigLoader
     }
 
     /// <summary>
-    /// Reads <c>providers\*.json|jsonc</c>: each file is a provider named after it, with its models. Model keys are unique across
-    /// the files; a clash names both.
+    /// Reads <c>providers\*.json|jsonc</c>: each file is a provider named after it, with its models. A model's name is <c>provider/key</c>, so
+    /// two files may use the same key.
     /// </summary>
     static void ReadProviders(KitsunePaths paths, AppConfig app)
     {
-        var owner = new Dictionary<string, string>();
         foreach (var file in ConfigFiles(paths.ProvidersDir))
         {
             string name = Path.GetFileNameWithoutExtension(file);
@@ -132,11 +131,9 @@ public static class ConfigLoader
             app.ProviderFiles[name] = file;
             foreach (var (key, model) in shape.Models)
             {
-                if (owner.TryGetValue(key, out var first))
-                    throw new ConfigException(file, $"models.{key}", $"the model key '{key}' is already used in {first}; keys are unique across provider files");
-                owner[key] = file;
                 model.Provider = name;
-                app.Models[key] = model;
+                model.Key = key;
+                app.Models[AppConfig.ModelName(name, key)] = model;
             }
         }
     }
@@ -210,7 +207,7 @@ public static class ConfigLoader
             string where = !app.Models.TryGetValue(defaultModel, out var model)
                 ? $"no file in {Path.GetDirectoryName(file)}{Path.DirectorySeparatorChar}providers defines it"
                 : $"it is disabled in {app.ProviderFiles[model.Provider]}";
-            throw new ConfigException(file, "defaults.model", $"the default model '{defaultModel}' is not available: {where}");
+            throw new ConfigException(file, "defaults.model", $"the default model '{defaultModel}' is not available: {where}.{app.FullNameHint(defaultModel)}");
         }
         if (app.Search is { } search)
         {
@@ -220,7 +217,7 @@ public static class ConfigLoader
                 throw new ConfigException(file, "search.apiKey", "is required, as a {env:NAME} or {file:path} reference");
         }
         if (app.TitleModel is { } titleModel && !app.Models.ContainsKey(titleModel))
-            throw new ConfigException(file, "titleModel", $"unknown model '{titleModel}'");
+            throw new ConfigException(file, "titleModel", $"unknown model '{titleModel}'.{app.FullNameHint(titleModel)}");
         if (app.Defaults.CompactAt is <= 0 or > 1)
             throw new ConfigException(file, "defaults.compactAt", "must be a share of the context window, above 0 and at most 1");
     }

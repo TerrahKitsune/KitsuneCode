@@ -140,7 +140,7 @@ sealed class SessionHarness : IDisposable
         Directory.CreateDirectory(Paths.ProvidersDir);
         File.WriteAllText(Path.Combine(Paths.ProvidersDir, "llama.json"), Llama);
         string first = File.ReadAllText(Paths.ConfigFile);
-        File.WriteAllText(Paths.ConfigFile, first.Replace("\"defaults\": { \"agent\": \"build\",", "\"defaults\": { \"agent\": \"build\", \"model\": \"local\","));
+        File.WriteAllText(Paths.ConfigFile, first.Replace("\"defaults\": { \"agent\": \"build\",", "\"defaults\": { \"agent\": \"build\", \"model\": \"llama/local\","));
         configure?.Invoke(Paths);
         Store = new SqliteSessionStore(Paths.Database);
         Folder = _dir.Combine("work");

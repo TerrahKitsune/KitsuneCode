@@ -55,18 +55,18 @@ public class OpencodeImportTests
         var store = new ProviderStore(paths);
         var provider = OpencodeImport.Parse(Example).Providers.Single();
 
-        var result = OpencodeImport.Apply(store, paths, provider, provider.Name, "{env:QWEN_KEY}", null, _ => null);
+        var result = OpencodeImport.Apply(store, provider, provider.Name, "{env:QWEN_KEY}", null);
 
         Assert.Equal(3, result.Added.Count);
         var app = ConfigLoader.Load(paths).App;
         Assert.Equal(ProviderType.Anthropic, app.Providers[provider.Name].Type);
         Assert.Equal("{env:QWEN_KEY}", app.Providers[provider.Name].ApiKey!.Reference);
-        Assert.True(app.Models["qwen4-max"].Vision);
-        Assert.Equal(393216, app.Models["auto"].MaxOutputTokens);
+        Assert.True(app.Models[$"{provider.Name}/qwen4-max"].Vision);
+        Assert.Equal(393216, app.Models[$"{provider.Name}/auto"].MaxOutputTokens);
         Assert.All(app.Models.Values, m => Assert.True(m.Disabled));
         Assert.Empty(app.AvailableModels); // none can be used until the user enables it
-        store.SetDisabled("qwen4-max", false);
-        Assert.Equal(["qwen4-max"], ConfigLoader.Load(paths).App.AvailableModels);
+        store.SetDisabled($"{provider.Name}/qwen4-max", false);
+        Assert.Equal([$"{provider.Name}/qwen4-max"], ConfigLoader.Load(paths).App.AvailableModels);
         foreach (var file in Directory.GetFiles(dir.Path, "*", SearchOption.AllDirectories))
             Assert.DoesNotContain(Placeholder, File.ReadAllText(file));
     }
@@ -94,13 +94,13 @@ public class OpencodeImportTests
         var provider = Assert.Single(plan.Providers);
         Assert.Equal(ProviderType.Anthropic, provider.Type);
         Assert.Equal(3, provider.Models.Count);
-        var result = OpencodeImport.Apply(new ProviderStore(paths), paths, provider, provider.Name, "{env:QWEN_KEY}", null, _ => null);
+        var result = OpencodeImport.Apply(new ProviderStore(paths), provider, provider.Name, "{env:QWEN_KEY}", null);
         Assert.Equal(3, result.Added.Count);
         var app = ConfigLoader.Load(paths).App;
         Assert.All(app.Models.Values, m => Assert.True(m.Disabled));
-        Assert.Equal(262144, app.Models["qwen4-max"].MaxOutputTokens);
-        Assert.True(app.Models["qwen4-max"].Vision);
-        Assert.Null(app.Models["glm-5.3-real"].Vision);
+        Assert.Equal(262144, app.Models[$"{provider.Name}/qwen4-max"].MaxOutputTokens);
+        Assert.True(app.Models[$"{provider.Name}/qwen4-max"].Vision);
+        Assert.Null(app.Models[$"{provider.Name}/glm-5.3-real"].Vision);
         foreach (var file in Directory.GetFiles(paths.Root, "*", SearchOption.AllDirectories))
             Assert.DoesNotContain("YOUR_API_KEY", File.ReadAllText(file));
     }
@@ -111,7 +111,7 @@ public class OpencodeImportTests
         var paths = new KitsunePaths(dir.Path);
         var provider = OpencodeImport.Parse(Example).Providers.Single();
 
-        OpencodeImport.Apply(new ProviderStore(paths), paths, provider, "qwen", null, "sk-real-key-1", _ => null);
+        OpencodeImport.Apply(new ProviderStore(paths), provider, "qwen", null, "sk-real-key-1");
 
         Assert.Equal("sk-real-key-1", File.ReadAllText(dir.Combine("providers", "qwen.key")));
         Assert.DoesNotContain("sk-real-key-1", File.ReadAllText(dir.Combine("providers", "qwen.json")));
@@ -158,40 +158,30 @@ public class OpencodeImportTests
         string before = File.ReadAllText(dir.Combine("providers", "qwen.json"));
         var provider = OpencodeImport.Parse(Example).Providers.Single();
 
-        var e = Assert.Throws<ProviderStoreException>(() => OpencodeImport.Apply(new ProviderStore(paths), paths, provider, "qwen", null, null, _ => null));
+        var e = Assert.Throws<ProviderStoreException>(() => OpencodeImport.Apply(new ProviderStore(paths), provider, "qwen", null, null));
 
         Assert.Contains("exists already", e.Message);
         Assert.Equal(before, File.ReadAllText(dir.Combine("providers", "qwen.json")));
     }
 
     [Fact]
-    public void A_model_key_that_exists_is_renamed_or_skipped_as_asked()
+    public void Imported_models_are_named_by_their_provider_and_a_key_another_provider_has_is_no_clash()
     {
         using var dir = new TempDir();
         var paths = new KitsunePaths(dir.Path);
         var store = new ProviderStore(paths);
         store.AddProvider("mine", ProviderType.OpenAI, "http://mine/v1", null, null);
         store.AddModel("mine", "auto", new ModelEntry("mine-auto"));
-        store.AddModel("mine", "qwen4-max", new ModelEntry("mine-max"));
         var provider = OpencodeImport.Parse(Example).Providers.Single();
-        var asked = new List<string>();
 
-        var result = OpencodeImport.Apply(store, paths, provider, "qwen", null, null, taken =>
-        {
-            asked.Add(taken);
-            return taken == "auto" ? "qwen-auto" : null; // rename one, skip the other
-        });
+        var result = OpencodeImport.Apply(store, provider, "qwen", null, null);
 
-        Assert.Equal(["auto", "qwen4-max"], asked.Order());
-        Assert.Equal(["glm-5.3-real", "qwen-auto"], result.Added.Order());
-        Assert.Equal(["qwen4-max"], result.Skipped);
+        Assert.Equal(["auto", "glm-5.3-real", "qwen4-max"], result.Added.Order());
         var app = ConfigLoader.Load(paths).App;
-        Assert.Equal("mine-auto", app.Models["auto"].Id); // the existing model is untouched
-        Assert.Equal("auto", app.Models["qwen-auto"].Id);
-        Assert.Equal("qwen", app.Models["qwen-auto"].Provider);
-        Assert.Equal("mine-max", app.Models["qwen4-max"].Id);
+        Assert.Equal("mine-auto", app.Models["mine/auto"].Id); // the existing model is untouched
+        Assert.Equal("auto", app.Models["qwen/auto"].Id);
+        Assert.Equal("qwen", app.Models["qwen/auto"].Provider);
     }
-
 
     [Fact]
     public void A_model_added_by_hand_stays_enabled_unlike_an_imported_one()
@@ -201,27 +191,9 @@ public class OpencodeImportTests
         var store = new ProviderStore(paths);
         store.AddProvider("p", ProviderType.OpenAI, "http://p/v1", null, null);
         store.AddModel("p", "picked", new ModelEntry("picked"));
-        Assert.Equal(["picked"], ConfigLoader.Load(paths).App.AvailableModels);
+        Assert.Equal(["p/picked"], ConfigLoader.Load(paths).App.AvailableModels);
         Assert.DoesNotContain("disabled", File.ReadAllText(dir.Combine("providers", "p.json")));
     }
-    [Fact]
-    public void A_renamed_key_that_is_taken_too_is_asked_again()
-    {
-        using var dir = new TempDir();
-        var paths = new KitsunePaths(dir.Path);
-        var store = new ProviderStore(paths);
-        store.AddProvider("mine", ProviderType.OpenAI, "http://mine/v1", null, null);
-        store.AddModel("mine", "auto", new ModelEntry("a"));
-        store.AddModel("mine", "other", new ModelEntry("b"));
-        var provider = OpencodeImport.Parse(Example).Providers.Single();
-        var answers = new Queue<string>(["other", "free"]);
-
-        var result = OpencodeImport.Apply(store, paths, provider, "qwen", null, null, _ => answers.Dequeue());
-
-        Assert.Contains("free", result.Added);
-        Assert.Empty(answers);
-    }
-
     [Fact]
     public void A_provider_kc_does_not_speak_is_skipped_even_when_it_has_no_base_url()
     {

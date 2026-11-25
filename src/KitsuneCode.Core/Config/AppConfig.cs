@@ -8,15 +8,28 @@ public sealed class AppConfig
 {
     /// <summary>The providers, read from <c>providers\*.json</c> (the file's name is the provider's name); never from this file.</summary>
     [JsonIgnore] public Dictionary<string, ProviderConfig> Providers { get; set; } = [];
-    /// <summary>Every model of every provider file by its key (unique across the files), disabled ones included.</summary>
+    /// <summary>Every model of every provider file by its name, <c>provider/key</c> (the key is unique within its file), disabled ones included.</summary>
     [JsonIgnore] public Dictionary<string, ModelConfig> Models { get; set; } = [];
     /// <summary>The file each provider was read from, by provider name.</summary>
     [JsonIgnore] public Dictionary<string, string> ProviderFiles { get; set; } = [];
 
+    /// <summary>A model's name: the provider's name, <c>/</c>, and the key it has in that provider's file (which may itself contain <c>/</c>).</summary>
+    public static string ModelName(string provider, string key) => $"{provider}/{key}";
+
+    /// <summary>The names to use for a name that is only a key some provider has, as a sentence to add to an error; empty when no provider has it.</summary>
+    public string FullNameHint(string name)
+    {
+        var full = Models.Where(m => m.Value.Key == name).Select(m => m.Key).Order(StringComparer.Ordinal).ToList();
+        return full.Count == 0 ? "" : $" A model is named provider/key; use {string.Join(" or ", full)}.";
+    }
+
+    /// <summary>Whether the name starts with the name of a provider, as a full name does.</summary>
+    public bool NamesProvider(string name) => name.IndexOf('/') is > 0 and var slash && Providers.ContainsKey(name[..slash]);
+
     /// <summary>Whether the model exists and is not disabled.</summary>
     public bool IsAvailable(string model) => Models.TryGetValue(model, out var m) && !m.Disabled;
 
-    /// <summary>The keys of the models that can be used.</summary>
+    /// <summary>The names of the models that can be used.</summary>
     public IEnumerable<string> AvailableModels => Models.Where(m => !m.Value.Disabled).Select(m => m.Key).Order(StringComparer.Ordinal);
 
     /// <summary>The default model: the configured one, else the first available; null when there is none.</summary>
@@ -56,6 +69,8 @@ public sealed class ModelConfig
 {
     /// <summary>The provider's name, the name of the file the model is in; not written in the provider files.</summary>
     public string Provider { get; set; } = "";
+    /// <summary>The key the model has in its provider's file; not written there.</summary>
+    [JsonIgnore] public string Key { get; set; } = "";
     public string Id { get; set; } = "";
     /// <summary>The model's own name for the environment block, first in the name order; llama.cpp then asks the server, Anthropic uses the id.</summary>
     public string? Name { get; set; }

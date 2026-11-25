@@ -131,7 +131,7 @@ public static class SessionTools
             if (agent is { Length: > 0 } && !config.Agents.ContainsKey(agent))
                 throw new ToolArgumentException($"No agent named '{agent}'. Agents: {string.Join(", ", config.Agents.Keys.Order(StringComparer.Ordinal))}.");
             if (model is { Length: > 0 } && !allowed.Contains(model))
-                throw new ToolArgumentException($"Model '{model}' is not one this agent may use for a child. Models: {string.Join(", ", allowed)}.");
+                throw new ToolArgumentException($"Model '{model}' is not one this agent may use for a child. Models: {string.Join(", ", allowed)}.{config.App.FullNameHint(model)}");
             if (string.IsNullOrWhiteSpace(effort)) return;
             string modelName = model is { Length: > 0 } ? model : ownModel;
             var levels = config.App.Models[modelName].ReasoningLevels?.Names ?? detected(modelName).Levels;

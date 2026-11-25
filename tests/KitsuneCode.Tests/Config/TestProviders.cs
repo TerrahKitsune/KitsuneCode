@@ -10,6 +10,6 @@ static class TestProviders
         var store = new ProviderStore(paths);
         store.AddProvider("llama", ProviderType.OpenAI, "http://127.0.0.1:1/v1", null, null);
         store.AddModel("llama", "local", new ModelEntry("local", ContextWindow: 131072, ReasoningLevels: ["low", "medium", "high"], ReasoningEffort: "low"));
-        store.SetDefaultModel("local");
+        store.SetDefaultModel("llama/local");
     }
 }

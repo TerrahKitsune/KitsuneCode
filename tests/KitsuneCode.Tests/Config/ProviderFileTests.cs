@@ -24,32 +24,49 @@ public class ProviderFileTests
         using var dir = new TempDir();
         dir.File("providers/llama.jsonc", Llama);
         dir.File("providers/cloud.json", Cloud);
-        dir.File("config.json", """{ "defaults": { "model": "local" } }""");
+        dir.File("config.json", """{ "defaults": { "model": "llama/local" } }""");
 
         var app = ConfigLoader.Load(Home(dir)).App;
 
         Assert.Equal(["cloud", "llama"], app.Providers.Keys.Order());
-        Assert.Equal("llama", app.Models["local"].Provider);
-        Assert.Equal("cloud", app.Models["qwen"].Provider);
-        Assert.True(app.Models["big"].Disabled);
-        Assert.False(app.IsAvailable("big"));
-        Assert.True(app.IsAvailable("qwen"));
-        Assert.Equal(["local", "qwen"], app.AvailableModels);
+        Assert.Equal("llama", app.Models["llama/local"].Provider);
+        Assert.Equal("cloud", app.Models["cloud/qwen"].Provider);
+        Assert.True(app.Models["llama/big"].Disabled);
+        Assert.False(app.IsAvailable("llama/big"));
+        Assert.True(app.IsAvailable("cloud/qwen"));
+        Assert.Equal(["cloud/qwen", "llama/local"], app.AvailableModels);
         Assert.EndsWith("llama.jsonc", app.ProviderFiles["llama"]);
     }
 
     [Fact]
-    public void A_model_key_used_in_two_files_is_a_config_error_naming_both()
+    public void The_same_key_in_two_files_loads_as_two_models_named_by_their_providers_and_a_key_with_a_slash_resolves_by_its_full_name()
+    {
+        using var dir = new TempDir();
+        dir.File("providers/a.json", """{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "x" }, "team/x": { "id": "t" } } }""");
+        dir.File("providers/b.json", """{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "y" } } }""");
+
+        var config = ConfigLoader.Load(Home(dir));
+
+        Assert.Equal(["a/m", "a/team/x", "b/m"], config.App.AvailableModels);
+        Assert.Equal(("a", "m", "x"), (config.Model("a/m").Provider, config.Model("a/m").Key, config.Model("a/m").Id));
+        Assert.Equal("y", config.Model("b/m").Id);
+        Assert.Equal(("a", "team/x"), (config.Model("a/team/x").Provider, config.Model("a/team/x").Key));
+    }
+
+    [Fact]
+    public void A_name_without_a_provider_is_refused_and_the_error_names_the_full_names_that_have_that_key()
     {
         using var dir = new TempDir();
         dir.File("providers/a.json", """{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "x" } } }""");
         dir.File("providers/b.json", """{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "y" } } }""");
+        var config = ConfigLoader.Load(Home(dir));
 
-        var e = Assert.Throws<ConfigException>(() => ConfigLoader.Load(Home(dir)));
-
-        Assert.Contains("a.json", e.Message);
-        Assert.Contains("b.json", e.Message);
-        Assert.Contains("'m'", e.Message);
+        var e = Assert.Throws<ConfigException>(() => config.Model("m"));
+        Assert.Contains("no model named 'm'", e.Message);
+        Assert.Contains("use a/m or b/m", e.Message);
+        Assert.DoesNotContain("use", Assert.Throws<ConfigException>(() => config.Model("nothing")).Message.Replace("no model named", ""));
+        Assert.False(config.App.IsAvailable("m"));
+        Assert.True(config.App.IsAvailable("b/m"));
     }
 
     [Fact]
@@ -57,17 +74,17 @@ public class ProviderFileTests
     {
         using var disabled = new TempDir();
         disabled.File("providers/llama.json", Llama);
-        disabled.File("config.json", """{ "defaults": { "model": "big" } }""");
+        disabled.File("config.json", """{ "defaults": { "model": "llama/big" } }""");
         var e = Assert.Throws<ConfigException>(() => ConfigLoader.Load(Home(disabled)));
-        Assert.Contains("'big'", e.Message);
+        Assert.Contains("'llama/big'", e.Message);
         Assert.Contains("disabled", e.Message);
         Assert.Contains("llama.json", e.Message);
 
         using var missing = new TempDir();
         missing.File("providers/llama.json", Llama);
-        missing.File("config.json", """{ "defaults": { "model": "ghost" } }""");
+        missing.File("config.json", """{ "defaults": { "model": "llama/ghost" } }""");
         var gone = Assert.Throws<ConfigException>(() => ConfigLoader.Load(Home(missing)));
-        Assert.Contains("'ghost'", gone.Message);
+        Assert.Contains("'llama/ghost'", gone.Message);
     }
 
     // ---- the old shape
@@ -106,7 +123,7 @@ public class ProviderFileTests
     {
         dir.File("providers/llama.json", Llama.Replace("// hand-written\n", ""));
         dir.File("providers/cloud.json", Cloud);
-        dir.File("config.json", """{ "defaults": { "model": "local" } }""");
+        dir.File("config.json", """{ "defaults": { "model": "llama/local" } }""");
         return Home(dir);
     }
 
@@ -119,19 +136,19 @@ public class ProviderFileTests
 
         store.AddModel("cloud", "qwen-plus", new ModelEntry("qwen-plus", ContextWindow: 8000, ReasoningLevels: ["low", "high"], ReasoningEffort: "low"));
         var app = ConfigLoader.Load(paths).App;
-        Assert.Equal(8000, app.Models["qwen-plus"].ContextWindow);
-        Assert.Equal("cloud", app.Models["qwen-plus"].Provider);
-        Assert.Null(app.Models["qwen-plus"].Vision); // what nothing was told about stays unset
+        Assert.Equal(8000, app.Models["cloud/qwen-plus"].ContextWindow);
+        Assert.Equal("cloud", app.Models["cloud/qwen-plus"].Provider);
+        Assert.Null(app.Models["cloud/qwen-plus"].Vision); // what nothing was told about stays unset
         Assert.Contains("\n  ", File.ReadAllText(dir.Combine("providers", "cloud.json"))); // indented
 
-        store.SetDisabled("qwen", true);
-        Assert.False(ConfigLoader.Load(paths).App.IsAvailable("qwen"));
-        store.SetDisabled("qwen", false);
-        Assert.True(ConfigLoader.Load(paths).App.IsAvailable("qwen"));
+        store.SetDisabled("cloud/qwen", true);
+        Assert.False(ConfigLoader.Load(paths).App.IsAvailable("cloud/qwen"));
+        store.SetDisabled("cloud/qwen", false);
+        Assert.True(ConfigLoader.Load(paths).App.IsAvailable("cloud/qwen"));
         Assert.DoesNotContain("disabled", File.ReadAllText(dir.Combine("providers", "cloud.json")));
 
-        store.RemoveModel("qwen-plus");
-        Assert.False(ConfigLoader.Load(paths).App.Models.ContainsKey("qwen-plus"));
+        store.RemoveModel("cloud/qwen-plus");
+        Assert.False(ConfigLoader.Load(paths).App.Models.ContainsKey("cloud/qwen-plus"));
 
         store.AddProvider("anth", ProviderType.Anthropic, "", "{env:ANTHROPIC_API_KEY}", null);
         Assert.Equal(ProviderType.Anthropic, ConfigLoader.Load(paths).App.Providers["anth"].Type);
@@ -139,8 +156,8 @@ public class ProviderFileTests
         Assert.False(File.Exists(dir.Combine("providers", "anth.json")));
 
         store.AddModel("cloud", "other", new ModelEntry("o"));
-        store.SetDefaultModel("other");
-        Assert.Equal("other", ConfigLoader.Load(paths).App.Defaults.Model);
+        store.SetDefaultModel("cloud/other");
+        Assert.Equal("cloud/other", ConfigLoader.Load(paths).App.Defaults.Model);
     }
 
     [Fact]
@@ -148,9 +165,9 @@ public class ProviderFileTests
     {
         using var dir = new TempDir();
         var store = new ProviderStore(Managed(dir));
-        var clash = Assert.Throws<ProviderStoreException>(() => store.AddModel("cloud", "local", new ModelEntry("x"))).Message;
-        Assert.Contains("keys are unique", clash);
-        Assert.Contains("llama.json", clash); // names where the key is already used
+        var clash = Assert.Throws<ProviderStoreException>(() => store.AddModel("cloud", "qwen", new ModelEntry("x"))).Message;
+        Assert.Equal("The model key 'qwen' is already used in cloud.json.", clash);
+        store.AddModel("cloud", "local", new ModelEntry("x")); // another provider has a "local": only the same file counts
         Assert.Throws<ProviderStoreException>(() => store.AddProvider("bad name", ProviderType.OpenAI, "http://x", null, null));
         Assert.Contains("exists already", Assert.Throws<ProviderStoreException>(() => store.AddProvider("cloud", ProviderType.OpenAI, "http://x", null, null)).Message);
     }
@@ -161,21 +178,21 @@ public class ProviderFileTests
         using var dir = new TempDir();
         dir.File("providers/hand.jsonc", Llama);
         dir.File("providers/cloud.json", Cloud);
-        dir.File("config.jsonc", "// mine\n{ \"defaults\": { \"model\": \"qwen\" } }");
+        dir.File("config.jsonc", "// mine\n{ \"defaults\": { \"model\": \"cloud/qwen\" } }");
         var paths = Home(dir);
         var store = new ProviderStore(paths);
         string before = File.ReadAllText(dir.Combine("providers", "hand.jsonc"));
         const string Refused = "hand.jsonc has comments: edit it by hand, or rename it to .json to manage it here";
 
         Assert.Equal(Refused, Assert.Throws<ProviderStoreException>(() => store.AddModel("hand", "new", new ModelEntry("n"))).Message);
-        Assert.Equal(Refused, Assert.Throws<ProviderStoreException>(() => store.RemoveModel("local")).Message);
-        Assert.Equal(Refused, Assert.Throws<ProviderStoreException>(() => store.SetDisabled("local", true)).Message);
-        Assert.Equal(Refused, Assert.Throws<ProviderStoreException>(() => store.SetDisabled("big", false)).Message);
+        Assert.Equal(Refused, Assert.Throws<ProviderStoreException>(() => store.RemoveModel("hand/local")).Message);
+        Assert.Equal(Refused, Assert.Throws<ProviderStoreException>(() => store.SetDisabled("hand/local", true)).Message);
+        Assert.Equal(Refused, Assert.Throws<ProviderStoreException>(() => store.SetDisabled("hand/big", false)).Message);
         Assert.Equal(Refused, Assert.Throws<ProviderStoreException>(() => store.RemoveProvider("hand")).Message);
-        Assert.Contains("config.jsonc has comments", Assert.Throws<ProviderStoreException>(() => store.SetDefaultModel("qwen")).Message);
+        Assert.Contains("config.jsonc has comments", Assert.Throws<ProviderStoreException>(() => store.SetDefaultModel("cloud/qwen")).Message);
 
         Assert.Equal(before, File.ReadAllText(dir.Combine("providers", "hand.jsonc")));
-        Assert.Equal("// mine\n{ \"defaults\": { \"model\": \"qwen\" } }", File.ReadAllText(dir.Combine("config.jsonc")));
+        Assert.Equal("// mine\n{ \"defaults\": { \"model\": \"cloud/qwen\" } }", File.ReadAllText(dir.Combine("config.jsonc")));
         Assert.Equal(["cloud.json", "hand.jsonc"], Directory.GetFiles(dir.Combine("providers")).Select(Path.GetFileName).Order());
     }
 
@@ -184,11 +201,11 @@ public class ProviderFileTests
     {
         using var dir = new TempDir();
         var paths = Managed(dir);
-        File.WriteAllText(paths.ConfigFile, """{ "defaults": { "model": "local" }, "titleModel": "qwen" }""");
+        File.WriteAllText(paths.ConfigFile, """{ "defaults": { "model": "llama/local" }, "titleModel": "cloud/qwen" }""");
         var store = new ProviderStore(paths);
 
-        Assert.Contains("title model", Assert.Throws<ProviderStoreException>(() => store.RemoveModel("qwen")).Message);
-        Assert.Contains("title model", Assert.Throws<ProviderStoreException>(() => store.SetDisabled("qwen", true)).Message);
+        Assert.Contains("title model", Assert.Throws<ProviderStoreException>(() => store.RemoveModel("cloud/qwen")).Message);
+        Assert.Contains("title model", Assert.Throws<ProviderStoreException>(() => store.SetDisabled("cloud/qwen", true)).Message);
         Assert.Contains("title model", Assert.Throws<ProviderStoreException>(() => store.RemoveProvider("cloud")).Message);
         ConfigLoader.Load(paths); // still loads
     }
@@ -213,14 +230,14 @@ public class ProviderFileTests
         using var dir = new TempDir();
         var store = new ProviderStore(Managed(dir));
 
-        Assert.Contains("default model", Assert.Throws<ProviderStoreException>(() => store.RemoveModel("local")).Message);
-        Assert.Contains("default model", Assert.Throws<ProviderStoreException>(() => store.SetDisabled("local", true)).Message);
+        Assert.Contains("default model", Assert.Throws<ProviderStoreException>(() => store.RemoveModel("llama/local")).Message);
+        Assert.Contains("default model", Assert.Throws<ProviderStoreException>(() => store.SetDisabled("llama/local", true)).Message);
         Assert.Contains("default model", Assert.Throws<ProviderStoreException>(() => store.RemoveProvider("llama")).Message);
         // any other model may go, even one an agent names
-        store.SetDisabled("qwen", true);
-        store.RemoveModel("qwen");
+        store.SetDisabled("cloud/qwen", true);
+        store.RemoveModel("cloud/qwen");
         store.RemoveProvider("cloud");
-        Assert.True(ConfigLoader.Load(Home(dir)).App.IsAvailable("local"));
+        Assert.True(ConfigLoader.Load(Home(dir)).App.IsAvailable("llama/local"));
     }
 
     // ---- pasted keys
@@ -289,8 +306,8 @@ public class ProviderFileTests
         TestProviders.Bootstrap(paths);
 
         var app = ConfigLoader.Load(paths).App;
-        Assert.Equal("local", app.DefaultModelName);
-        Assert.Equal("local", app.Defaults.Model);
-        Assert.Equal(["local"], app.AvailableModels);
+        Assert.Equal("llama/local", app.DefaultModelName);
+        Assert.Equal("llama/local", app.Defaults.Model);
+        Assert.Equal(["llama/local"], app.AvailableModels);
     }
 }

@@ -104,8 +104,8 @@ public sealed partial class ProviderStore(KitsunePaths paths)
         if (!app.ProviderFiles.TryGetValue(provider, out var file)) throw new ProviderStoreException($"No provider named '{provider}'.");
         ManagedFile(file);
         if (string.IsNullOrWhiteSpace(key)) throw new ProviderStoreException("A model needs a key.");
-        if (app.Models.TryGetValue(key, out var taken))
-            throw new ProviderStoreException($"The model key '{key}' is used in {Path.GetFileName(app.ProviderFiles[taken.Provider])}; keys are unique across providers.");
+        if (app.Models.ContainsKey(AppConfig.ModelName(provider, key)))
+            throw new ProviderStoreException($"The model key '{key}' is already used in {Path.GetFileName(file)}.");
         if (string.IsNullOrWhiteSpace(entry.Id)) throw new ProviderStoreException("A model needs an id.");
         var node = new JsonObject { ["id"] = entry.Id };
         if (entry.Name is { Length: > 0 }) node["name"] = entry.Name;
@@ -121,44 +121,45 @@ public sealed partial class ProviderStore(KitsunePaths paths)
         Write(file, root);
     }
 
-    public void RemoveModel(string key)
+    /// <param name="name">The model's name, <c>provider/key</c>.</param>
+    public void RemoveModel(string name)
     {
         var app = Current.App;
-        var model = Find(app, key);
-        NotTheDefault(app, key, "removed");
+        var model = Find(app, name);
+        NotTheDefault(app, name, "removed");
         string file = ManagedFile(app.ProviderFiles[model.Provider]);
         var root = Read(file);
-        (root["models"] as JsonObject)?.Remove(key);
+        (root["models"] as JsonObject)?.Remove(model.Key);
         Write(file, root);
     }
 
-    public void SetDisabled(string key, bool disabled)
+    public void SetDisabled(string name, bool disabled)
     {
         var app = Current.App;
-        var model = Find(app, key);
-        if (disabled) NotTheDefault(app, key, "disabled");
+        var model = Find(app, name);
+        if (disabled) NotTheDefault(app, name, "disabled");
         string file = ManagedFile(app.ProviderFiles[model.Provider]);
         var root = Read(file);
-        var entry = (JsonObject)root["models"]![key]!;
+        var entry = (JsonObject)root["models"]![model.Key]!;
         if (disabled) entry["disabled"] = true;
         else entry.Remove("disabled");
         Write(file, root);
     }
 
     /// <summary>Sets <c>defaults.model</c> in <c>config.json</c> (kc's file); a <c>.jsonc</c> config is the user's and is refused.</summary>
-    public void SetDefaultModel(string key)
+    public void SetDefaultModel(string name)
     {
         var app = Current.App;
-        if (!app.IsAvailable(key)) throw new ProviderStoreException($"'{key}' is not an available model.");
+        if (!app.IsAvailable(name)) throw new ProviderStoreException($"'{name}' is not an available model.{app.FullNameHint(name)}");
         string file = ManagedFile(KitsunePaths.Existing(paths.Root, "config") ?? Path.Combine(paths.Root, "config.json"));
         var root = File.Exists(file) ? Read(file) : new JsonObject();
         if (root["defaults"] is not JsonObject defaults) root["defaults"] = defaults = new JsonObject();
-        defaults["model"] = key;
+        defaults["model"] = name;
         Write(file, root);
     }
 
-    static ModelConfig Find(AppConfig app, string key) =>
-        app.Models.TryGetValue(key, out var model) ? model : throw new ProviderStoreException($"No model with the key '{key}'.");
+    static ModelConfig Find(AppConfig app, string name) =>
+        app.Models.TryGetValue(name, out var model) ? model : throw new ProviderStoreException($"No model named '{name}'.{app.FullNameHint(name)}");
 
     static JsonObject Read(string file) =>
         JsonNode.Parse(File.ReadAllText(file), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject

@@ -74,7 +74,7 @@ public class ControlTests
 
         var idle = await live.Control.StatusAsync(live.Id, Timeout);
         Assert.Equal((true, SessionStatus.Idle, Environment.ProcessId), (idle.Live, idle.State, idle.Pid));
-        Assert.Equal(("build", "local"), (idle.Agent, idle.Model));
+        Assert.Equal(("build", "llama/local"), (idle.Agent, idle.Model));
         Assert.Equal(h.Folder, idle.Folder);
 
         live.Controller.Execute(new SendMessage("go"));

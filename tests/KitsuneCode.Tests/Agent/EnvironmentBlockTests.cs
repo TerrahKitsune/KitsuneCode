@@ -99,9 +99,9 @@ public class EnvironmentBlockTests
                 """);
         });
         h.Provider.Text("a").Text("b");
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.RunAsync("x", CancellationToken.None);
-        session.SwitchModel("opus");
+        session.SwitchModel("anthropic/opus");
         await session.RunAsync("y", CancellationToken.None);
 
         Assert.Contains("\nModel: You are Qwen 3.8 27B, running on llama.cpp.\nGit: ", h.Provider.Requests[0].SystemPrompt);
@@ -122,7 +122,7 @@ public class EnvironmentBlockTests
     {
         using var h = Unnamed("Qwen3.8-27B-UD-Q4_K_M");
         h.Provider.Text("a");
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.RunAsync("x", CancellationToken.None);
 
         Assert.Contains("\nModel: You are Qwen3.8-27B-UD-Q4_K_M, running on llama.cpp.\nGit: ", h.Provider.Requests[0].SystemPrompt);
@@ -133,7 +133,7 @@ public class EnvironmentBlockTests
     {
         using var h = new SessionHarness(paths => SessionHarness.EditLlama(paths, text => text.Replace("\"id\": \"local\",", "\"id\": \"local\", \"name\": \"Qwen 3.8 27B\", \"vision\": false,")));
         h.Provider.LoadedModel = "Server-Model";
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
 
         Assert.Contains("Model: You are Qwen 3.8 27B, running on llama.cpp.", session.Environment);
         Assert.Equal(0, h.Provider.Lookups);
@@ -146,7 +146,7 @@ public class EnvironmentBlockTests
     {
         using var h = Unnamed(null, lookupFails);
         h.Provider.Text("a");
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.RunAsync("x", CancellationToken.None);
 
         Assert.Contains("\nModel: unspecified model, running on llama.cpp.\nGit: ", h.Provider.Requests[0].SystemPrompt);
@@ -160,7 +160,7 @@ public class EnvironmentBlockTests
         var release = new TaskCompletionSource();
         h.Provider.LookupWait = release.Task;
         h.Provider.Text("a");
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
 
         Assert.Contains("unspecified model", session.Environment);
         release.SetResult();
@@ -172,7 +172,7 @@ public class EnvironmentBlockTests
         var release2 = new TaskCompletionSource();
         h2.Provider.LookupWait = release2.Task;
         h2.Provider.Text("a");
-        using var second = h2.NewSession("build", "local");
+        using var second = h2.NewSession("build", "llama/local");
         var run = second.RunAsync("x", CancellationToken.None);
         release2.SetResult();
         await run;
@@ -184,7 +184,7 @@ public class EnvironmentBlockTests
     {
         using var h = Unnamed(null, lookupFails: true);
         h.Provider.Text("a").Text("b");
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.RunAsync("x", CancellationToken.None);
         session.SwitchAgent("build");
         session.RefreshEnvironment();
@@ -195,7 +195,7 @@ public class EnvironmentBlockTests
         Assert.Equal(1, h.Provider.Lookups);
         Assert.Contains("unspecified model", h.Provider.Requests[1].SystemPrompt);
 
-        session.SwitchModel("other");
+        session.SwitchModel("llama/other");
         await session.LoadedModelLookup;
         Assert.Equal(2, h.Provider.Lookups);
         Assert.Contains("You are Late-Model, running on llama.cpp.", session.Environment);

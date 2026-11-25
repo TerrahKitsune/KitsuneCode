@@ -52,7 +52,7 @@ public class HookTests
         var call = h.Store.Messages(session.Id)[1].ToolCalls.Single();
         Assert.Equal(("not now", Core.Conversation.ToolStatus.Denied, true), (call.Output, call.Status, call.HookChanged));
         var input = JsonNode.Parse(File.ReadAllText(Input(h, "pre")))!;
-        Assert.Equal(("PreToolUse", "echo", "hi", "call-1", "hooked", "local"), ((string?)input["hook_event_name"], (string?)input["tool_name"],
+        Assert.Equal(("PreToolUse", "echo", "hi", "call-1", "hooked", "llama/local"), ((string?)input["hook_event_name"], (string?)input["tool_name"],
             (string?)input["tool_input"]!["text"], (string?)input["tool_use_id"], (string?)input["agent"], (string?)input["model"]));
         Assert.Equal(session.Id, (string?)input["session_id"]);
         Assert.Equal(h.Folder, (string?)input["cwd"]);

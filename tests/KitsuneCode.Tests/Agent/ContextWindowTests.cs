@@ -18,18 +18,18 @@ public class ContextWindowTests
         using var served = Unconfigured();
         served.Provider.LoadedContext = 65536;
         served.Provider.LoadedSlots = 2;
-        using var session = served.NewSession("build", "local");
+        using var session = served.NewSession("build", "llama/local");
         await session.LoadedModelLookup;
         Assert.Equal((65536, 2), (session.ContextWindow, session.ServerSlots));
 
         using var silent = Unconfigured();
-        using var unknown = silent.NewSession("build", "local");
+        using var unknown = silent.NewSession("build", "llama/local");
         await unknown.LoadedModelLookup;
         Assert.Equal((null, null), (unknown.ContextWindow, unknown.ServerSlots));
 
         using var configured = new SessionHarness();
         configured.Provider.LoadedContext = 65536;
-        using var explicitly = configured.NewSession("build", "local");
+        using var explicitly = configured.NewSession("build", "llama/local");
         await explicitly.LoadedModelLookup;
         Assert.Equal(131072, explicitly.ContextWindow);
     }
@@ -39,7 +39,7 @@ public class ContextWindowTests
     {
         using var h = Unconfigured();
         h.Provider.Text(new string('x', 4000));
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.RunAsync("go", CancellationToken.None);
         Assert.DoesNotContain(session.Messages.SelectMany(m => m.Parts), p => p is CompactionPart);
         Assert.Null(SessionStatus.Of(session, false, null, 1).ContextWindow);

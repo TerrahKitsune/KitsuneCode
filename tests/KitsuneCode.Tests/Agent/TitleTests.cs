@@ -121,14 +121,14 @@ public class TitleTests
     [Fact]
     public async Task The_title_model_is_used_when_configured()
     {
-        using var h = Generated(extra: "\"titleModel\": \"other\", ");
+        using var h = Generated(extra: "\"titleModel\": \"llama/other\", ");
         h.Provider.Text("answer").Text("Other Model Title");
         using var session = h.NewSession();
         await session.RunAsync("hello", CancellationToken.None);
         await session.TitleTask;
 
-        Assert.Equal("other", h.Provider.Requests[1].Model.Name);
-        Assert.Equal("local", h.Provider.Requests[0].Model.Name);
+        Assert.Equal("llama/other", h.Provider.Requests[1].Model.Name);
+        Assert.Equal("llama/local", h.Provider.Requests[0].Model.Name);
         Assert.Equal("Other Model Title", session.Info.Title);
     }
 

@@ -60,7 +60,7 @@ static class ProviderCommands
                 string file = app.ProviderFiles[name];
                 var models = new JsonArray();
                 foreach (var (key, model) in app.Models.Where(m => m.Value.Provider == name).OrderBy(m => m.Key, StringComparer.Ordinal))
-                    models.Add(new JsonObject { ["key"] = key, ["id"] = model.Id, ["enabled"] = !model.Disabled, ["default"] = key == def });
+                    models.Add(new JsonObject { ["name"] = key, ["key"] = model.Key, ["id"] = model.Id, ["enabled"] = !model.Disabled, ["default"] = key == def });
                 providers.Add(new JsonObject
                 {
                     ["name"] = name, ["file"] = file, ["readOnly"] = file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase),

@@ -23,7 +23,7 @@ public class SubAgentTests
         {
           "name": "worker", "systemPrompt": "you work",
           "tools": { "read": "allow", "list": "allow", "glob": "allow", "grep": "allow", "bash": "ask", "question": "allow", "subagent": "allow" },
-          "delegateModels": ["other"]
+          "delegateModels": ["llama/other"]
         }
         """;
 
@@ -235,7 +235,7 @@ public class SubAgentTests
         await rig.Parent.RunAsync("go", Token);
 
         var sub = rig.Provider.Requests[1];
-        Assert.Equal(("local", "high"), (sub.Model.Name, sub.ReasoningEffort));
+        Assert.Equal(("llama/local", "high"), (sub.Model.Name, sub.ReasoningEffort));
         Assert.Equal(rig.Parent.ContextWindow, sub.Config.ContextWindow);
     }
 
@@ -244,38 +244,38 @@ public class SubAgentTests
     {
         using var rig = new Rig();
         rig.Parent.SetReasoningEffort("high");
-        rig.Call(new { tasks = new[] { "t" }, model = "other", effort = "b" }, "call-1");
+        rig.Call(new { tasks = new[] { "t" }, model = "llama/other", effort = "b" }, "call-1");
         rig.Provider.Text("from other");
-        rig.Call(new { tasks = new[] { "t" }, model = "other" }, "call-2");
+        rig.Call(new { tasks = new[] { "t" }, model = "llama/other" }, "call-2");
         rig.Provider.Text("from other again");
         rig.Provider.Text("done");
 
         await rig.Parent.RunAsync("go", Token);
 
         var requests = rig.Provider.Requests;
-        Assert.Equal(("other", "other-id", "b"), (requests[1].Model.Name, requests[1].Model.Id, requests[1].ReasoningEffort));
-        Assert.Equal(("other", null), (requests[3].Model.Name, requests[3].ReasoningEffort)); // the caller's "high" doesn't exist there
-        Assert.Equal(["other", "other"], rig.All.Where(m => m.SubagentId is not null && m.Role == Role.Assistant).Select(m => m.Model.Name));
+        Assert.Equal(("llama/other", "other-id", "b"), (requests[1].Model.Name, requests[1].Model.Id, requests[1].ReasoningEffort));
+        Assert.Equal(("llama/other", null), (requests[3].Model.Name, requests[3].ReasoningEffort)); // the caller's "high" doesn't exist there
+        Assert.Equal(["llama/other", "llama/other"], rig.All.Where(m => m.SubagentId is not null && m.Role == Role.Assistant).Select(m => m.Model.Name));
     }
 
     [Fact]
     public async Task A_model_the_agent_does_not_list_and_an_effort_the_model_lacks_are_errors_that_list_what_is_valid()
     {
         using var rig = new Rig();
-        rig.Call(new { tasks = new[] { "t" }, model = "plain" }, "call-1");
+        rig.Call(new { tasks = new[] { "t" }, model = "llama/plain" }, "call-1");
         rig.Call(new { tasks = new[] { "t" }, model = "nowhere" }, "call-2");
         rig.Call(new { tasks = new[] { "t" }, effort = "turbo" }, "call-3");
-        rig.Call(new { tasks = new[] { "t" }, model = "other", effort = "high" }, "call-4");
+        rig.Call(new { tasks = new[] { "t" }, model = "llama/other", effort = "high" }, "call-4");
         rig.Provider.Text("ok");
 
         await rig.Parent.RunAsync("go", Token);
 
         var calls = rig.Parent.Messages.SelectMany(m => m.ToolCalls).ToList();
         Assert.All(calls, c => Assert.Equal(ToolStatus.Error, c.Status));
-        Assert.Equal("Model 'plain' is not one this agent may use for sub-agents. Models: local, other.", calls[0].Output);
-        Assert.Equal("Model 'nowhere' is not one this agent may use for sub-agents. Models: local, other.", calls[1].Output);
-        Assert.Equal("Model 'local' has no effort 'turbo'. Its efforts: low, medium, high.", calls[2].Output);
-        Assert.Equal("Model 'other' has no effort 'high'. Its efforts: a, b.", calls[3].Output);
+        Assert.Equal("Model 'llama/plain' is not one this agent may use for sub-agents. Models: llama/local, llama/other.", calls[0].Output);
+        Assert.Equal("Model 'nowhere' is not one this agent may use for sub-agents. Models: llama/local, llama/other.", calls[1].Output);
+        Assert.Equal("Model 'llama/local' has no effort 'turbo'. Its efforts: low, medium, high.", calls[2].Output);
+        Assert.Equal("Model 'llama/other' has no effort 'high'. Its efforts: a, b.", calls[3].Output);
         Assert.Equal(5, rig.Provider.Requests.Count); // the four refused calls started nothing
     }
 
@@ -287,42 +287,42 @@ public class SubAgentTests
         await rig.Parent.RunAsync("go", Token);
 
         string description = rig.Provider.Requests[0].Tools.Single(t => t.Name == "subagent").Description;
-        Assert.Contains("the default is your own model (local) at your current effort", description);
-        string local = description.Split('\n').Single(l => l.StartsWith("- local:"));
+        Assert.Contains("the default is your own model (llama/local) at your current effort", description);
+        string local = description.Split('\n').Single(l => l.StartsWith("- llama/local:"));
         Assert.Contains("efforts low, medium, high (default low)", local);
-        Assert.Contains("- other: provider llama; context 50000; efforts a, b", description);
+        Assert.Contains("- llama/other: provider llama; context 50000; efforts a, b", description);
         Assert.DoesNotContain("- plain:", description);
     }
 
     [Fact]
     public async Task Without_delegateModels_only_the_callers_own_model_is_offered_and_another_enabled_model_is_refused()
     {
-        using var rig = new Rig(workerJson: Worker.Replace("\"delegateModels\": [\"other\"]", "\"description\": \"w\""));
-        rig.Call(new { tasks = new[] { "t" }, model = "other" }, "call-1");
+        using var rig = new Rig(workerJson: Worker.Replace("\"delegateModels\": [\"llama/other\"]", "\"description\": \"w\""));
+        rig.Call(new { tasks = new[] { "t" }, model = "llama/other" }, "call-1");
         rig.Provider.Text("ok");
 
         await rig.Parent.RunAsync("go", Token);
 
         string description = rig.Provider.Requests[0].Tools.Single(t => t.Name == "subagent").Description;
         Assert.Contains("Leave model and effort out unless the user asked for a specific model", description);
-        Assert.Contains("- local:", description);
-        Assert.DoesNotContain("- other:", description);
+        Assert.Contains("- llama/local:", description);
+        Assert.DoesNotContain("- llama/other:", description);
         var call = rig.Parent.Messages.SelectMany(m => m.ToolCalls).Single();
         Assert.Equal(ToolStatus.Error, call.Status);
-        Assert.Equal("Model 'other' is not one this agent may use for sub-agents. Models: local.", call.Output);
+        Assert.Equal("Model 'llama/other' is not one this agent may use for sub-agents. Models: llama/local.", call.Output);
     }
 
     [Fact]
     public async Task A_missing_model_in_delegateModels_is_left_out_with_a_notice_and_the_agent_still_loads()
     {
-        using var rig = new Rig(workerJson: Worker.Replace("[\"other\"]", "[\"other\", \"missing\"]"));
+        using var rig = new Rig(workerJson: Worker.Replace("[\"llama/other\"]", "[\"llama/other\", \"llama/missing\"]"));
         rig.Provider.Text("hi");
         await rig.Parent.RunAsync("go", Token);
 
         string description = rig.Provider.Requests[0].Tools.Single(t => t.Name == "subagent").Description;
-        Assert.Contains("- other:", description);
-        Assert.DoesNotContain("missing:", description);
-        Assert.Contains(rig.H.Sink.Of<Notice>(), n => n.Message.Contains("'missing'") && n.Message.Contains("missing or disabled"));
+        Assert.Contains("- llama/other:", description);
+        Assert.DoesNotContain("llama/missing:", description);
+        Assert.Contains(rig.H.Sink.Of<Notice>(), n => n.Message.Contains("'llama/missing'") && n.Message.Contains("missing or disabled"));
     }
 
     // ---- permissions
@@ -845,15 +845,15 @@ public class SubAgentTests
     {
         using var rig = new Rig();
         rig.H.Provider.LoadedVision = true;
-        using var session = AgentSession.Create(rig.Services(), rig.H.Sink, rig.H.Folder, "worker", "plain");
+        using var session = AgentSession.Create(rig.Services(), rig.H.Sink, rig.H.Folder, "worker", "llama/plain");
         await session.LoadedModelLookup;
         Assert.True(session.Vision);
 
         rig.H.Provider.LoadedVision = null; // the other model's server reports nothing
-        session.SwitchModel("other");
+        session.SwitchModel("llama/other");
 
         string description = session.OfferedTools.Single(t => t.Name == "subagent").Description;
-        Assert.Contains("- other:", description);
+        Assert.Contains("- llama/other:", description);
         Assert.DoesNotContain("sees images", description);
     }
 }

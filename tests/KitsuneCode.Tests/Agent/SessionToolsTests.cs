@@ -173,23 +173,23 @@ public class SessionToolsTests
     public async Task The_start_description_lists_the_agents_the_models_with_their_facts_and_the_defaults()
     {
         using var rig = new Rig();
-        var tools = rig.Tools(detected: name => name == "local" ? (null, true, null) : (null, null, null));
+        var tools = rig.Tools(detected: name => name == "llama/local" ? (null, true, null) : (null, null, null));
         string description = tools.Single(t => t.Name == "session_start").Description;
 
         Assert.Contains("Agents (default: build):", description);
         Assert.Contains("- build: Default agent with all built-in tools", description);
         Assert.Contains("- plan: Read-only planning agent", description);
         Assert.Contains("- coordinator: Starts and manages other sessions", description);
-        Assert.Contains("the default is your own model (local) at your current effort", description);
-        Assert.Contains("Models:\n- local:", description);
-        string local = description.Split('\n').Single(l => l.StartsWith("- local:"));
+        Assert.Contains("the default is your own model (llama/local) at your current effort", description);
+        Assert.Contains("Models:\n- llama/local:", description);
+        string local = description.Split('\n').Single(l => l.StartsWith("- llama/local:"));
         Assert.Contains("provider llama", local);
         Assert.Contains("context 131072", local);
         Assert.Contains("sees images", local); // not in the config; what kc had detected
         Assert.Contains("efforts low, medium, high (default low)", local);
     }
 
-    /// <summary>An enabled second model next to "local", as a user's paid model would be.</summary>
+    /// <summary>An enabled second model next to llama/local, as a user's paid model would be.</summary>
     static void AddOtherModel(Rig rig)
     {
         string llama = Path.Combine(rig.H.Paths.ProvidersDir, "llama.json");
@@ -203,12 +203,12 @@ public class SessionToolsTests
         AddOtherModel(rig);
 
         string plain = rig.Tools().Single(t => t.Name == "session_start").Description;
-        Assert.Contains("- local:", plain);
-        Assert.DoesNotContain("- other:", plain);
+        Assert.Contains("- llama/local:", plain);
+        Assert.DoesNotContain("- llama/other:", plain);
 
-        string listed = rig.Tools(delegateModels: """["other", "gone"]""").Single(t => t.Name == "session_start").Description;
-        Assert.Contains("- local:", listed);
-        Assert.Contains("- other: provider llama; efforts a, b", listed);
+        string listed = rig.Tools(delegateModels: """["llama/other", "llama/gone"]""").Single(t => t.Name == "session_start").Description;
+        Assert.Contains("- llama/local:", listed);
+        Assert.Contains("- llama/other: provider llama; efforts a, b", listed);
         Assert.DoesNotContain("gone:", listed);
     }
 
@@ -219,14 +219,14 @@ public class SessionToolsTests
         AddOtherModel(rig);
         rig.H.Provider.Text("ok");
 
-        var refused = await rig.CallAsync(rig.Tools(), "session_start", new { prompt = "go", model = "other" });
+        var refused = await rig.CallAsync(rig.Tools(), "session_start", new { prompt = "go", model = "llama/other" });
         Assert.True(refused.IsError);
-        Assert.Equal("Model 'other' is not one this agent may use for a child. Models: local.", refused.Output);
+        Assert.Equal("Model 'llama/other' is not one this agent may use for a child. Models: llama/local.", refused.Output);
         Assert.Equal(0, rig.Launcher.Starts);
 
-        var started = await rig.CallAsync(rig.Tools(delegateModels: """["other"]"""), "session_start", new { prompt = "go", model = "other" });
+        var started = await rig.CallAsync(rig.Tools(delegateModels: """["llama/other"]"""), "session_start", new { prompt = "go", model = "llama/other" });
         Assert.False(started.IsError, started.Output);
-        Assert.Contains("model other", started.Output);
+        Assert.Contains("model llama/other", started.Output);
     }
 
     [Fact]
@@ -242,7 +242,7 @@ public class SessionToolsTests
         Assert.False(started.IsError, started.Output);
         string id = started.Output.Split(' ')[2];
         var status = await rig.Control.StatusAsync(id, Token);
-        Assert.Equal(("local", "medium"), (status.Model, status.Effort));
+        Assert.Equal(("llama/local", "medium"), (status.Model, status.Effort));
     }
 
     [Fact]
@@ -250,7 +250,7 @@ public class SessionToolsTests
     {
         using var rig = new Rig();
         SessionHarness.EditLlama(rig.H.Paths, text => text.Replace(", \"reasoningLevels\": [\"low\", \"medium\", \"high\"], \"reasoningEffort\": \"low\"", ""));
-        var tools = rig.Tools(detected: name => (null, null, name == "local" ? ["low", "max"] : null));
+        var tools = rig.Tools(detected: name => (null, null, name == "llama/local" ? ["low", "max"] : null));
 
         var bad = await rig.CallAsync(tools, "session_start", new { prompt = "go", effort = "high" });
         Assert.True(bad.IsError);
@@ -275,7 +275,7 @@ public class SessionToolsTests
 
         var model = await rig.CallAsync(tools, "session_start", new { prompt = "go", model = "nope" });
         Assert.True(model.IsError);
-        Assert.Contains("Models: local", model.Output);
+        Assert.Contains("Models: llama/local", model.Output);
         Assert.Equal(0, rig.Launcher.Starts);
     }
 

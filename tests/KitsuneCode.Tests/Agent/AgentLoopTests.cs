@@ -194,7 +194,7 @@ public class AgentLoopTests
         using var session = h.NewSession("build");
         await session.RunAsync("first", CancellationToken.None);
         session.SwitchAgent("plan");
-        session.SwitchModel("other");
+        session.SwitchModel("llama/other");
         await session.RunAsync("second", CancellationToken.None);
 
         var second = h.Provider.Requests[1];
@@ -203,9 +203,9 @@ public class AgentLoopTests
         Assert.StartsWith("You are a planning agent", second.SystemPrompt);
         var stored = h.Store.Messages(session.Id);
         Assert.NotEqual(stored[0].AgentHash, stored[3].AgentHash);
-        Assert.Equal(["local", "local", "other", "other"], stored.Select(m => m.Model.Name));
+        Assert.Equal(["llama/local", "llama/local", "llama/other", "llama/other"], stored.Select(m => m.Model.Name));
         Assert.Equal(2, h.Store.AgentSnapshots(session.Id).Count);
-        Assert.Equal(("plan", "other"), (h.Store.GetSession(session.Id)!.LastAgent, h.Store.GetSession(session.Id)!.LastModel));
+        Assert.Equal(("plan", "llama/other"), (h.Store.GetSession(session.Id)!.LastAgent, h.Store.GetSession(session.Id)!.LastModel));
     }
 
     [Fact]

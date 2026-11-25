@@ -35,14 +35,14 @@ public class ReasoningLevelsTests
     {
         using var h = WithoutEntryLevels();
         h.Provider.LoadedLevels = ["low", "high", "max"];
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.LoadedModelLookup;
 
         Assert.Equal(["low", "high", "max"], session.ReasoningLevelNames);
         session.SetReasoningEffort("max");
         Assert.Equal("max", session.EffectiveEffort);
         var refused = Assert.Throws<SessionException>(() => session.SetReasoningEffort("medium"));
-        Assert.Equal("'medium' is not a reasoning level of local (low, high, max).", refused.Message);
+        Assert.Equal("'medium' is not a reasoning level of llama/local (low, high, max).", refused.Message);
     }
 
     [Fact]
@@ -52,7 +52,7 @@ public class ReasoningLevelsTests
         using var h = WithoutEntryLevels();
         h.Provider.LoadedLevels = ["low", "high"];
         h.Provider.LookupWait = answer.Task;
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
 
         var set = Task.Run(() => session.SetReasoningEffort("max"), TestContext.Current.CancellationToken);
         await Task.Delay(300, TestContext.Current.CancellationToken);
@@ -68,7 +68,7 @@ public class ReasoningLevelsTests
     {
         using var h = new SessionHarness();
         h.Provider.LoadedLevels = ["low", "high", "max"];
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.LoadedModelLookup;
 
         Assert.Equal(["low", "medium", "high"], session.ReasoningLevelNames);
@@ -80,7 +80,7 @@ public class ReasoningLevelsTests
     public async Task Without_levels_from_either_there_are_none_and_nothing_is_checked()
     {
         using var h = WithoutEntryLevels();
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.LoadedModelLookup;
 
         Assert.Null(session.ReasoningLevelNames);
@@ -94,12 +94,12 @@ public class ReasoningLevelsTests
         using var h = WithoutEntryLevels();
         SessionHarness.AddModel(h.Paths, "second", """{ "id": "second" }""");
         h.Provider.LoadedLevels = ["low", "high"];
-        using var session = h.NewSession("build", "local");
+        using var session = h.NewSession("build", "llama/local");
         await session.LoadedModelLookup;
         Assert.Equal(["low", "high"], session.ReasoningLevelNames);
 
         h.Provider.LoadedLevels = ["a", "b", "c"];
-        session.SwitchModel("second");
+        session.SwitchModel("llama/second");
         await session.LoadedModelLookup;
         Assert.Equal(["a", "b", "c"], session.ReasoningLevelNames);
     }

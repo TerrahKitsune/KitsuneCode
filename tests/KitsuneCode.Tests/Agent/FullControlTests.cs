@@ -345,8 +345,8 @@ public class FullControlTests
         Assert.Equal("plan", f.Session.Agent.Name);
         var effort = await f.Control.SwitchAsync(f.Id, ControlTarget.SwitchEffort, "high", Token);
         Assert.Equal("high", effort.Effort);
-        var model = await f.Control.SwitchAsync(f.Id, ControlTarget.SwitchModel, "local", Token);
-        Assert.Equal("local", model.Model);
+        var model = await f.Control.SwitchAsync(f.Id, ControlTarget.SwitchModel, "llama/local", Token);
+        Assert.Equal("llama/local", model.Model);
         var unknown = await Assert.ThrowsAsync<SessionException>(() => f.Control.SwitchAsync(f.Id, ControlTarget.SwitchAgent, "nope", Token));
         Assert.Contains("nope", unknown.Message);
         var badLevel = await Assert.ThrowsAsync<SessionException>(() => f.Control.SwitchAsync(f.Id, ControlTarget.SwitchEffort, "extreme", Token));

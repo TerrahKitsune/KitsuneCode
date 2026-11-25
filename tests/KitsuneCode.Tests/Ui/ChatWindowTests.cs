@@ -594,8 +594,8 @@ public class ChatWindowTests
         using var h = VisionHarness();
         Drive(h, async (app, window) =>
         {
-            await Type(app, "/model local");
-            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Model: local. Sees images: yes (server)."), "the model line");
+            await Type(app, "/model llama/local");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Model: llama/local. Sees images: yes (server)."), "the model line");
         });
     }
 

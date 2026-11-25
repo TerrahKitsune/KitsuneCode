@@ -15,7 +15,7 @@ public sealed record ModelEntryWithKey(string Key, ModelEntry Entry);
 public sealed record OpencodeImportPlan(IReadOnlyList<ImportedProvider> Providers, IReadOnlyList<string> Skipped);
 
 /// <summary>What importing one provider did.</summary>
-public sealed record OpencodeImportResult(IReadOnlyList<string> Added, IReadOnlyList<string> Skipped);
+public sealed record OpencodeImportResult(IReadOnlyList<string> Added);
 
 /// <summary>
 /// Import from opencode's config format (<c>opencode.json</c> / <c>.jsonc</c>, read leniently). The top-level <c>provider</c> object must
@@ -82,27 +82,13 @@ public static class OpencodeImport
     static int? Positive(JsonNode? node) => node is JsonValue v && v.TryGetValue<int>(out int n) && n > 0 ? n : null;
 
     /// <summary>
-    /// Writes one provider and its models. The provider's name is refused when taken (nothing is overwritten). A model key already used is
-    /// offered to <paramref name="onKeyClash"/>, which returns another key, or null to skip the model.
+    /// Writes one provider and its models. The provider's name is refused when taken (nothing is overwritten); the provider is new, so its
+    /// models' keys, unique in the imported file, cannot clash with anything.
     /// </summary>
-    public static OpencodeImportResult Apply(ProviderStore store, KitsunePaths paths, ImportedProvider provider, string name, string? keyReference, string? pastedKey, Func<string, string?> onKeyClash)
+    public static OpencodeImportResult Apply(ProviderStore store, ImportedProvider provider, string name, string? keyReference, string? pastedKey)
     {
         store.AddProvider(name, provider.Type, provider.BaseUrl, keyReference, pastedKey);
-        var added = new List<string>();
-        var skipped = new List<string>();
-        foreach (var (key, entry) in provider.Models)
-        {
-            string? use = key;
-            var taken = ConfigLoader.Load(paths).App.Models;
-            while (use is not null && taken.ContainsKey(use))
-            {
-                use = onKeyClash(use);
-                if (string.IsNullOrWhiteSpace(use)) use = null;
-            }
-            if (use is null) { skipped.Add(key); continue; }
-            store.AddModel(name, use.Trim(), entry);
-            added.Add(use.Trim());
-        }
-        return new OpencodeImportResult(added, skipped);
+        foreach (var (key, entry) in provider.Models) store.AddModel(name, key.Trim(), entry);
+        return new OpencodeImportResult([.. provider.Models.Select(m => m.Key.Trim())]);
     }
 }

@@ -28,29 +28,29 @@ public class ProviderUseTests
         using var h = new SessionHarness(paths =>
         {
             AddOther(paths);
-            File.WriteAllText(Path.Combine(paths.AgentsDir, "picky.json"), """{ "name": "picky", "model": "other" }""");
-            File.WriteAllText(Path.Combine(paths.AgentsDir, "lost.json"), """{ "name": "lost", "model": "nowhere" }""");
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "picky.json"), """{ "name": "picky", "model": "llama/other" }""");
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "lost.json"), """{ "name": "lost", "model": "llama/nowhere" }""");
         });
-        new ProviderStore(h.Paths).SetDisabled("other", true);
+        new ProviderStore(h.Paths).SetDisabled("llama/other", true);
 
         using var disabled = h.NewSession("picky");
-        Assert.Equal("local", disabled.Model.Name);
-        Assert.Contains("using the default model 'local'", Fallback(h.Sink, "other"));
+        Assert.Equal("llama/local", disabled.Model.Name);
+        Assert.Contains("using the default model 'llama/local'", Fallback(h.Sink, "llama/other"));
         using var gone = h.NewSession("lost");
-        Assert.Equal("local", gone.Model.Name);
-        Assert.Contains("using the default model 'local'", Fallback(h.Sink, "nowhere"));
+        Assert.Equal("llama/local", gone.Model.Name);
+        Assert.Contains("using the default model 'llama/local'", Fallback(h.Sink, "llama/nowhere"));
     }
 
     [Fact]
     public void The_model_option_names_a_disabled_model_and_the_default_takes_its_place_with_a_notice()
     {
         using var h = new SessionHarness(AddOther);
-        new ProviderStore(h.Paths).SetDisabled("other", true);
+        new ProviderStore(h.Paths).SetDisabled("llama/other", true);
 
-        using var session = h.NewSession(model: "other");
+        using var session = h.NewSession(model: "llama/other");
 
-        Assert.Equal("local", session.Model.Name);
-        Assert.Contains("'other'", Fallback(h.Sink, "other"));
+        Assert.Equal("llama/local", session.Model.Name);
+        Assert.Contains("'llama/other'", Fallback(h.Sink, "llama/other"));
     }
 
     [Fact]
@@ -59,18 +59,59 @@ public class ProviderUseTests
         using var h = new SessionHarness(AddOther);
         h.Provider.Text("hi");
         string id;
-        using (var first = h.NewSession(model: "other"))
+        using (var first = h.NewSession(model: "llama/other"))
         {
-            Assert.Equal("other", first.Model.Name);
+            Assert.Equal("llama/other", first.Model.Name);
             await first.RunAsync("hello", Token);
             id = first.Id;
         }
-        new ProviderStore(h.Paths).SetDisabled("other", true);
+        new ProviderStore(h.Paths).SetDisabled("llama/other", true);
 
         using var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null);
 
-        Assert.Equal("local", resumed.Model.Name);
-        Assert.Contains("'other'", Fallback(h.Sink, "other"));
+        Assert.Equal("llama/local", resumed.Model.Name);
+        Assert.Contains("'llama/other'", Fallback(h.Sink, "llama/other"));
+    }
+
+    [Fact]
+    public async Task A_session_stored_with_a_full_name_resumes_and_one_stored_with_a_bare_key_is_refused_naming_the_full_name()
+    {
+        using var h = new SessionHarness(AddOther);
+        h.Provider.Text("hi");
+        string id;
+        using (var first = h.NewSession(model: "llama/other"))
+        {
+            await first.RunAsync("hello", Token);
+            id = first.Id;
+        }
+        Assert.Equal("llama/other", h.Store.GetSession(id)!.LastModel);
+        using (var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null)) Assert.Equal("llama/other", resumed.Model.Name);
+
+        var info = h.Store.GetSession(id)!;
+        info.LastModel = "other"; // as an older version stored it
+        h.Store.UpdateSession(info);
+        var refused = Assert.Throws<SessionException>(() => AgentSession.Resume(h.Services(), h.Sink, id, null, null));
+        Assert.Contains("No model named 'other'", refused.Message);
+        Assert.Contains("use llama/other", refused.Message);
+        using var given = AgentSession.Resume(h.Services(), h.Sink, id, null, "llama/local"); // --model overrides what is stored
+        Assert.Equal("llama/local", given.Model.Name);
+    }
+
+    [Fact]
+    public void An_agent_whose_model_is_a_bare_key_is_refused_naming_the_full_name_and_one_whose_provider_is_gone_still_falls_back()
+    {
+        using var h = new SessionHarness(paths =>
+        {
+            AddOther(paths);
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "bare.json"), """{ "name": "bare", "model": "other" }""");
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "gone.json"), """{ "name": "gone", "model": "oldprovider/other" }""");
+        });
+
+        var refused = Assert.Throws<SessionException>(() => h.NewSession("bare"));
+        Assert.Contains("use llama/other", refused.Message);
+        using var session = h.NewSession("gone");
+        Assert.Equal("llama/local", session.Model.Name);
+        Assert.Contains("'oldprovider/other'", Fallback(h.Sink, "oldprovider/other"));
     }
 
     [Fact]
@@ -78,15 +119,15 @@ public class ProviderUseTests
     {
         using var h = new SessionHarness(AddOther);
         using var session = h.NewSession();
-        session.SwitchModel("other");
-        Assert.Equal("other", session.Model.Name);
+        session.SwitchModel("llama/other");
+        Assert.Equal("llama/other", session.Model.Name);
 
-        new ProviderStore(h.Paths).SetDisabled("other", true);
+        new ProviderStore(h.Paths).SetDisabled("llama/other", true);
         var stale = h.Services();
         using var again = AgentSession.Create(stale, h.Sink, h.Folder, null, null);
-        var e = Assert.Throws<SessionException>(() => again.SwitchModel("other"));
+        var e = Assert.Throws<SessionException>(() => again.SwitchModel("llama/other"));
         Assert.Contains("not available", e.Message);
-        Assert.Equal("local", again.Model.Name);
+        Assert.Equal("llama/local", again.Model.Name);
     }
 
     [Fact]
@@ -222,7 +263,7 @@ public class ProviderUseTests
     {
         using var dir = new TempDir();
         string home = Prepare(dir, withOther: true);
-        new ProviderStore(new KitsunePaths(home)).SetDisabled("other", true);
+        new ProviderStore(new KitsunePaths(home)).SetDisabled("llama/other", true);
         File.WriteAllText(Path.Combine(home, "providers", "hand.jsonc"), "// by hand\n{ \"connection\": { \"type\": \"anthropic\" }, \"models\": { \"hm\": { \"id\": \"h\" } } }");
 
         var (exit, output, _) = await KcProcess.RunWithErrorsAsync(dir.Path, home, "providers", "--json");
@@ -230,16 +271,16 @@ public class ProviderUseTests
         Assert.Equal(0, exit);
         var json = JsonNode.Parse(output)!;
         Assert.Equal(1, (int)json["formatVersion"]!);
-        Assert.Equal("local", (string?)json["defaultModel"]);
+        Assert.Equal("llama/local", (string?)json["defaultModel"]);
         var providers = json["providers"]!.AsArray().ToDictionary(p => (string)p!["name"]!);
         Assert.False((bool)providers["llama"]!["readOnly"]!);
         Assert.True((bool)providers["hand"]!["readOnly"]!);
         Assert.EndsWith("hand.jsonc", (string)providers["hand"]!["file"]!);
-        var models = providers["llama"]!["models"]!.AsArray().ToDictionary(m => (string)m!["key"]!);
-        Assert.True((bool)models["local"]!["enabled"]!);
-        Assert.True((bool)models["local"]!["default"]!);
-        Assert.False((bool)models["other"]!["enabled"]!);
-        Assert.False((bool)models["other"]!["default"]!);
+        var models = providers["llama"]!["models"]!.AsArray().ToDictionary(m => (string)m!["name"]!);
+        Assert.True((bool)models["llama/local"]!["enabled"]!);
+        Assert.True((bool)models["llama/local"]!["default"]!);
+        Assert.False((bool)models["llama/other"]!["enabled"]!);
+        Assert.False((bool)models["llama/other"]!["default"]!);
         Assert.Equal("anthropic", (string?)providers["hand"]!["type"]);
 
         var (textExit, text, _) = await KcProcess.RunWithErrorsAsync(dir.Path, home, "providers");
@@ -257,20 +298,20 @@ public class ProviderUseTests
         string home = Prepare(dir, withOther: true);
         File.WriteAllText(Path.Combine(home, "providers", "hand.jsonc"), "// by hand\n{ \"connection\": { \"type\": \"anthropic\" }, \"models\": { \"hm\": { \"id\": \"h\" } } }");
 
-        var disabled = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "other");
+        var disabled = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "llama/other");
         Assert.Equal(0, disabled.Exit);
-        Assert.False(ConfigLoader.Load(new KitsunePaths(home)).App.IsAvailable("other"));
-        var enabled = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "enable", "other");
+        Assert.False(ConfigLoader.Load(new KitsunePaths(home)).App.IsAvailable("llama/other"));
+        var enabled = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "enable", "llama/other");
         Assert.Equal(0, enabled.Exit);
-        Assert.True(ConfigLoader.Load(new KitsunePaths(home)).App.IsAvailable("other"));
+        Assert.True(ConfigLoader.Load(new KitsunePaths(home)).App.IsAvailable("llama/other"));
 
-        var theDefault = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "local");
+        var theDefault = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "llama/local");
         Assert.Equal(1, theDefault.Exit);
         Assert.Contains("default model", theDefault.Error);
-        var hand = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "hm");
+        var hand = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "hand/hm");
         Assert.Equal(1, hand.Exit);
         Assert.Contains("hand.jsonc has comments: edit it by hand, or rename it to .json to manage it here", hand.Error);
-        var unknown = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "ghost");
+        var unknown = await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "disable", "llama/ghost");
         Assert.Equal(1, unknown.Exit);
         Assert.Equal(2, (await KcProcess.RunWithErrorsAsync(dir.Path, home, "models", "toggle", "x")).Exit);
     }

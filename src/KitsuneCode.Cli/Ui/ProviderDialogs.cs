@@ -126,9 +126,8 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
                 }
                 if (!AskKey(out var reference, out var pasted)) { summary.Add($"Skipped {name}: no key given, not imported."); break; }
                 OpencodeImportResult? result = null;
-                if (Try(() => result = OpencodeImport.Apply(_store, paths, provider, name, reference, pasted,
-                        taken => Dialogs.Ask(app, "Import models", $"The model key '{taken}' is used by another model. Another key, or blank to skip it:", taken))))
-                    summary.Add($"Added {name}: {result!.Added.Count} models, all disabled: enable the ones you want with e{(result.Skipped.Count > 0 ? $"; skipped {result.Skipped.Count} ({string.Join(", ", result.Skipped)})" : "")}.");
+                if (Try(() => result = OpencodeImport.Apply(_store, provider, name, reference, pasted)))
+                    summary.Add($"Added {name}: {result!.Added.Count} models, all disabled: enable the ones you want with e.");
                 else summary.Add($"Could not import {name}.");
                 break;
             }
@@ -204,9 +203,9 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         id = id.Trim();
         // Two providers may offer the same model, so the key carries the provider's name; it is asked for only when even that is taken.
         string? key = $"{provider}-{id}";
-        while (ConfigLoader.Load(paths).App.Models.TryGetValue(key, out var taken))
+        while (ConfigLoader.Load(paths).App.Models.ContainsKey(AppConfig.ModelName(provider, key)))
         {
-            key = Dialogs.Ask(app, "Add model", $"The key '{key}' is used by a model of {taken.Provider}. Another key (the name /model and agents use):", key);
+            key = Dialogs.Ask(app, "Add model", $"The key '{key}' is used by a model of {provider}. Another key:", key);
             if (string.IsNullOrWhiteSpace(key)) return null;
             key = key.Trim();
         }
@@ -215,8 +214,9 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         var known = KnownModel.Of(listed, KnownModel.Of(listed, null).Unknown.Count > 0 ? Probe(provider) : null);
         if (AskModelForm(id, known) is not { } entry) return null;
         if (!Try(() => _store.AddModel(provider, key, entry))) return null;
-        say(known.Notice(key));
-        return key;
+        string name = AppConfig.ModelName(provider, key);
+        say(known.Notice(name));
+        return name;
     }
 
     /// <summary>

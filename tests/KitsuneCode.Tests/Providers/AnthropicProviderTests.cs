@@ -275,7 +275,7 @@ public class AnthropicProviderTests : IDisposable
                   "models": { "opus": { "id": "claude-opus-5-5", "reasoningLevels": ["low", "high"], "reasoningEffort": "low" } }
                 }
                 """);
-            File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"model\": \"local\"", "\"model\": \"opus\""));
+            File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"model\": \"llama/local\"", "\"model\": \"anthropic/opus\""));
         });
         var http = new FakeHttp().Fixture("anthropic/tool-use.sse").Fixture("anthropic/thinking-text.sse");
         var services = h.Services();

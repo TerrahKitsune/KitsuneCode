@@ -6,7 +6,7 @@ public class ConfigLoaderTests
 {
     const string ValidConfig = """
         {
-          "defaults": { "agent": "build", "model": "local", "compactAt": 0.85 },
+          "defaults": { "agent": "build", "model": "llama/local", "compactAt": 0.85 },
           "shell": { "kind": "bash", "path": "C:\\Program Files\\Git\\bin\\bash.exe" },
           "retries": 3
         }
@@ -44,7 +44,7 @@ public class ConfigLoaderTests
             """);
         dir.File("agents/build.json", """
             {
-              "name": "build", "model": "local", "reasoningEffort": "low", "systemPrompt": "hi",
+              "name": "build", "model": "llama/local", "reasoningEffort": "low", "systemPrompt": "hi",
               "contextFiles": ["AGENTS.md"],
               "tools": { "read": "allow", "edit": "ask", "bash": "ask", "mcp__kitsune-lua__*": "allow" },
               "externalPaths": "ask", "repeatLimit": 3,
@@ -62,9 +62,9 @@ public class ConfigLoaderTests
 
         Assert.Equal(ProviderType.OpenAI, config.App.Providers["llama"].Type);
         Assert.Equal("{env:KITSUNECODE_TEST_KEY}", config.App.Providers["llama"].ApiKey!.Reference);
-        Assert.Equal(PreserveReasoning.CurrentTurn, config.Model("local").PreserveReasoning);
-        Assert.Equal(["low", "medium", "high"], config.Model("local").ReasoningLevels!.Names);
-        Assert.Equal(16000, config.Model("sonnet").ReasoningLevels!.Budgets!["high"]);
+        Assert.Equal(PreserveReasoning.CurrentTurn, config.Model("llama/local").PreserveReasoning);
+        Assert.Equal(["low", "medium", "high"], config.Model("llama/local").ReasoningLevels!.Names);
+        Assert.Equal(16000, config.Model("anthropic/sonnet").ReasoningLevels!.Budgets!["high"]);
         Assert.Equal(ShellKind.Bash, config.App.Shell!.Kind);
         Assert.Equal(McpTransport.Http, config.Mcp.Servers["mgba"].Type);
 

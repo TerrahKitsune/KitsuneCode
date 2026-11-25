@@ -260,7 +260,7 @@ public sealed partial class AgentSession : IDisposable
     public void SwitchModel(string name)
     {
         if (!_services.Config.App.IsAvailable(name))
-            throw new SessionException($"Model '{name}' is not available. Models: {string.Join(", ", _services.Config.App.AvailableModels)}.");
+            throw new SessionException($"Model '{name}' is not available. Models: {string.Join(", ", _services.Config.App.AvailableModels)}.{_services.Config.App.FullNameHint(name)}");
         Select(Agent.Name, name, ReasoningEffort);
     }
 
@@ -329,6 +329,9 @@ public sealed partial class AgentSession : IDisposable
         string model = wanted;
         if (!config.App.IsAvailable(wanted))
         {
+            // A name without a provider (a bare key, as an older stored session or agent file has) is never taken for one that is gone.
+            if (!config.App.NamesProvider(wanted) && (!wanted.Contains('/') || config.App.FullNameHint(wanted).Length > 0))
+                throw new SessionException($"No model named '{wanted}'. Models: {string.Join(", ", config.App.AvailableModels)}.{config.App.FullNameHint(wanted)}");
             // Gone from the provider files or disabled: the default model takes its place, and the user is told.
             model = config.App.DefaultModelName ?? throw new SessionException($"Model '{wanted}' is not available and there is no default model.");
             Notify($"Model '{wanted}' is not available (it is missing or disabled); using the default model '{model}'.");

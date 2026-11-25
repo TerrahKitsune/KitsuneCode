@@ -87,7 +87,7 @@ public sealed class SubAgentTool : ITool
     void Validate(string model, string? effort)
     {
         if (!_allowed.Contains(model))
-            throw new ToolArgumentException($"Model '{model}' is not one this agent may use for sub-agents. Models: {string.Join(", ", _allowed)}.");
+            throw new ToolArgumentException($"Model '{model}' is not one this agent may use for sub-agents. Models: {string.Join(", ", _allowed)}.{_config.App.FullNameHint(model)}");
         if (effort is null) return;
         var levels = EffortLevels(model);
         if (levels is null)
