@@ -20,7 +20,7 @@ public sealed class SubAgentTool : ITool
     /// <param name="session">The session whose agent, model and effort the sub-agents default to.</param>
     /// <param name="config">The models, for the allowed ones and their efforts.</param>
     /// <param name="detected">What kc has found out about a model beyond its config (context window, vision), or nulls.</param>
-    public SubAgentTool(AgentSession session, LoadedConfig config, Func<string, (int? Context, bool? Vision)> detected)
+    public SubAgentTool(AgentSession session, LoadedConfig config, Func<string, (int? Context, bool? Vision, IReadOnlyList<string>? Levels)> detected)
     {
         _session = session;
         _config = config;
@@ -89,12 +89,16 @@ public sealed class SubAgentTool : ITool
         if (!_allowed.Contains(model))
             throw new ToolArgumentException($"Model '{model}' is not one this agent may use for sub-agents. Models: {string.Join(", ", _allowed)}.");
         if (effort is null) return;
-        var levels = _config.App.Models[model].ReasoningLevels;
+        var levels = EffortLevels(model);
         if (levels is null)
             throw new ToolArgumentException($"Model '{model}' has no effort levels, so effort '{effort}' can't be set. Leave effort out.");
-        if (!levels.Names.Contains(effort))
-            throw new ToolArgumentException($"Model '{model}' has no effort '{effort}'. Its efforts: {string.Join(", ", levels.Names)}.");
+        if (!levels.Contains(effort))
+            throw new ToolArgumentException($"Model '{model}' has no effort '{effort}'. Its efforts: {string.Join(", ", levels)}.");
     }
+
+    /// <summary>The entry's levels, else those the server reported for the session's own model.</summary>
+    IReadOnlyList<string>? EffortLevels(string model) =>
+        model == _session.Model.Name ? _session.ReasoningLevelNames : _config.App.Models[model].ReasoningLevels?.Names;
 
     static string Format(IReadOnlyList<SubAgentOutcome> outcomes)
     {

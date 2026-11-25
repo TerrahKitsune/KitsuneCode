@@ -22,7 +22,7 @@ public interface ILoadedModelLookup
 }
 
 /// <summary>The loaded model's name (the GGUF file name), whether it takes images, the context per slot and the slot count; null for what the server doesn't say.</summary>
-public sealed record LoadedModelInfo(string? Name, bool? Vision, int? ContextWindow = null, int? Slots = null);
+public sealed record LoadedModelInfo(string? Name, bool? Vision, int? ContextWindow = null, int? Slots = null, IReadOnlyList<string>? ReasoningLevels = null);
 
 /// <summary>
 /// One model call. <see cref="Messages"/> is the context as the agent loop decided it (compaction applied); each

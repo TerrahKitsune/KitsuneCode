@@ -109,8 +109,13 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             context = Positive(list[0]?["n_ctx"]);
             slots ??= list.Count;
         }
-        return new LoadedModelInfo(file.Length > 0 ? file : null, vision, context, slots);
+        return new LoadedModelInfo(file.Length > 0 ? file : null, vision, context, slots, ReasoningLevelsOf(props));
     }
+
+    /// <summary>The levels the loaded model's chat template takes, lowest to highest (<c>chat_template_caps.reasoning_effort_levels</c>); null when the server does not say, as older ones do not.</summary>
+    static IReadOnlyList<string>? ReasoningLevelsOf(JsonNode props) =>
+        props["chat_template_caps"]?["reasoning_effort_levels"] is JsonArray array
+            && array.Select(l => l is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null).OfType<string>().ToList() is { Count: > 0 } levels ? levels : null;
 
     static int? Positive(JsonNode? node) => node is JsonValue value && value.TryGetValue<int>(out int n) && n > 0 ? n : null;
 

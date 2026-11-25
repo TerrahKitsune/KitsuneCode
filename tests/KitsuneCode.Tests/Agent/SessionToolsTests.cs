@@ -129,7 +129,7 @@ public class SessionToolsTests
             Parent = H.NewSession();
         }
 
-        public IReadOnlyList<ITool> Tools(string childPermissions = "{}", IPermissionPrompt? prompt = null, Func<string, (int? Context, bool? Vision)>? detected = null, string delegateModels = "[]") =>
+        public IReadOnlyList<ITool> Tools(string childPermissions = "{}", IPermissionPrompt? prompt = null, Func<string, (int? Context, bool? Vision, IReadOnlyList<string>? Levels)>? detected = null, string delegateModels = "[]") =>
             SessionTools.Create(Parent.Children!, JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}}, "delegateModels": {{delegateModels}} }""", ConfigLoader.JsonOptions)!,
                 prompt ?? new DenyingPermissionPrompt(), Parent.Permissions, ConfigLoader.Load(H.Paths), Parent.Model.Name, () => Parent.ReasoningEffort, detected);
 
@@ -173,7 +173,7 @@ public class SessionToolsTests
     public async Task The_start_description_lists_the_agents_the_models_with_their_facts_and_the_defaults()
     {
         using var rig = new Rig();
-        var tools = rig.Tools(detected: name => name == "local" ? (null, true) : (null, null));
+        var tools = rig.Tools(detected: name => name == "local" ? (null, true, null) : (null, null, null));
         string description = tools.Single(t => t.Name == "session_start").Description;
 
         Assert.Contains("Agents (default: build):", description);
@@ -243,6 +243,19 @@ public class SessionToolsTests
         string id = started.Output.Split(' ')[2];
         var status = await rig.Control.StatusAsync(id, Token);
         Assert.Equal(("local", "medium"), (status.Model, status.Effort));
+    }
+
+    [Fact]
+    public async Task An_effort_of_the_callers_own_model_is_checked_against_the_levels_the_server_reported_when_the_entry_has_none()
+    {
+        using var rig = new Rig();
+        SessionHarness.EditLlama(rig.H.Paths, text => text.Replace(", \"reasoningLevels\": [\"low\", \"medium\", \"high\"], \"reasoningEffort\": \"low\"", ""));
+        var tools = rig.Tools(detected: name => (null, null, name == "local" ? ["low", "max"] : null));
+
+        var bad = await rig.CallAsync(tools, "session_start", new { prompt = "go", effort = "high" });
+        Assert.True(bad.IsError);
+        Assert.Contains("Its efforts: low, max.", bad.Output);
+        Assert.Contains("efforts low, max", tools.Single(t => t.Name == "session_start").Description);
     }
 
     [Fact]

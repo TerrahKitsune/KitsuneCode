@@ -50,9 +50,9 @@ static class SessionWiring
             IPermissionPrompt asks = session.IsSubAgent ? new DenyingPermissionPrompt() : prompt;
             List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead, webClient, searchProvider, asker)];
             if (profile.Config.Skills.Count > 0) builtIn.Add(new SkillTool(profile.Skills));
-            (int? Context, bool? Vision) Detected(string name) => name == session.Model.Name
-                ? (session.ContextWindow, session.VisionSource is "server" or "Anthropic" ? session.Vision : null)
-                : (null, null);
+            (int? Context, bool? Vision, IReadOnlyList<string>? Levels) Detected(string name) => name == session.Model.Name
+                ? (session.ContextWindow, session.VisionSource is "server" or "Anthropic" ? session.Vision : null, session.ServerReasoningLevels)
+                : (null, null, null);
             // A session that runs as a child is not given the session tools: one level only.
             if (session.Children is { } children && session.ParentSessionId is null)
                 builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, services.Config, session.Model.Name, () => session.ReasoningEffort, Detected));

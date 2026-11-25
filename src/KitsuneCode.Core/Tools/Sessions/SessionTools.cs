@@ -26,9 +26,9 @@ public static class SessionTools
     /// <param name="ownEffort">The caller's current effort, given to a child on the caller's own model.</param>
     /// <param name="detected">What kc has already found out about a model beyond its config (context window, vision), or nulls; it makes no server call.</param>
     public static IReadOnlyList<ITool> Create(ChildSessions children, AgentConfig agent, IPermissionPrompt prompt, SessionPermissions permissions,
-        LoadedConfig config, string ownModel, Func<string?> ownEffort, Func<string, (int? Context, bool? Vision)>? detected = null) =>
+        LoadedConfig config, string ownModel, Func<string?> ownEffort, Func<string, (int? Context, bool? Vision, IReadOnlyList<string>? Levels)>? detected = null) =>
     [
-        new StartTool(children, config, DelegateModels(agent, ownModel, config).Allowed, ownModel, ownEffort, detected ?? (_ => (null, null))),
+        new StartTool(children, config, DelegateModels(agent, ownModel, config).Allowed, ownModel, ownEffort, detected ?? (_ => (null, null, null))),
         new ListTool(children), new ReadTool(children), new SendTool(children),
         new WaitTool(children), new AnswerTool(children, agent, prompt, permissions), new StopTool(children),
     ];
@@ -45,19 +45,19 @@ public static class SessionTools
     internal static string PendingLine(PendingInfo p) => $"  {p.Id} ({p.Kind}): {PendingText(p)}";
 
     /// <summary>One line per model: its name, provider, context window, images and effort levels, as the models appear in a tool's description.</summary>
-    internal static string ModelLines(LoadedConfig config, IEnumerable<string> names, Func<string, (int? Context, bool? Vision)> detected)
+    internal static string ModelLines(LoadedConfig config, IEnumerable<string> names, Func<string, (int? Context, bool? Vision, IReadOnlyList<string>? Levels)> detected)
     {
         var text = new StringBuilder();
         foreach (var name in names.OrderBy(n => n, StringComparer.Ordinal))
         {
             var model = config.App.Models[name];
-            var (context, vision) = detected(name);
+            var (context, vision, detectedLevels) = detected(name);
             var facts = new List<string> { $"provider {model.Provider}" };
             if (!string.IsNullOrWhiteSpace(model.Name)) facts.Insert(0, model.Name);
             if ((model.ContextWindow ?? context) is { } window) facts.Add($"context {window}");
             if ((model.Vision ?? vision) is { } sees) facts.Add(sees ? "sees images" : "no images");
-            facts.Add(model.ReasoningLevels is { } levels
-                ? $"efforts {string.Join(", ", levels.Names)}{(model.ReasoningEffort is { } e ? $" (default {e})" : "")}"
+            facts.Add((model.ReasoningLevels?.Names ?? detectedLevels) is { } levels
+                ? $"efforts {string.Join(", ", levels)}{(model.ReasoningEffort is { } e ? $" (default {e})" : "")}"
                 : "no effort levels");
             text.Append("- ").Append(name).Append(": ").Append(string.Join("; ", facts)).Append('\n');
         }
@@ -95,7 +95,7 @@ public static class SessionTools
     }
 
     sealed class StartTool(ChildSessions children, LoadedConfig config, string[] allowed, string ownModel, Func<string?> ownEffort,
-        Func<string, (int? Context, bool? Vision)> detected) : Tool(children, NamePrefix + "start",
+        Func<string, (int? Context, bool? Vision, IReadOnlyList<string>? Levels)> detected) : Tool(children, NamePrefix + "start",
         "Start a new session as your child and give it its first message. Returns at once with the session's id; use session_wait to wait for it. " +
         "The child is a separate session in the same folder with its own context, agent and tools; its messages from you arrive as user messages. " +
         "Its questions and permission requests come back to you (session_wait shows them; session_answer answers them).\n\n" +
@@ -116,7 +116,7 @@ public static class SessionTools
         """)
     {
         /// <summary>The agents and models a child can be given, with their facts, and the defaults: the tail of the tool's description.</summary>
-        internal static string Choices(LoadedConfig config, string[] allowed, Func<string, (int? Context, bool? Vision)> detected)
+        internal static string Choices(LoadedConfig config, string[] allowed, Func<string, (int? Context, bool? Vision, IReadOnlyList<string>? Levels)> detected)
         {
             var text = new StringBuilder("Agents (default: " + config.App.Defaults.Agent + "):\n");
             foreach (var (name, agent) in config.Agents.OrderBy(a => a.Key, StringComparer.Ordinal))
@@ -134,11 +134,11 @@ public static class SessionTools
                 throw new ToolArgumentException($"Model '{model}' is not one this agent may use for a child. Models: {string.Join(", ", allowed)}.");
             if (string.IsNullOrWhiteSpace(effort)) return;
             string modelName = model is { Length: > 0 } ? model : ownModel;
-            var levels = config.App.Models[modelName].ReasoningLevels;
+            var levels = config.App.Models[modelName].ReasoningLevels?.Names ?? detected(modelName).Levels;
             if (levels is null)
                 throw new ToolArgumentException($"Model '{modelName}' has no effort levels, so effort '{effort}' can't be set. Leave effort out.");
-            if (!levels.Names.Contains(effort))
-                throw new ToolArgumentException($"Model '{modelName}' has no effort '{effort}'. Its efforts: {string.Join(", ", levels.Names)}.");
+            if (!levels.Contains(effort))
+                throw new ToolArgumentException($"Model '{modelName}' has no effort '{effort}'. Its efforts: {string.Join(", ", levels)}.");
         }
 
         protected override async Task<ToolResult> RunAsync(JsonElement input, CancellationToken cancellationToken)

@@ -298,8 +298,8 @@ public sealed partial class AgentSession : IDisposable
 
     public void SetReasoningEffort(string? effort)
     {
-        if (effort is not null && ModelConfig.ReasoningLevels is { } levels && !levels.Names.Contains(effort))
-            throw new SessionException($"'{effort}' is not a reasoning level of {Model.Name} ({string.Join(", ", levels.Names)}).");
+        if (effort is not null && ReasoningLevelNames is { } levels && !levels.Contains(effort))
+            throw new SessionException($"'{effort}' is not a reasoning level of {Model.Name} ({string.Join(", ", levels)}).");
         ReasoningEffort = effort;
         Info.ReasoningEffort = effort;
         _services.Store.UpdateSession(Info);
@@ -670,6 +670,7 @@ public sealed partial class AgentSession : IDisposable
     bool? _serverVision;
     int? _serverContext;
     int? _serverSlots;
+    IReadOnlyList<string>? _serverLevels;
     string? _loadedModelFor;
 
     /// <summary>
@@ -689,12 +690,14 @@ public sealed partial class AgentSession : IDisposable
             _serverVision = null;
             _serverContext = null;
             _serverSlots = null;
+            _serverLevels = null;
         }
         LoadedModelLookup = Task.CompletedTask;
         bool needsName = string.IsNullOrWhiteSpace(ModelConfig.Name);
         bool needsVision = ModelConfig.Vision is null;
         bool needsContext = ModelConfig.ContextWindow is null;
-        if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic || !(needsName || needsVision || needsContext)) return;
+        bool needsLevels = ModelConfig.ReasoningLevels is null;
+        if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic || !(needsName || needsVision || needsContext || needsLevels)) return;
         if (_services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return;
         string provider = ModelConfig.Provider;
         LoadedModelLookup = Task.Run(async () =>
@@ -717,6 +720,7 @@ public sealed partial class AgentSession : IDisposable
                 _serverVision = info.Vision;
                 _serverContext = info.ContextWindow;
                 _serverSlots = info.Slots;
+                _serverLevels = info.ReasoningLevels;
             }
             try { RefreshEnvironment(); }
             catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
@@ -757,6 +761,18 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
+
+    /// <summary>The reasoning levels the llama.cpp server reported for its loaded model, lowest to highest, or null.</summary>
+    public IReadOnlyList<string>? ServerReasoningLevels
+    {
+        get
+        {
+            lock (_loadedModelLock) return _serverLevels;
+        }
+    }
+
+    /// <summary>The levels this session offers and checks: the model entry's <c>reasoningLevels</c> when it has them (an override), else what the server reported, else none.</summary>
+    public IReadOnlyList<string>? ReasoningLevelNames => ModelConfig.ReasoningLevels?.Names ?? ServerReasoningLevels;
 
     /// <summary>The slot count the llama.cpp server reported, or null.</summary>
     public int? ServerSlots

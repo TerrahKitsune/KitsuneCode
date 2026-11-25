@@ -180,7 +180,7 @@ sealed partial class ChatWindow
         }
         _host.Controller!.Execute(new SwitchModel(name));
         // A model with reasoning levels asks for one, since the right level depends on the model.
-        if (picked && _host.Session!.ModelConfig.ReasoningLevels?.Names.ToList() is { Count: > 0 } levels
+        if (picked && _host.Session!.ReasoningLevelNames?.ToList() is { Count: > 0 } levels
             && Dialogs.Pick(_app, "Reasoning effort", $"{name}: Enter sets the level. Esc keeps {_host.Session.EffectiveEffort ?? "its default"}.", levels, selected: Math.Max(0, levels.IndexOf(_host.Session.EffectiveEffort ?? ""))) is { } level)
             _host.Controller!.Execute(new SetEffort(levels[level.Index]));
         Notice(ModelSummary());
@@ -209,7 +209,7 @@ sealed partial class ChatWindow
         var session = _host.Session!;
         if (level.Length == 0)
         {
-            var levels = session.ModelConfig.ReasoningLevels?.Names.ToList() ?? [];
+            var levels = session.ReasoningLevelNames?.ToList() ?? [];
             if (levels.Count == 0) { Notice($"{session.Model.Name} has no reasoningLevels."); return; }
             var pick = Dialogs.Pick(_app, "Reasoning effort", "Enter sets. Esc closes.", levels, selected: levels.IndexOf(session.EffectiveEffort ?? ""));
             if (pick is null) return;

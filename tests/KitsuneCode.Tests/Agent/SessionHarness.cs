@@ -21,6 +21,7 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
     /// <summary>What the server reports as the context per slot and the slot count; null means it doesn't say.</summary>
     public int? LoadedContext { get; set; }
     public int? LoadedSlots { get; set; }
+    public IReadOnlyList<string>? LoadedLevels { get; set; }
     public bool LookupFails { get; set; }
     public int Lookups { get; private set; }
     /// <summary>When set, the lookup waits for it, like a slow server.</summary>
@@ -30,7 +31,7 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
     {
         Lookups++;
         if (LookupWait is { } wait) await wait;
-        return LookupFails ? throw new HttpRequestException("connection refused") : new LoadedModelInfo(LoadedModel, LoadedVision, LoadedContext, LoadedSlots);
+        return LookupFails ? throw new HttpRequestException("connection refused") : new LoadedModelInfo(LoadedModel, LoadedVision, LoadedContext, LoadedSlots, LoadedLevels);
     }
 
     public IChatProvider For(string providerName) => this;
