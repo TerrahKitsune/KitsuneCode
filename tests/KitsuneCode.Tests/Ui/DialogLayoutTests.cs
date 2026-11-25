@@ -107,26 +107,32 @@ public class DialogLayoutTests
         Assert.Contains(controls, c => c.Text.StartsWith("Listing models"));
     }
 
+    static (Rectangle Content, List<Seen> Controls) AddModelForm(KitsuneCode.Core.Config.KnownModel known) =>
+        Layout(app => new ProviderDialogs(app, new KitsuneCode.Core.Config.KitsunePaths(Path.GetTempPath()), new HttpClient(), _ => { }, () => { }).AskModelForm("m", known));
+
     [Fact]
-    public void The_add_model_form_has_all_five_fields_inside_the_content_with_their_error_labels()
+    public void The_add_model_form_has_all_five_fields_inside_the_content_with_their_error_labels_when_nothing_is_known()
     {
-        var (content, controls) = Layout(app => new ProviderDialogs(app, new KitsuneCode.Core.Config.KitsunePaths(Path.GetTempPath()), new HttpClient(), _ => { }, () => { })
-            .AskModelForm("m", new KitsuneCode.Core.Providers.LoadedModelInfo("x", true, 229376)));
+        var (content, controls) = AddModelForm(KitsuneCode.Core.Config.KnownModel.Of(null, null));
 
         AssertFits(content, controls);
         Assert.Equal(5, controls.Count(c => c.Kind == "TextField"));
-        Assert.Contains(controls, c => c.Text.Contains("detected: 229376 per slot"));
     }
 
-    [Fact]
-    public void The_add_model_form_is_filled_in_with_what_the_providers_list_says()
+    [Theory]
+    [InlineData(2)]
+    [InlineData(1)]
+    public void The_add_model_form_fits_with_fewer_than_five_fields_and_shows_only_the_unknown_ones(int fields)
     {
-        var (content, controls) = Layout(app => new ProviderDialogs(app, new KitsuneCode.Core.Config.KitsunePaths(Path.GetTempPath()), new HttpClient(), _ => { }, () => { })
-            .AskModelForm("m", null, new KitsuneCode.Core.Providers.ListedModel(1048576, 393216, true, ["low", "high", "max"], "high")));
+        var known = fields == 2
+            ? KitsuneCode.Core.Config.KnownModel.Of(new KitsuneCode.Core.Providers.ListedModel(1048576, 393216, true), null)
+            : KitsuneCode.Core.Config.KnownModel.Of(null, new KitsuneCode.Core.Providers.LoadedModelInfo("x", true, 229376, 1, ["low", "high"]));
+        var (content, controls) = AddModelForm(known);
 
         AssertFits(content, controls);
-        Assert.Equal(["1048576", "393216", "yes", "low,high,max", "high"], controls.Where(c => c.Kind == "TextField").Select(c => c.Text));
-        Assert.Contains(controls, c => c.Text.StartsWith("Filled in from the provider's list"));
+        Assert.Equal(fields, controls.Count(c => c.Kind == "TextField"));
+        Assert.All(controls.Where(c => c.Kind == "TextField"), c => Assert.Equal("", c.Text));
+        Assert.DoesNotContain(controls, c => c.Text.Contains("detected"));
     }
 
     [Fact]

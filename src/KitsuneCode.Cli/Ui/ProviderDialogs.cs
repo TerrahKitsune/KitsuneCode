@@ -1,4 +1,3 @@
-using System.Globalization;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Providers;
 using Terminal.Gui.App;
@@ -190,9 +189,10 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     }
 
     /// <summary>
-    /// Adds a model. The id is filled in from the list, and the key defaults to the provider's name and the id. What a llama.cpp server reports is shown but left unset in
-    /// the file, so a change on the server is picked up. What the provider's list says about the model is filled into the form, since nothing
-    /// asks for it again later. Everything is optional.
+    /// Adds a model. The id is filled in from the list, and the key defaults to the provider's name and the id. Only what neither the
+    /// provider's list nor the llama.cpp server says is asked for; with nothing left to ask there is no form. What the list says is written
+    /// into the entry, since nothing asks for it again; what a llama.cpp server reports is left out of it, so the entry follows the loaded
+    /// model. The notice says what was taken and from where.
     /// </summary>
     /// <param name="listedId">An id picked from the provider's list, used as it is; null to ask for one ("add by id").</param>
     /// <param name="prefill">What the id prompt starts with when it is asked.</param>
@@ -210,48 +210,43 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
             if (string.IsNullOrWhiteSpace(key)) return null;
             key = key.Trim();
         }
-        var info = Probe(provider);
-        if (AskModelForm(id, info, list?.Details?.GetValueOrDefault(id)) is not { } entry) return null;
+        var known = KnownModel.Of(list?.Details?.GetValueOrDefault(id), Probe(provider));
+        if (AskModelForm(id, known) is not { } entry) return null;
         if (!Try(() => _store.AddModel(provider, key, entry))) return null;
-        say($"Added model {key}.");
+        say(known.Notice(key));
         return key;
     }
 
     /// <summary>
-    /// One form for what can't be known from the list: context window, output limit, vision, reasoning levels and their default. What the
-    /// server reports is shown beside the field, which stays blank (blank keeps detecting it). Values are checked as <see cref="ModelForm"/>
-    /// says and the errors are shown next to their fields. Add with nothing typed is valid; null when cancelled.
+    /// One form for the fields <paramref name="known"/> has no answer for, among: context window, output limit, vision, reasoning levels and
+    /// their default. Values are checked as <see cref="ModelForm"/> says and the errors are shown next to their fields. Everything is optional.
+    /// With every field known there is no form. Null when cancelled.
     /// </summary>
-    internal ModelEntry? AskModelForm(string id, LoadedModelInfo? info, ListedModel? listed = null)
+    internal ModelEntry? AskModelForm(string id, KnownModel known)
     {
-        string[] filled =
-        [
-            listed?.ContextWindow?.ToString(CultureInfo.InvariantCulture) ?? "",
-            listed?.MaxOutputTokens?.ToString(CultureInfo.InvariantCulture) ?? "",
-            listed?.Vision is { } images ? (images ? "yes" : "no") : "",
-            listed?.ReasoningLevels is { } levels ? string.Join(",", levels) : "",
-            listed?.ReasoningLevels is not null ? listed.DefaultLevel ?? "" : "",
-        ];
-        bool anyFilled = filled.Any(f => f.Length > 0);
-        string?[] hints =
-        [
-            info?.ContextWindow is { } window ? $"detected: {window} per slot" : null,
-            null,
-            info?.Vision is { } sees ? (sees ? "detected: takes images" : "detected: no images") : null,
-            null, null,
-        ];
-        string[] names = ["Context window (tokens)", "Output limit (tokens)", "Takes images (yes / no)", "Reasoning levels (a,b,c)", "Default level"];
-        string[] keys = [ModelForm.Context, ModelForm.Output, ModelForm.Vision, ModelForm.Levels, ModelForm.Effort];
+        if (known.Unknown.Count == 0) return known.Check(id, new Dictionary<ModelField, string>()).Entry;
+
+        var names = new Dictionary<ModelField, string>
+        {
+            [ModelField.Context] = "Context window (tokens)", [ModelField.Output] = "Output limit (tokens)", [ModelField.Vision] = "Takes images (yes / no)",
+            [ModelField.Levels] = "Reasoning levels (a,b,c)", [ModelField.Effort] = "Default level",
+        };
+        var keys = new Dictionary<ModelField, string>
+        {
+            [ModelField.Context] = ModelForm.Context, [ModelField.Output] = ModelForm.Output, [ModelField.Vision] = ModelForm.Vision,
+            [ModelField.Levels] = ModelForm.Levels, [ModelField.Effort] = ModelForm.Effort,
+        };
+        var asked = known.Unknown;
         ModelEntry? result = null;
-        using var dialog = new Dialog { Title = $"Add model {id}", Width = Dim.Percent(85), Height = 13 + Dialogs.ChromeRows };
-        dialog.Add(new Label { Text = anyFilled ? "Filled in from the provider's list. All optional: blank keeps the default." : "All optional: blank keeps what kc detects, or the default.", X = 0, Y = 0, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
-        var fields = new TextField[5];
-        var errors = new Label[5];
-        for (int i = 0; i < 5; i++)
+        using var dialog = new Dialog { Title = $"Add model {id}", Width = Dim.Percent(85), Height = 3 + asked.Count * 2 + Dialogs.ChromeRows };
+        dialog.Add(new Label { Text = "What the provider doesn't say. All optional: blank keeps what kc detects, or the default.", X = 0, Y = 0, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
+        var fields = new TextField[asked.Count];
+        var errors = new Label[asked.Count];
+        for (int i = 0; i < asked.Count; i++)
         {
             int y = 2 + i * 2;
-            dialog.Add(new Label { Text = names[i] + (hints[i] is { } hint ? $"  [{hint}]" : ""), X = 0, Y = y, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
-            fields[i] = new TextField { X = 3, Y = y + 1, Width = 24, Text = filled[i] };
+            dialog.Add(new Label { Text = names[asked[i]], X = 0, Y = y, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier });
+            fields[i] = new TextField { X = 3, Y = y + 1, Width = 24, Text = "" };
             errors[i] = new Label { Text = "", X = 30, Y = y + 1, Width = Dim.Fill(), Height = 1, HotKeySpecifier = NoHotKey.Specifier };
             dialog.Add(fields[i], errors[i]);
             Dialogs.Bracket(dialog, fields[i]);
@@ -260,8 +255,8 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         add.Accepting += (_, e) =>
         {
             e.Handled = true;
-            var check = ModelForm.Check(id, fields[0].Text, fields[1].Text, fields[2].Text, fields[3].Text, fields[4].Text);
-            for (int i = 0; i < 5; i++) errors[i].Text = check.Errors.GetValueOrDefault(keys[i], "");
+            var check = known.Check(id, asked.Select((field, i) => (field, fields[i].Text)).ToDictionary(p => p.field, p => p.Text));
+            for (int i = 0; i < asked.Count; i++) errors[i].Text = check.Errors.GetValueOrDefault(keys[asked[i]], "");
             if (!check.Valid) return;
             result = check.Entry;
             dialog.RequestStop();
