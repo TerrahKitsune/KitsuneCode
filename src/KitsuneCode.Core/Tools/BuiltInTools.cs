@@ -34,8 +34,8 @@ public static class BuiltInTools
 
     /// <summary>Whether a tool of this name exists, or may exist for some agent: a command cannot take it.</summary>
     public static bool IsToolName(string name) =>
-        Wrappable.ContainsKey(name) || name is "websearch" or "question" or "skill" or "subagent"
-        || name.StartsWith("session_", StringComparison.Ordinal) || name.StartsWith("mcp__", StringComparison.Ordinal);
+        Wrappable.ContainsKey(name) || name is Web.WebSearchTool.ToolName or QuestionTool.ToolName or Skills.SkillTool.ToolName or SubAgentTool.ToolName
+        || name.StartsWith(Sessions.SessionTools.NamePrefix, StringComparison.Ordinal) || name.StartsWith(Mcp.McpServers.ToolPrefix, StringComparison.Ordinal);
 
     /// <summary>The agent's shell: its own <c>shell</c> setting over <c>config.json</c>'s, filling a missing path.</summary>
     public static ShellConfig ResolveShell(AgentConfig agent, AppConfig app, Func<ShellConfig> detect)

@@ -38,7 +38,8 @@ public sealed class SubAgentTool : ITool
             """;
     }
 
-    public string Name => "subagent";
+    public const string ToolName = "subagent";
+    public string Name => ToolName;
 
     public string Description { get; }
 

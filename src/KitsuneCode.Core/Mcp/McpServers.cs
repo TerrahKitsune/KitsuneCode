@@ -37,6 +37,9 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
     public McpServers(McpConfig config, string workingFolder, IElicitationHandler elicitation, FileLog log)
         : this(config, () => workingFolder, elicitation, log) { }
 
+    /// <summary>The start of every MCP tool's name: <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.</summary>
+    public const string ToolPrefix = "mcp__";
+
     readonly Dictionary<string, Server> _servers = config.Servers.ToDictionary(s => s.Key, s => new Server(s.Key, s.Value));
 
     public IReadOnlyList<McpServerStatus> Status() =>
@@ -123,12 +126,12 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
     /// <summary>A server is wanted when the agent offers some of its tools, or a command wraps one of them (the tool itself may be <c>deny</c>).</summary>
     static bool Wanted(AgentConfig agent, string server) =>
         agent.Tools.Where(t => t.Value != Permission.Deny).Any(t => KeyCouldMatchServer(t.Key, server))
-        || agent.Commands.Values.Any(c => c.Tool.StartsWith($"mcp__{server}__", StringComparison.Ordinal));
+        || agent.Commands.Values.Any(c => c.Tool.StartsWith($"{ToolPrefix}{server}__", StringComparison.Ordinal));
 
     /// <summary>Whether a tools key can match a tool of <paramref name="server"/>: the server segment of <c>mcp__server__tool</c> may itself be a wildcard, as in <c>mcp__*__get_*</c>.</summary>
     static bool KeyCouldMatchServer(string key, string server)
     {
-        const string Prefix = "mcp__";
+        const string Prefix = ToolPrefix;
         if (key.StartsWith($"{Prefix}{server}__", StringComparison.Ordinal)) return true;
         if (!key.Contains('*')) return false;
         // A key that names no server could still match any of this server's tools: it can if what it fixes before its first * is not at odds with "mcp__server__".
@@ -260,7 +263,7 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         var named = new Dictionary<string, McpTool>();
         foreach (var t in tools)
         {
-            string name = UniqueName($"mcp__{server.Alias}__{Sanitized(t.Name)}", taken, named);
+            string name = UniqueName($"{ToolPrefix}{server.Alias}__{Sanitized(t.Name)}", taken, named);
             named[name] = new McpTool(this, server, t, name);
         }
         server.Tools = named;

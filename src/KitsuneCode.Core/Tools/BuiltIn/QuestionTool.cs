@@ -26,7 +26,8 @@ public sealed class QuestionTool(IQuestionAsker asker) : ITool
 {
     public const string Declined = "The user declined to answer.";
 
-    public string Name => "question";
+    public const string ToolName = "question";
+    public string Name => ToolName;
 
     public string Description => """
         Use this tool when you need to ask the user questions during execution. This allows you to:

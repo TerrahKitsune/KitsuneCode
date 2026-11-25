@@ -16,6 +16,8 @@ namespace KitsuneCode.Core.Tools.Sessions;
 /// </summary>
 public static class SessionTools
 {
+    /// <summary>The start of every session tool's name.</summary>
+    public const string NamePrefix = "session_";
 
     /// <param name="agent">The coordinator's agent, for its <c>childPermissions</c>.</param>
     /// <param name="prompt">Asks the coordinator's user when <c>childPermissions</c> says ask.</param>
@@ -93,7 +95,7 @@ public static class SessionTools
     }
 
     sealed class StartTool(ChildSessions children, LoadedConfig config, string[] allowed, string ownModel, Func<string?> ownEffort,
-        Func<string, (int? Context, bool? Vision)> detected) : Tool(children, "session_start",
+        Func<string, (int? Context, bool? Vision)> detected) : Tool(children, NamePrefix + "start",
         "Start a new session as your child and give it its first message. Returns at once with the session's id; use session_wait to wait for it. " +
         "The child is a separate session in the same folder with its own context, agent and tools; its messages from you arrive as user messages. " +
         "Its questions and permission requests come back to you (session_wait shows them; session_answer answers them).\n\n" +
@@ -167,7 +169,7 @@ public static class SessionTools
         }
     }
 
-    sealed class ListTool(ChildSessions children) : Tool(children, "session_list",
+    sealed class ListTool(ChildSessions children) : Tool(children, NamePrefix + "list",
         "List your children: id, title, agent, model, state (running, idle, waiting for input, or ended), context use, and anything they wait for you to answer.",
         """{ "type": "object", "properties": {} }""")
     {
@@ -187,7 +189,7 @@ public static class SessionTools
         }
     }
 
-    sealed class ReadTool(ChildSessions children) : Tool(children, "session_read",
+    sealed class ReadTool(ChildSessions children) : Tool(children, NamePrefix + "read",
         "Read a child's transcript as text: its messages and one line per tool call.",
         """
         {
@@ -209,7 +211,7 @@ public static class SessionTools
         }
     }
 
-    sealed class SendTool(ChildSessions children) : Tool(children, "session_send",
+    sealed class SendTool(ChildSessions children) : Tool(children, NamePrefix + "send",
         "Send a message to a child: it steers a turn that is running (it joins at the next step) and starts a turn when the child is idle. " +
         "A child that has ended is started again on its session first. Does not wait for an answer; use session_wait.",
         """
@@ -235,7 +237,7 @@ public static class SessionTools
         }
     }
 
-    sealed class WaitTool(ChildSessions children) : Tool(children, "session_wait",
+    sealed class WaitTool(ChildSessions children) : Tool(children, NamePrefix + "wait",
         "Wait until one of the listed children stops: its turn ended (you get its final answer) or it waits for input (you get what it asks, with ids for session_answer). " +
         "A child that is idle answers at once with its last answer. Always give a timeout; when it runs out nothing has stopped and you can wait again. " +
         "Wait instead of polling.",
@@ -286,7 +288,7 @@ public static class SessionTools
         }
     }
 
-    sealed class AnswerTool(ChildSessions children, AgentConfig agent, IPermissionPrompt prompt, SessionPermissions permissions) : Tool(children, "session_answer",
+    sealed class AnswerTool(ChildSessions children, AgentConfig agent, IPermissionPrompt prompt, SessionPermissions permissions) : Tool(children, NamePrefix + "answer",
         "Answer something a child waits for (session_wait and session_list show it with an id). " +
         "For a permission request answer allow or deny; for an elicitation decline, cancel, or a JSON object of the form's values to accept; " +
         "for a question one value per line: an option label, other:<text>, or decline. Allowing a permission or accepting an elicitation is checked " +
@@ -354,7 +356,7 @@ public static class SessionTools
         };
     }
 
-    sealed class StopTool(ChildSessions children) : Tool(children, "session_stop",
+    sealed class StopTool(ChildSessions children) : Tool(children, NamePrefix + "stop",
         "Stop a child's turn (like pressing Esc twice), or with end=true close the child's session process. An ended child can be started again with session_send.",
         """
         {

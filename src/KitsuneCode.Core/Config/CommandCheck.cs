@@ -48,7 +48,7 @@ public static partial class CommandCheck
 
         bool wrapsBash = command.Tool == "bash";
         if (commands.ContainsKey(command.Tool)) yield return "a command cannot wrap another command";
-        else if (command.Tool.StartsWith("mcp__", StringComparison.Ordinal)) { /* its parameters are known once its server has connected */ }
+        else if (command.Tool.StartsWith(Mcp.McpServers.ToolPrefix, StringComparison.Ordinal)) { /* its parameters are known once its server has connected */ }
         else if (!BuiltInTools.Wrappable.TryGetValue(command.Tool, out var schema)) yield return $"the tool '{command.Tool}' does not exist";
         else
             foreach (var parameter in command.Parameters.Keys.Where(p => !ParameterNames(schema).Contains(p)))
@@ -64,7 +64,10 @@ public static partial class CommandCheck
             {
                 if (kind == ArgumentKind.Shell) yield return $"argument '{argument}': quote and escape do not apply to a shell argument";
                 else if (kind == ArgumentKind.Path && wrapsBash) yield return $"argument '{argument}': quote and escape do not apply to a path in a command that wraps bash";
+                else if (kind == ArgumentKind.String && wrapsBash) yield return $"argument '{argument}': quote and escape do not make a string safe for bash, which still expands $(…) and backticks inside double quotes; use the type shell";
             }
+            if (shape.Kind is { } known && shape.Default is { } fallback && (known == ArgumentKind.Number ? JsonValueKind.Number : JsonValueKind.String) is var wanted && fallback.ValueKind != wanted)
+                yield return $"argument '{argument}': the default must be {(known == ArgumentKind.Number ? "a number" : "a string")}";
             if (!used.Contains(argument)) yield return $"argument '{argument}' is not used by any parameter";
         }
     }

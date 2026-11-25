@@ -143,6 +143,71 @@ public class CommandPermissionTests
     }
 
     [Fact]
+    public async Task The_prompt_names_the_command_with_the_models_arguments_and_not_the_wrapped_tools_text()
+    {
+        using var outside = new TempDir();
+        var prompt = new ScriptedPrompt(PermissionAnswer.Deny);
+        var (box, dir, context) = Box(Create(), prompt: prompt);
+        using (dir)
+        {
+            string target = Path.Combine(outside.Path, "x").Replace('\\', '/');
+            await box.RunAsync("create_dir", Make(target), context, CancellationToken.None);
+
+            var asked = Assert.Single(prompt.Asked);
+            Assert.StartsWith($"create_dir dir={target} (outside the working folder:", asked.Reason);
+            Assert.DoesNotContain("mkdir", asked.Reason);
+            Assert.DoesNotContain("mkdir", PermissionText.Describe(asked.Tool, asked.Input, dir.Path));
+        }
+    }
+
+    const string ReadCommand = """
+        "commands": { "peek": { "tool": "read", "arguments": { "file": { "type": "path" } }, "parameters": { "filePath": "{@file}" } } }
+        """;
+
+    [Fact]
+    public async Task A_command_around_a_read_only_tool_follows_the_read_rules_for_its_paths()
+    {
+        var prompt = new ScriptedPrompt();
+        var (box, dir, context) = Box(CommandToolTests.Agent($$"""{ "name": "t", "externalPaths": "ask", {{ReadCommand}} }"""), prompt: prompt);
+        using (dir)
+        {
+            string inGit = dir.File(".git/config", "[core]");
+            using var logs = new TempDir();
+            string logged = logs.File("tool-output/x.txt", "full output");
+            context = new ToolContext { WorkingFolder = dir.Path, SessionLogDir = logs.Path, CallId = "c1" };
+
+            Assert.False((await box.RunAsync("peek", JsonSerializer.SerializeToElement(new { file = inGit }), context, CancellationToken.None)).IsError);
+            Assert.False((await box.RunAsync("peek", JsonSerializer.SerializeToElement(new { file = logged }), context, CancellationToken.None)).IsError);
+            Assert.Empty(prompt.Asked);
+        }
+    }
+
+    [Fact]
+    public async Task A_command_around_bash_write_edit_or_an_mcp_tool_keeps_the_write_rules()
+    {
+        var prompt = new ScriptedPrompt(PermissionAnswer.Deny, PermissionAnswer.Deny, PermissionAnswer.Deny);
+        var (box, dir, context) = Box(CommandToolTests.Agent("""
+            { "name": "t", "externalPaths": "ask", "commands": {
+              "sh": { "tool": "bash", "arguments": { "file": { "type": "path" } }, "parameters": { "command": "cat {@file}" } },
+              "put": { "tool": "write", "arguments": { "file": { "type": "path" } }, "parameters": { "filePath": "{@file}", "content": "x" } },
+              "lua": { "tool": "mcp__lua__run", "arguments": { "file": { "type": "path" } }, "parameters": { "code": "{@file}" } } } }
+            """), prompt: prompt);
+        using (dir)
+        {
+            string inGit = dir.File(".git/config", "[core]");
+            using var logs = new TempDir();
+            string logged = logs.File("tool-output/x.txt", "full output");
+            context = new ToolContext { WorkingFolder = dir.Path, SessionLogDir = logs.Path, CallId = "c1" };
+            foreach (var command in new[] { "sh", "put" })
+                Assert.True((await box.RunAsync(command, JsonSerializer.SerializeToElement(new { file = inGit }), context, CancellationToken.None)).Denied);
+            Assert.Equal([true, true], prompt.Asked.Select(a => a.InGit));
+            Assert.True((await box.RunAsync("sh", JsonSerializer.SerializeToElement(new { file = logged }), context, CancellationToken.None)).Denied);
+            Assert.Equal(3, prompt.Asked.Count);
+            Assert.Contains("outside the working folder", prompt.Asked[2].Reason);
+        }
+    }
+
+    [Fact]
     public async Task A_coordinator_is_asked_for_a_childs_command_like_for_any_other_tool()
     {
         var prompt = new ScriptedPrompt(PermissionAnswer.AllowOnce);

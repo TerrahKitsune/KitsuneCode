@@ -108,7 +108,8 @@ public interface IImplicitTool : ITool;
 
 public sealed class SkillTool(SkillCatalog catalog) : IImplicitTool
 {
-    public string Name => "skill";
+    public const string ToolName = "skill";
+    public string Name => ToolName;
 
     public string Description =>
         "Load a skill's full instructions by name (the skills are listed in the system prompt). The result is the skill's " +

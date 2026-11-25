@@ -85,6 +85,21 @@ public class CommandConfigTests
         "two words": { "tool": "bash", "arguments": {}, "parameters": { "command": "ls" } }
         """, "the name must be 1 to 64 letters, digits, _ or -")]
     [InlineData("""
+        "x": { "tool": "bash", "arguments": { "s": { "type": "string", "quote": "\"", "escape": "\\" } }, "parameters": { "command": "echo {@s}" } }
+        """, "do not make a string safe for bash")]
+    [InlineData("""
+        "x": { "tool": "bash", "arguments": { "s": { "type": "string", "quote": "'" } }, "parameters": { "command": "echo {@s}" } }
+        """, "do not make a string safe for bash")]
+    [InlineData("""
+        "x": { "tool": "bash", "arguments": { "n": { "type": "number", "default": "five" } }, "parameters": { "command": "sleep {@n}" } }
+        """, "argument 'n': the default must be a number")]
+    [InlineData("""
+        "x": { "tool": "bash", "arguments": { "s": { "type": "shell", "default": 5 } }, "parameters": { "command": "echo {@s}" } }
+        """, "argument 's': the default must be a string")]
+    [InlineData("""
+        "x": { "tool": "bash", "arguments": { "d": { "type": "path", "default": true } }, "parameters": { "command": "ls {@d}" } }
+        """, "argument 'd': the default must be a string")]
+    [InlineData("""
         "outer": { "tool": "good", "arguments": {}, "parameters": {} }
         """, "a command cannot wrap another command")]
     public void A_malformed_command_is_left_out_with_a_warning_naming_the_file_and_the_command_and_the_rest_still_loads(string malformed, string problem)
@@ -96,6 +111,18 @@ public class CommandConfigTests
         Assert.StartsWith($"{file}: commands.", warning);
         Assert.Contains(problem, warning);
         Assert.Equal("builder", agent.Name);
+    }
+
+    [Fact]
+    public void A_string_without_quote_stays_allowed_in_a_bash_command_and_so_does_a_number_with_one_and_a_quoted_string_for_another_tool()
+    {
+        var agent = Read("""
+            "raw": { "tool": "bash", "arguments": { "s": { "type": "string" } }, "parameters": { "command": "echo {@s}" } },
+            "num": { "tool": "bash", "arguments": { "n": { "type": "number", "quote": "\"", "default": 5 } }, "parameters": { "command": "sleep {@n}" } },
+            "lua": { "tool": "mcp__lua__run", "arguments": { "s": { "type": "string", "quote": "\"", "escape": "\\" } }, "parameters": { "code": "say({@s})" } }
+            """, out _);
+        Assert.Empty(agent.Warnings);
+        Assert.Equal(["raw", "num", "lua"], agent.Commands.Keys);
     }
 
     [Fact]

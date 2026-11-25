@@ -27,7 +27,6 @@ public static class CommandText
             ? "'" + value.Replace("'", "'\\''") + "'"
             : "'" + string.Concat(value.Select(c => c is '\'' or '‘' or '’' or '‚' or '‛' ? $"{c}{c}" : c.ToString())) + "'";
 
-    /// <summary>A path as the full path with forward slashes, which both shells and every program on Windows read.</summary>
-    public static string FullPath(string path, string workingFolder) =>
-        BuiltIn.ToolPaths.Resolve(path, workingFolder).Replace('\\', '/');
+    /// <summary>A full path with forward slashes, which both shells and every program on Windows read.</summary>
+    public static string ForwardSlashes(string fullPath) => fullPath.Replace('\\', '/');
 }

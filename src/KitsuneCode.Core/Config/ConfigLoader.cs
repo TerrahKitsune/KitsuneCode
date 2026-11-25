@@ -256,7 +256,7 @@ public static class ConfigLoader
                     throw new ConfigException(file, $"hooks.{hookEvent}[{i}].command", "is required");
         }
         foreach (var key in agent.Tools.Keys)
-            if (key.StartsWith("mcp__", StringComparison.Ordinal) && !McpServers.IsMatchableKey(key))
+            if (key.StartsWith(McpServers.ToolPrefix, StringComparison.Ordinal) && !McpServers.IsMatchableKey(key))
                 throw new ConfigException(file, $"tools.{key}", "MCP tool names use only letters, digits, _ and -; write any other character as _, as the model sees the name");
         if (agent.Compaction.At is <= 0 or > 1)
             throw new ConfigException(file, "compaction.at", "must be a share of the context window, above 0 and at most 1");

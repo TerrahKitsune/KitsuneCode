@@ -39,6 +39,19 @@ public sealed partial class CommandTool(string name, CommandConfig command, Func
     public IEnumerable<string> Paths(JsonElement input, string workingFolder) =>
         command.Arguments.Where(a => a.Value.Kind == ArgumentKind.Path).Select(a => Resolve(a.Key, Text(a.Key, a.Value, input), workingFolder)).ToList();
 
+    /// <summary>The call as a prompt names it: the command and the model's own arguments, such as <c>create_dir dir=C:/other/x</c>.</summary>
+    public string Describe(JsonElement input)
+    {
+        const int MaxValue = 200;
+        var given = command.Arguments.Keys
+            .Where(a => input.ValueKind == JsonValueKind.Object && input.TryGetProperty(a, out var v) && v.ValueKind != JsonValueKind.Null)
+            .Select(a => (Name: a, Value: input.GetProperty(a)))
+            .Select(a => $"{a.Name}={Cut(a.Value.ValueKind == JsonValueKind.String ? a.Value.GetString()! : a.Value.GetRawText(), MaxValue)}");
+        return string.Join(' ', [name, .. given]);
+    }
+
+    static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
+
     public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
         if (find(command.Tool) is not { } wrapped) return ToolResult.Error($"{name} cannot run: the tool {command.Tool} is not available.");
@@ -62,7 +75,7 @@ public sealed partial class CommandTool(string name, CommandConfig command, Func
         switch (shape.Kind)
         {
             case ArgumentKind.Path:
-                string full = CommandText.FullPath(Resolve(argument, text, workingFolder), workingFolder);
+                string full = CommandText.ForwardSlashes(Resolve(argument, text, workingFolder));
                 return new(JsonValue.Create(full), command.Tool == "bash" ? CommandText.ShellWord(full, shell) : CommandText.Quoted(full, shape.Quote, shape.Escape));
             case ArgumentKind.Shell:
                 return new(JsonValue.Create(text), CommandText.ShellWord(text, shell));

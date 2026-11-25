@@ -46,9 +46,9 @@ public sealed class GatedToolBox(
     /// <summary>Whether an MCP tool exists is known once its server has connected: a command whose tool the server lacks, or whose parameters the tool lacks, is left out with a warning.</summary>
     void LeaveOutCommandsMissingTheirMcpTool()
     {
-        foreach (var command in Commands.Values.Where(c => c.Wraps.StartsWith("mcp__", StringComparison.Ordinal) && !_leftOut.Contains(c.Name)))
+        foreach (var command in Commands.Values.Where(c => c.Wraps.StartsWith(Mcp.McpServers.ToolPrefix, StringComparison.Ordinal) && !_leftOut.Contains(c.Name)))
         {
-            int end = command.Wraps.IndexOf("__", "mcp__".Length, StringComparison.Ordinal);
+            int end = command.Wraps.IndexOf("__", Mcp.McpServers.ToolPrefix.Length, StringComparison.Ordinal);
             string server = end < 0 ? command.Wraps : command.Wraps[..(end + 2)];
             if (!base.Offered.Any(t => t.Name.StartsWith(server, StringComparison.Ordinal))) continue;
             string? problem = Wrapped(command.Wraps) is not { } tool
@@ -114,8 +114,12 @@ public sealed class GatedToolBox(
         ToolPaths.IsInside(path, context.WorkingFolder) || (context.ScratchDir is { } scratch && ToolPaths.IsInside(path, scratch))
         || (_childScratchpad?.Invoke(path) ?? false) || _session.Grants.IsFolderGranted(path);
 
-    // The session log folder and skill folders are readable, not writable, outside the working folder.
-    static bool ReadsOnly(ITool tool) => tool is ReadTool or GlobTool or GrepTool or ListTool;
+    // The session log folder and skill folders are readable, not writable, outside the working folder. A command follows the tool it wraps.
+    static bool ReadsOnly(ITool tool) =>
+        tool is ReadTool or GlobTool or GrepTool or ListTool
+        || (tool is CommandTool { Wraps: var wrapped } && ReadOnlyTools.Contains(wrapped));
+
+    static readonly HashSet<string> ReadOnlyTools = [new ReadTool(new FileReadTracker(), 0).Name, new ListTool().Name, new GlobTool().Name, new GrepTool().Name];
 
     static string ResolveWorkdir(string workdir, string workingFolder)
     {
@@ -132,7 +136,7 @@ public sealed class GatedToolBox(
         if (tool is Skills.IImplicitTool) return null;
         var rule = tool is CommandTool ? Permission.Allow : PermissionRules.For(_agent.Tools, tool.Name) ?? Permission.Deny;
         string? command = tool is BashTool ? ToolArgs.OptionalString(input, "command") : null;
-        string reason = command is null ? tool.Name : $"bash: {command}";
+        string reason = command is not null ? $"bash: {command}" : tool is CommandTool commandTool ? commandTool.Describe(input) : tool.Name;
 
         var outside = tool is IPathTool paths
             ? paths.Paths(input, context.WorkingFolder)

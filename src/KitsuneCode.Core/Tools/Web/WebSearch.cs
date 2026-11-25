@@ -73,7 +73,8 @@ public sealed class WebSearchTool(ISearchProvider provider) : ITool
     public const int DefaultResults = 5;
     public const int MaxResults = 20;
 
-    public string Name => "websearch";
+    public const string ToolName = "websearch";
+    public string Name => ToolName;
 
     public string Description => """
         Search the web and return the best matches, each as a title, URL and short snippet.
