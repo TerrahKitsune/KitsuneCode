@@ -141,7 +141,7 @@ public class CommandToolTests
         }
     }
 
-    static ToolContext Context(TempDir dir) => new() { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" };
+    internal static ToolContext Context(TempDir dir) => new() { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" };
 
     static async Task<JsonElement> Filled(string commandJson, object args, TempDir dir)
     {
@@ -252,13 +252,13 @@ public class CommandToolTests
 
     // ---- an agent's commands in its toolbox
 
-    static AgentConfig Agent(string json)
+    internal static AgentConfig Agent(string json)
     {
         using var dir = new TempDir();
         return ConfigLoader.ReadAgent(dir.File("agent.json", json));
     }
 
-    static (GatedToolBox Box, TempDir Dir, ToolContext Context) Box(AgentConfig agent, Func<IEnumerable<ITool>>? extra = null, Func<CancellationToken, Task>? prepare = null, Action<string>? notify = null, IPermissionPrompt? prompt = null)
+    internal static (GatedToolBox Box, TempDir Dir, ToolContext Context) Box(AgentConfig agent, Func<IEnumerable<ITool>>? extra = null, Func<CancellationToken, Task>? prepare = null, Action<string>? notify = null, IPermissionPrompt? prompt = null)
     {
         var dir = new TempDir();
         var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new FileReadTracker());
@@ -266,7 +266,7 @@ public class CommandToolTests
         return (box, dir, Context(dir));
     }
 
-    const string CreateDir = """
+    internal const string CreateDir = """
         "commands": {
           "create_dir": {
             "description": "Create a folder",
@@ -339,7 +339,7 @@ public class CommandToolTests
     // ---- MCP tools
 
     /// <summary>An in-process MCP server with one tool, <c>say</c>, that answers with its <c>text</c> argument.</summary>
-    sealed class SayingServer : IAsyncDisposable
+    internal sealed class SayingServer(Func<McpServer, ElicitRequestParams, CancellationToken, Task<string>>? elicit = null) : IAsyncDisposable
     {
         readonly Pipe _toServer = new(), _toClient = new();
         McpServer? _server;
@@ -356,7 +356,12 @@ public class CommandToolTests
                     {
                         Tools = [new Tool { Name = "say", Description = "Says it.", InputSchema = JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement.Clone() }],
                     }),
-                    CallToolHandler = (request, _) => ValueTask.FromResult(new CallToolResult { Content = [new TextContentBlock { Text = "said " + request.Params!.Arguments!["text"].GetString() }] }),
+                    CallToolHandler = async (request, ct) =>
+                    {
+                        string said = "said " + request.Params!.Arguments!["text"].GetString();
+                        if (elicit is not null) said += " " + await elicit(request.Server, new ElicitRequestParams { Message = "Which?", RequestedSchema = new() }, ct);
+                        return new CallToolResult { Content = [new TextContentBlock { Text = said }] };
+                    },
                 },
             };
             _server = McpServer.Create(new StreamServerTransport(_toServer.Reader.AsStream(), _toClient.Writer.AsStream()), options);
@@ -373,13 +378,13 @@ public class CommandToolTests
         }
     }
 
-    static async Task<(GatedToolBox Box, McpServers Servers, SayingServer Fake, TempDir Dir, ToolContext Context, List<string> Notices)> McpBox(string commands)
+    internal static async Task<(GatedToolBox Box, McpServers Servers, SayingServer Fake, TempDir Dir, ToolContext Context, List<string> Notices)> McpBox(string commands, IElicitationHandler? elicitation = null, SayingServer? server = null)
     {
         var agent = Agent($$"""{ "name": "t", "tools": { "mcp__other__*": "deny" }, "commands": { {{commands}} } }""");
         var dir = new TempDir();
-        var fake = new SayingServer();
+        var fake = server ?? new SayingServer();
         var config = new McpConfig { Servers = { ["fake"] = new McpServerConfig { Type = McpTransport.Stdio, Command = "unused", TimeoutMs = 10000 } } };
-        var servers = new McpServers(config, dir.Path, new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt"))) { TransportFactory = _ => fake.Start() };
+        var servers = new McpServers(config, dir.Path, elicitation ?? new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt"))) { TransportFactory = _ => fake.Start() };
         var notices = new List<string>();
         var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new FileReadTracker());
         var box = new GatedToolBox(agent, () => tools.Concat(servers.Tools), new SessionPermissions(), new DenyingPermissionPrompt(),
@@ -387,7 +392,7 @@ public class CommandToolTests
         return (box, servers, fake, dir, Context(dir), notices);
     }
 
-    const string Say = """
+    internal const string Say ="""
         "speak": { "description": "Say it", "tool": "mcp__fake__say", "arguments": { "words": { "type": "string", "quote": "\"", "escape": "\\" } }, "parameters": { "text": "<{@words}>" } }
         """;
 
