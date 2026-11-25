@@ -6,7 +6,7 @@
 - **Shell:** the bash tool runs `bash -c` with the first `bash` on the `PATH` (split on `:`), else `/bin/bash`.
   PowerShell is never picked on Linux.
 - **Paths:** any path starting with `/` is absolute and paths are case-sensitive. The Git Bash `/c/…` mapping and
-  drive letters are Windows-only. `externalPaths` and the bash path guard follow the same rules.
+  drive letters are Windows-only. `externalPaths` follows the same rules.
 - **Image paste:** pasting an image from the clipboard is Windows-only; attach images with `@path` instead.
 - **Child processes:** Windows ends everything `kc` started with a job object. On Linux `kc` finds its children
   through `/proc` and kills their process trees when it exits, on SIGTERM and on SIGHUP (what an SSH disconnect

@@ -12,6 +12,7 @@ public static class DefaultAgents
         - Use the tools to look before you change anything. Read the files you edit, and follow the project's
           existing style and patterns.
         - Keep changes to what was asked. Don't refactor or add features nobody asked for.
+        - Put throwaway files (notes, scratch output) in the Scratchpad folder named in your environment, not in the project and not in a temp folder.
         - After a change, build and run the tests when the project has them, and say what you ran and what it showed.
         - Ask before anything destructive or hard to undo (deleting files, rewriting history, touching shared systems).
         - Be concise. Refer to code as path:line.

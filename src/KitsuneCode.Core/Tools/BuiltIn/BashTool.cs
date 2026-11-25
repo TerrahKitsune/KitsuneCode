@@ -36,6 +36,7 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
           - If the output exceeds {{limits.MaxLines}} lines or {{limits.MaxBytes}} bytes, it will be truncated and the full output will be written to a file. You can use read with offset/limit to read specific sections or grep to search the full content.
           - Avoid using this tool to search, read, edit or write files: use the glob, grep, read, edit and write tools instead.
           - Use the workdir parameter instead of `cd <directory> && <command>`.
+          - Put throwaway files in the Scratchpad folder named in the environment, not in the project and not in a temp folder.
         """;
 
     string BashDescription => OperatingSystem.IsWindows() ? GitBashDescription : LinuxBashDescription;
