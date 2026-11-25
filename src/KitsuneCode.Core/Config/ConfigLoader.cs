@@ -19,8 +19,7 @@ public sealed class LoadedConfig(KitsunePaths paths, AppConfig app, McpConfig mc
             $"no agent named '{name}' (agents: {string.Join(", ", Agents.Keys.Order())})");
 
     public ModelConfig Model(string name) =>
-        App.Models.TryGetValue(name, out var model) ? model
-        : throw new ConfigException(Paths.ProvidersDir, "models", $"no model named '{name}' (models: {string.Join(", ", App.Models.Keys.Order())}).{App.FullNameHint(name)}");
+        App.Find(name) ?? throw new ConfigException(Paths.ProvidersDir, "models", $"no model named '{name}' (models: {string.Join(", ", App.Models.Keys.Order())}).{App.FullNameHint(name)}");
 }
 
 /// <summary>A config problem, naming the file and, when known, the field.</summary>
@@ -34,7 +33,8 @@ public sealed class ConfigException(string file, string? field, string problem)
 public sealed class ProviderFileShape
 {
     public ProviderConfig Connection { get; set; } = new();
-    public Dictionary<string, ModelConfig> Models { get; set; } = [];
+    /// <summary>Null when the file has no <c>models</c>, as a <c>single</c> provider's has none.</summary>
+    public Dictionary<string, ModelConfig>? Models { get; set; }
 }
 
 public static class ConfigLoader
@@ -129,7 +129,7 @@ public static class ConfigLoader
             ValidateProvider(file, shape);
             app.Providers[name] = shape.Connection;
             app.ProviderFiles[name] = file;
-            foreach (var (key, model) in shape.Models)
+            foreach (var (key, model) in shape.Models ?? [])
             {
                 model.Provider = name;
                 model.Key = key;
@@ -140,11 +140,13 @@ public static class ConfigLoader
 
     static void ValidateProvider(string file, ProviderFileShape shape)
     {
-        if (shape.Connection.Type == ProviderType.OpenAI && string.IsNullOrWhiteSpace(shape.Connection.BaseUrl))
-            throw new ConfigException(file, "connection.baseUrl", "is required for an openai provider");
+        if (shape.Connection.Type is ProviderType.OpenAI or ProviderType.Single && string.IsNullOrWhiteSpace(shape.Connection.BaseUrl))
+            throw new ConfigException(file, "connection.baseUrl", $"is required for {(shape.Connection.Type == ProviderType.Single ? "a single" : "an openai")} provider");
+        if (shape.Connection.Type == ProviderType.Single && shape.Models is not null)
+            throw new ConfigException(file, "models", "a single provider takes no models: its one model is whatever its server has loaded");
         if (!string.IsNullOrWhiteSpace(shape.Connection.BaseUrl) && !Providers.ProviderHttp.IsValidBaseUrl(shape.Connection.BaseUrl))
             throw new ConfigException(file, "connection.baseUrl", "must start with http:// or https://");
-        foreach (var (name, model) in shape.Models)
+        foreach (var (name, model) in shape.Models ?? [])
         {
             if (string.IsNullOrWhiteSpace(model.Id))
                 throw new ConfigException(file, $"models.{name}.id", "is required");
@@ -216,7 +218,7 @@ public static class ConfigLoader
             if (search.ApiKey is null)
                 throw new ConfigException(file, "search.apiKey", "is required, as a {env:NAME} or {file:path} reference");
         }
-        if (app.TitleModel is { } titleModel && !app.Models.ContainsKey(titleModel))
+        if (app.TitleModel is { } titleModel && app.Find(titleModel) is null)
             throw new ConfigException(file, "titleModel", $"unknown model '{titleModel}'.{app.FullNameHint(titleModel)}");
         if (app.Defaults.CompactAt is <= 0 or > 1)
             throw new ConfigException(file, "defaults.compactAt", "must be a share of the context window, above 0 and at most 1");

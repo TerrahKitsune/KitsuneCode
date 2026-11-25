@@ -1,0 +1,274 @@
+using System.Net;
+using System.Text.Json.Nodes;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Tools.Sessions;
+using KitsuneCode.Tests.Agent;
+
+namespace KitsuneCode.Tests.Providers;
+
+/// <summary>The <c>single</c> provider type: one server, and the one model it has loaded.</summary>
+public class SingleProviderTests
+{
+    static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    const string Single = """{ "connection": { "type": "single", "baseUrl": "http://127.0.0.1:1/v1" } }""";
+
+    static SessionHarness Harness(string? baseUrl = null) =>
+        new(paths => SessionHarness.EditLlama(paths, _ => baseUrl is null ? Single : Single.Replace("http://127.0.0.1:1/v1", baseUrl)));
+
+    // ---- the file
+
+    [Fact]
+    public void A_single_provider_file_with_a_models_table_does_not_load()
+    {
+        using var h = new SessionHarness();
+        SessionHarness.EditLlama(h.Paths, _ => """{ "connection": { "type": "single", "baseUrl": "http://x/v1" }, "models": {} }""");
+
+        var e = Assert.Throws<ConfigException>(() => ConfigLoader.Load(h.Paths));
+
+        Assert.Contains("llama.json: models: a single provider takes no models", e.Message);
+    }
+
+    [Fact]
+    public void A_single_provider_needs_a_base_url()
+    {
+        using var h = new SessionHarness();
+        SessionHarness.EditLlama(h.Paths, _ => """{ "connection": { "type": "single" } }""");
+
+        Assert.Contains("connection.baseUrl: is required for a single provider", Assert.Throws<ConfigException>(() => ConfigLoader.Load(h.Paths)).Message);
+    }
+
+    [Fact]
+    public void Any_name_under_a_single_provider_stands_for_its_one_model_and_others_do_not()
+    {
+        using var h = Harness();
+        var app = ConfigLoader.Load(h.Paths).App;
+
+        Assert.True(app.IsAvailable("llama/local"));
+        Assert.True(app.IsAvailable("llama/anything/at all"));
+        Assert.False(app.IsAvailable("local"));
+        Assert.False(app.IsAvailable("other/local"));
+        Assert.Equal(["llama/(offline)"], app.AvailableModels);
+        Assert.True(app.SameModel("llama/local", "llama/qwen3.8"));
+
+        app.ServerModels["llama"] = SingleModel.From("llama", "qwen3.8", null);
+        Assert.Equal(["llama/qwen3.8"], app.AvailableModels);
+        Assert.Same(app.ServerModels["llama"], app.Find("llama/local"));
+    }
+
+    // ---- the probe
+
+    static OpenAIProvider Server(FakeHttp http) =>
+        new("llama", new ProviderConfig { Type = ProviderType.Single, BaseUrl = "http://127.0.0.1:9931/v1" }, http.Client());
+
+    static async Task<ModelConfig> ProbeAsync(FakeHttp http)
+    {
+        var app = new AppConfig { Providers = { ["llama"] = new ProviderConfig { Type = ProviderType.Single, BaseUrl = "http://127.0.0.1:9931/v1" } } };
+        var server = Server(http);
+        var model = await SingleModel.ProbeAsync(app, new OneProvider(server), "llama", Token);
+        Assert.Same(model, app.ServerModels["llama"]);
+        return model;
+    }
+
+    sealed class OneProvider(IChatProvider provider) : IProviderFactory
+    {
+        public IChatProvider For(string providerName) => provider;
+    }
+
+    [Theory]
+    [InlineData("qwen3.8", "qwen3.8")]
+    [InlineData("C:\\AI\\models\\Qwen3-8B-Q4_K_M.gguf", "Qwen3-8B-Q4_K_M")]
+    [InlineData("/models/sub/gemma.GGUF", "gemma")]
+    public async Task The_model_is_named_after_the_first_id_the_server_lists_without_folder_or_gguf_ending(string listed, string name)
+    {
+        var http = new FakeHttp()
+            .Respond(HttpStatusCode.OK, new JsonObject { ["data"] = new JsonArray(new JsonObject { ["id"] = listed }, new JsonObject { ["id"] = "second" }) }.ToJsonString())
+            .Respond(HttpStatusCode.NotFound, "");
+
+        var model = await ProbeAsync(http);
+
+        Assert.Equal(name, model.Key);
+        Assert.Equal(listed, model.Id);
+        Assert.Equal("http://127.0.0.1:9931/v1/models", http.Requests[0].RequestUri!.ToString());
+    }
+
+    [Fact]
+    public async Task What_props_reports_describes_the_model()
+    {
+        var http = new FakeHttp()
+            .Respond(HttpStatusCode.OK, """{"data":[{"id":"qwen3.8"}]}""")
+            .Respond(HttpStatusCode.OK, """
+                { "model_path": "C:/m/Qwen3.gguf", "modalities": { "vision": true }, "total_slots": 2,
+                  "default_generation_settings": { "n_ctx": 65536, "params": { "n_predict": 8192, "reasoning_format": "none" } },
+                  "chat_template_caps": { "reasoning_effort_levels": ["low", "high"] } }
+                """);
+
+        var model = await ProbeAsync(http);
+
+        Assert.Equal("llama/qwen3.8", model.FullName);
+        Assert.Equal("Qwen3", model.Name);
+        Assert.Equal(65536, model.ContextWindow);
+        Assert.True(model.Vision);
+        Assert.Equal(["low", "high"], model.ReasoningLevels!.Names);
+        Assert.False(model.NoOutputLimit);
+        Assert.Equal(8192, model.MaxOutputTokens);
+        Assert.True(model.ThinkTags);
+        Assert.Null(model.ReasoningEffort);
+        Assert.Null(model.CompactAt);
+    }
+
+    [Fact]
+    public async Task An_unlimited_output_and_a_parsed_reasoning_format_send_no_limit_and_use_no_think_tags()
+    {
+        var http = new FakeHttp()
+            .Respond(HttpStatusCode.OK, """{"data":[{"id":"m"}]}""")
+            .Respond(HttpStatusCode.OK, """{ "default_generation_settings": { "n_ctx": 4096, "params": { "n_predict": -1, "reasoning_format": "deepseek" } } }""");
+
+        var model = await ProbeAsync(http);
+
+        Assert.True(model.NoOutputLimit);
+        Assert.False(model.ThinkTags);
+        Assert.Null(model.Vision);
+        Assert.Null(model.ReasoningLevels);
+    }
+
+    [Fact]
+    public async Task A_server_without_props_still_has_its_model_with_nothing_reported()
+    {
+        var model = await ProbeAsync(new FakeHttp().Respond(HttpStatusCode.OK, """{"data":[{"id":"gpt-x"}]}""").Respond(HttpStatusCode.NotFound, "no"));
+
+        Assert.Equal("llama/gpt-x", model.FullName);
+        Assert.Null(model.ContextWindow);
+        Assert.True(model.NoOutputLimit);
+    }
+
+    [Fact]
+    public async Task A_server_that_does_not_answer_or_lists_no_model_or_refuses_is_offline()
+    {
+        Assert.Equal("llama/(offline)", (await ProbeAsync(new FakeHttp().Throw(new HttpRequestException("refused")))).FullName);
+        Assert.True((await ProbeAsync(new FakeHttp().Respond(HttpStatusCode.OK, """{"data":[]}"""))).IsOffline);
+        Assert.True((await ProbeAsync(new FakeHttp().Respond(HttpStatusCode.Unauthorized, "{}"))).IsOffline);
+    }
+
+    // ---- the session
+
+    [Fact]
+    public async Task A_stale_name_resolves_to_the_loaded_model_and_the_request_carries_what_the_server_reported()
+    {
+        using var h = Harness();
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.LoadedContext = 65536;
+        h.Provider.LoadedLevels = ["low", "high"];
+        h.Provider.Text("hi");
+        using var session = h.NewSession(model: "llama/local");
+
+        await session.RunAsync("hello", Token);
+
+        Assert.Equal("llama/qwen3.8", session.Model.Name);
+        Assert.Equal("qwen3.8", session.Model.Id);
+        var request = Assert.Single(h.Provider.Requests);
+        Assert.Equal("llama/qwen3.8", request.Model.Name);
+        Assert.True(request.Config.NoOutputLimit);
+        Assert.Equal(65536, session.ContextWindow);
+        Assert.Equal(["low", "high"], session.ReasoningLevelNames);
+        Assert.Null(request.ReasoningEffort);
+    }
+
+    [Fact]
+    public async Task A_turn_on_an_offline_single_model_fails_with_a_clear_message_and_sends_nothing()
+    {
+        using var h = Harness();
+        using var session = h.NewSession();
+
+        var result = await session.RunAsync("hello", Token);
+
+        Assert.Equal("error", result.Finish);
+        Assert.Empty(h.Provider.Requests);
+        Assert.Equal("llama/(offline)", session.Model.Name);
+        var error = Assert.Single(h.Sink.Of<RunError>());
+        Assert.Contains("(http://127.0.0.1:1/v1) does not answer", error.Message);
+        Assert.Contains("nothing was sent", error.Message);
+    }
+
+    [Fact]
+    public async Task The_session_tools_list_the_loaded_name_of_a_single_model()
+    {
+        using var h = Harness();
+        h.Provider.ListedModel = "qwen3.8";
+        h.Provider.LoadedContext = 65536;
+        h.Provider.Text("hi");
+        using var session = h.NewSession();
+        await session.RunAsync("hello", Token);
+        var config = ConfigLoader.Load(h.Paths);
+        config.App.ServerModels["llama"] = session.ModelConfig;
+
+        string lines = SessionTools.ModelLines(config, [session.Model.Name], _ => (null, null, null));
+
+        Assert.Equal("- llama/qwen3.8: provider llama; context 65536; no effort levels\n", lines);
+    }
+
+    // ---- kc itself
+
+    [Fact]
+    public async Task Kc_providers_lists_the_loaded_model_with_what_the_server_reports_and_an_offline_one_as_offline()
+    {
+        using var server = new FakeModelServer
+        {
+            Loaded = "C:\\models\\Qwen3-8B.gguf",
+            Props = """{ "modalities": { "vision": false }, "default_generation_settings": { "n_ctx": 131072, "params": { "n_predict": -1 } }, "chat_template_caps": { "reasoning_effort_levels": ["low", "high"] } }""",
+        };
+        using var h = Harness(server.BaseUrl);
+        SessionHarness.AddProviderFile(h.Paths, "gone", Single.Replace("127.0.0.1:1", $"127.0.0.1:{FakeModelServer.FreePort()}"));
+
+        var text = await KcProcess.RunWithErrorsAsync(h.Dir, h.Paths.Root, "providers");
+        var json = await KcProcess.RunWithErrorsAsync(h.Dir, h.Paths.Root, "providers", "--json");
+
+        Assert.Equal(0, text.Exit);
+        Assert.Contains("llama  single  " + server.BaseUrl, text.Output);
+        Assert.Contains("  llama/Qwen3-8B           ctx 131,072  out none  no images  efforts low, high  default", text.Output);
+        Assert.Contains("  gone/(offline)           not answering", text.Output);
+        var listed = JsonNode.Parse(json.Output)!;
+        Assert.Equal("llama/Qwen3-8B", (string?)listed["defaultModel"]);
+        var llama = listed["providers"]!.AsArray().Single(p => (string?)p!["name"] == "llama")!;
+        Assert.Equal("single", (string?)llama["type"]);
+        var model = llama["models"]!.AsArray().Single()!;
+        Assert.Equal("llama/Qwen3-8B", (string?)model["name"]);
+        Assert.Equal("C:\\models\\Qwen3-8B.gguf", (string?)model["id"]);
+        Assert.True((bool)model["online"]!);
+        Assert.Equal(131072, (int)model["contextWindow"]!);
+        Assert.Null(model["maxOutputTokens"]);
+        var gone = listed["providers"]!.AsArray().Single(p => (string?)p!["name"] == "gone")!["models"]!.AsArray().Single()!;
+        Assert.Equal("gone/(offline)", (string?)gone["name"]);
+        Assert.False((bool)gone["online"]!);
+    }
+
+    [Fact]
+    public async Task A_headless_run_on_an_offline_single_model_fails_with_the_message_and_sends_nothing()
+    {
+        using var server = new FakeModelServer { Loaded = null };
+        using var h = Harness(server.BaseUrl);
+
+        var run = await KcProcess.RunWithInputAsync(h.Dir, h.Paths.Root, "hello", "run", "--cwd", h.Folder);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("does not answer", run.Output + run.Error);
+        Assert.Contains("nothing was sent", run.Output + run.Error);
+        Assert.Contains("/v1/models", server.Asked);
+        Assert.DoesNotContain("/v1/chat/completions", server.Asked);
+    }
+
+    [Fact]
+    public async Task A_headless_run_on_a_single_model_answers_from_the_loaded_model()
+    {
+        using var server = new FakeModelServer { Loaded = "qwen3.8" };
+        using var h = Harness(server.BaseUrl);
+
+        var run = await KcProcess.RunWithInputAsync(h.Dir, h.Paths.Root, "hello", "run", "--cwd", h.Folder, "--model", "llama/local");
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("/v1/chat/completions", server.Asked);
+        Assert.Contains("llama/qwen3.8", run.Output);
+    }
+}

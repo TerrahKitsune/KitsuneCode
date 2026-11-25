@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -26,11 +27,37 @@ public sealed class AppConfig
     /// <summary>Whether the name starts with the name of a provider, as a full name does.</summary>
     public bool NamesProvider(string name) => name.IndexOf('/') is > 0 and var slash && Providers.ContainsKey(name[..slash]);
 
-    /// <summary>Whether the model exists and is not disabled.</summary>
-    public bool IsAvailable(string model) => Models.TryGetValue(model, out var m) && !m.Disabled;
+    /// <summary>
+    /// The one model of each <c>single</c> provider as its server last described it, by provider name. A provider whose server has not
+    /// answered in this process is offline.
+    /// </summary>
+    [JsonIgnore] public ConcurrentDictionary<string, ModelConfig> ServerModels { get; } = new();
 
-    /// <summary>The names of the models that can be used.</summary>
-    public IEnumerable<string> AvailableModels => Models.Where(m => !m.Value.Disabled).Select(m => m.Key).Order(StringComparer.Ordinal);
+    /// <summary>The provider of a name under a <c>single</c> provider, which stands for whatever its server has loaded; null for any other name.</summary>
+    public string? SingleProviderOf(string name) =>
+        name.IndexOf('/') is > 0 and var slash && Providers.TryGetValue(name[..slash], out var provider) && provider.Type == ProviderType.Single ? name[..slash] : null;
+
+    /// <summary>The model of a <c>single</c> provider: what its server last reported, else offline.</summary>
+    public ModelConfig ServerModel(string provider) => ServerModels.TryGetValue(provider, out var model) ? model : ModelConfig.Offline(provider);
+
+    /// <summary>The model a name stands for: the entry of that name, or the loaded model of the <c>single</c> provider it names; null when there is none.</summary>
+    public ModelConfig? Find(string name) =>
+        Models.TryGetValue(name, out var model) ? model : SingleProviderOf(name) is { } provider ? ServerModel(provider) : null;
+
+    /// <summary>Whether two names stand for the same model: the same name, or two names under one <c>single</c> provider.</summary>
+    public bool SameModel(string a, string b) => a == b || SingleProviderOf(a) is { } provider && provider == SingleProviderOf(b);
+
+    /// <summary>The name a model goes by now: a <c>single</c> provider's is that of what its server last reported loaded, or offline.</summary>
+    public string CurrentName(string name) => SingleProviderOf(name) is { } provider ? ServerModel(provider).FullName : name;
+
+    /// <summary>Whether the model exists and is not disabled.</summary>
+    public bool IsAvailable(string model) => Find(model) is { Disabled: false };
+
+    /// <summary>The names of the models that can be used; a <c>single</c> provider's is the name of its loaded model, or offline.</summary>
+    public IEnumerable<string> AvailableModels =>
+        Models.Where(m => !m.Value.Disabled).Select(m => m.Key)
+            .Concat(Providers.Where(p => p.Value.Type == ProviderType.Single).Select(p => ServerModel(p.Key).FullName))
+            .Order(StringComparer.Ordinal);
 
     /// <summary>The default model: the configured one, else the first available; null when there is none.</summary>
     public string? DefaultModelName => Defaults.Model ?? AvailableModels.FirstOrDefault();
@@ -58,19 +85,40 @@ public enum TitleMode { [JsonStringEnumMemberName("first-prompt")] FirstPrompt, 
 public sealed class ProviderConfig
 {
     public ProviderType Type { get; set; }
+
+    /// <summary>The type as the provider file writes it.</summary>
+    public static string TypeName(ProviderType type) => type switch { ProviderType.Anthropic => "anthropic", ProviderType.Single => "single", _ => "openai" };
     public string? BaseUrl { get; set; }
     public SecretRef? ApiKey { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<ProviderType>))]
-public enum ProviderType { [JsonStringEnumMemberName("openai")] OpenAI, [JsonStringEnumMemberName("anthropic")] Anthropic }
+public enum ProviderType
+{
+    [JsonStringEnumMemberName("openai")] OpenAI,
+    [JsonStringEnumMemberName("anthropic")] Anthropic,
+    /// <summary>One OpenAI-compatible server and the one model it has loaded, found out by asking it; its file has no models.</summary>
+    [JsonStringEnumMemberName("single")] Single,
+}
 
 public sealed class ModelConfig
 {
+    /// <summary>The key of a <c>single</c> provider's model while its server does not answer.</summary>
+    public const string OfflineKey = "(offline)";
+
     /// <summary>The provider's name, the name of the file the model is in; not written in the provider files.</summary>
     public string Provider { get; set; } = "";
-    /// <summary>The key the model has in its provider's file; not written there.</summary>
+    /// <summary>The key the model has in its provider's file; not written there. For a <c>single</c> provider's model, the loaded model's name or <see cref="OfflineKey"/>.</summary>
     [JsonIgnore] public string Key { get; set; } = "";
+    /// <summary>The model's name, <c>provider/key</c>.</summary>
+    [JsonIgnore] public string FullName => AppConfig.ModelName(Provider, Key);
+    /// <summary>A <c>single</c> provider's model whose server does not answer.</summary>
+    [JsonIgnore] public bool IsOffline => Key == OfflineKey;
+    /// <summary>No output limit is sent: a <c>single</c> provider's server reported none.</summary>
+    [JsonIgnore] public bool NoOutputLimit { get; set; }
+
+    /// <summary>A <c>single</c> provider's model while its server does not answer.</summary>
+    public static ModelConfig Offline(string provider) => new() { Provider = provider, Key = OfflineKey, Id = OfflineKey, NoOutputLimit = true };
     public string Id { get; set; } = "";
     /// <summary>The model's own name for the environment block, first in the name order; llama.cpp then asks the server, Anthropic uses the id.</summary>
     public string? Name { get; set; }

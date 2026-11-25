@@ -160,7 +160,7 @@ sealed partial class ChatWindow
 
     /// <summary>The models the picker lists: those that can be used, sorted by provider and then key, so a provider's models stand together.</summary>
     internal static List<string> PickerOrder(AppConfig app) =>
-        [.. app.AvailableModels.OrderBy(name => app.Models[name].Provider, StringComparer.Ordinal).ThenBy(name => app.Models[name].Key, StringComparer.Ordinal)];
+        [.. app.AvailableModels.OrderBy(name => app.Find(name)!.Provider, StringComparer.Ordinal).ThenBy(name => app.Find(name)!.Key, StringComparer.Ordinal)];
 
     /// <summary>
     /// One row per model for the picker: its full name, its context window and output limit in tokens, whether it takes images, and the id
@@ -171,7 +171,7 @@ sealed partial class ChatWindow
     {
         var rows = names.Select(name =>
         {
-            var model = app.Models[name];
+            var model = app.Find(name)!;
             var (context, vision) = detected?.Invoke(name) ?? (null, null);
             vision ??= model.Vision ?? (app.Providers[model.Provider].Type == ProviderType.Anthropic ? true : null);
             return (Name: name,

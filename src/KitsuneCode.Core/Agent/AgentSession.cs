@@ -341,12 +341,13 @@ public sealed partial class AgentSession : IDisposable
         Agent = AgentProfile.Load(agentConfig, WorkingFolder);
         if (!IsSubAgent) foreach (var warning in agentConfig.Warnings) Notify(warning);
         ModelConfig = modelConfig;
-        Model = new ModelRef(model, modelConfig.Provider, modelConfig.Id);
+        Model = RefOf(model, modelConfig);
+        model = Model.Name;
         ReasoningEffort = effort;
         Hooks = new HookRunner(agentConfig, Log, () => WorkingFolder);
         // The loaded-model facts are reset for the new model before the tools describe it.
         LookUpLoadedModel(model);
-        _tools = _services.Tools(Agent, this);
+        BuildTools();
         RefreshEnvironment();
         _services.Store.SaveAgentSnapshot(Id, Agent.Snapshot);
         Info.LastAgent = Agent.Name;
@@ -354,6 +355,15 @@ public sealed partial class AgentSession : IDisposable
         Info.ReasoningEffort = effort;
         _services.Store.UpdateSession(Info);
     }
+
+    /// <summary>
+    /// The model a name stands for. A <c>single</c> provider's is named after what its server has loaded; until the server has answered,
+    /// it keeps the name it was asked for.
+    /// </summary>
+    ModelRef RefOf(string name, ModelConfig model) =>
+        new(_services.Config.App.SingleProviderOf(name) is not null && !model.IsOffline ? model.FullName : name, model.Provider, model.Id);
+
+    bool IsSingle => _services.Config.App.Providers.TryGetValue(ModelConfig.Provider, out var provider) && provider.Type == ProviderType.Single;
 
     // ---- the loop
 
@@ -389,6 +399,13 @@ public sealed partial class AgentSession : IDisposable
             _sink.Emit(new RunError($"The session's folder {WorkingFolder} no longer exists. Move the session to another folder before running it (kc sessions move {Id} <folder>).", false));
             return Done("error", ExitCode.Failure);
         }
+        if (IsSingle && ModelConfig.IsOffline)
+        {
+            Log.Write($"{ModelConfig.Provider} is offline; nothing was sent");
+            _sink.Emit(new RunError(OfflineMessage(), false));
+            return Done("error", ExitCode.Failure);
+        }
+        if (_toolsBuiltFor != Model.Name) BuildTools();
         _autoCompactionPaused = false;
         _autoCompactionFailures = 0;
         _skippedAtMessages = -1;
@@ -677,9 +694,22 @@ public sealed partial class AgentSession : IDisposable
         var input = HookInput(hookEvent);
         input["context_tokens"] = ContextEstimate;
         input["context_window"] = ContextWindow;
-        input["max_output_tokens"] = ModelConfig.MaxOutputTokens;
+        input["max_output_tokens"] = ModelConfig.NoOutputLimit ? null : ModelConfig.MaxOutputTokens;
         return input;
     }
+
+    /// <summary>The tools describe the models by name; a <c>single</c> provider's model changes its name with what the server has loaded.</summary>
+    void BuildTools()
+    {
+        _toolsBuiltFor = Model.Name;
+        _tools = _services.Tools(Agent, this);
+    }
+
+    string? _toolsBuiltFor;
+
+    /// <summary>Why a turn on an offline <c>single</c> model fails.</summary>
+    string OfflineMessage() =>
+        $"The server of {ModelConfig.Provider} ({_services.Config.App.Providers[ModelConfig.Provider].BaseUrl}) does not answer, so {ModelConfig.FullName} has no model loaded; nothing was sent. Start the server, or switch to another model.";
 
     readonly object _loadedModelLock = new();
     string? _loadedModelName;
@@ -709,6 +739,11 @@ public sealed partial class AgentSession : IDisposable
             _serverLevels = null;
         }
         LoadedModelLookup = Task.CompletedTask;
+        if (IsSingle)
+        {
+            LoadedModelLookup = ProbeSingleAsync(modelAlias);
+            return;
+        }
         bool needsName = string.IsNullOrWhiteSpace(ModelConfig.Name);
         bool needsVision = ModelConfig.Vision is null;
         bool needsContext = ModelConfig.ContextWindow is null;
@@ -744,6 +779,32 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>
+    /// Asks a <c>single</c> provider's server what it has loaded (and the servers of the other <c>single</c> providers the agent may delegate to,
+    /// for the tools' model lists), and takes the answer as the session's model unless another model was chosen meanwhile.
+    /// </summary>
+    Task ProbeSingleAsync(string modelAlias)
+    {
+        var app = _services.Config.App;
+        string provider = ModelConfig.Provider;
+        var others = Agent.Config.DelegateModels.Select(app.SingleProviderOf).OfType<string>().Where(p => p != provider).Distinct().ToList();
+        return Task.Run(async () =>
+        {
+            var probes = others.Select(p => SingleModel.ProbeAsync(app, _services.Providers, p, CancellationToken.None)).ToList();
+            var model = await SingleModel.ProbeAsync(app, _services.Providers, provider, CancellationToken.None);
+            await Task.WhenAll(probes);
+            lock (_loadedModelLock)
+            {
+                if (_loadedModelFor != modelAlias) return;
+                ModelConfig = model;
+                Model = new ModelRef(model.FullName, provider, model.Id);
+            }
+            Log.Write(model.IsOffline ? $"{provider} does not answer" : $"{provider} has {model.Key} loaded");
+            try { RefreshEnvironment(); }
+            catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
+        });
+    }
+
+    /// <summary>
     /// Whether the current model takes images, from the first of: the model's <c>vision</c> setting, what the llama.cpp server
     /// reports (<c>/props</c>), Anthropic models (yes), else no. Every image check uses this.
     /// </summary>
@@ -758,7 +819,7 @@ public sealed partial class AgentSession : IDisposable
         {
             lock (_loadedModelLock)
             {
-                if (ModelConfig.Vision is { } configured) return (configured, "config");
+                if (ModelConfig.Vision is { } configured) return (configured, IsSingle ? "server" : "config");
                 if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic) return (true, "Anthropic");
                 return _serverVision is { } seen ? (seen, "server") : (false, "default");
             }

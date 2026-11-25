@@ -19,10 +19,17 @@ public interface ILoadedModelLookup
 {
     /// <summary>What the server says about the loaded model; <paramref name="askSlots"/> also asks <c>/slots</c> for the context when <c>/props</c> has none. Throws when the server can't be asked.</summary>
     Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false);
+
+    /// <summary>The id of the first model the server lists on <c>/models</c>; null when it lists none or answers with an error. Throws when the server can't be reached.</summary>
+    Task<string?> FirstListedModelAsync(CancellationToken cancellationToken);
 }
 
-/// <summary>The loaded model's name (the GGUF file name), whether it takes images, the context per slot and the slot count; null for what the server doesn't say.</summary>
-public sealed record LoadedModelInfo(string? Name, bool? Vision, int? ContextWindow = null, int? Slots = null, IReadOnlyList<string>? ReasoningLevels = null);
+/// <summary>
+/// The loaded model's name (the GGUF file name), whether it takes images, the context per slot, the slot count, its reasoning levels, the output
+/// limit and the reasoning format (llama.cpp's <c>reasoning_format</c>); null for what the server doesn't say.
+/// </summary>
+public sealed record LoadedModelInfo(string? Name, bool? Vision, int? ContextWindow = null, int? Slots = null, IReadOnlyList<string>? ReasoningLevels = null,
+    int? MaxOutputTokens = null, string? ReasoningFormat = null);
 
 /// <summary>
 /// One model call. <see cref="Messages"/> is the context as the agent loop decided it (compaction applied); each

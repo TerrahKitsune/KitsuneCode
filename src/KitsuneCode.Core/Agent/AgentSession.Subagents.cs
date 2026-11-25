@@ -1,5 +1,4 @@
 using KitsuneCode.Core.Config;
-using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
@@ -137,13 +136,13 @@ public sealed partial class AgentSession
         var modelConfig = _services.Config.Model(model);
         Agent = parent.Agent;
         ModelConfig = modelConfig;
-        Model = new ModelRef(model, modelConfig.Provider, modelConfig.Id);
+        Model = RefOf(model, modelConfig);
         ReasoningEffort = effort;
         Hooks = parent.Hooks;
         HookContext = parent.HookContext;
-        _tools = _services.Tools(Agent, this);
-        if (model == parent.Model.Name) InheritLoadedModel(parent);
+        if (Model.Name == parent.Model.Name) InheritLoadedModel(parent);
         else LookUpLoadedModel(model);
+        BuildTools();
         RefreshEnvironment();
         InitContextEstimate();
     }

@@ -779,6 +779,7 @@ public class SubAgentTests
         /// <summary>The slot count the server reports when asked; none when null.</summary>
         public int? Slots { get; set; }
         public Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false) => Task.FromResult(new LoadedModelInfo(null, null, null, askSlots ? Slots : null));
+        public Task<string?> FirstListedModelAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(null);
         public int MostAtOnce => _most;
         public IChatProvider For(string providerName) => this;
 

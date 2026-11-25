@@ -36,9 +36,9 @@ public static class SessionTools
     /// <summary>The models delegated work may use: the caller's own, then the agent's <c>delegateModels</c> that exist and are enabled. <c>Gone</c> are those that don't.</summary>
     internal static (string[] Allowed, List<string> Gone) DelegateModels(AgentConfig agent, string ownModel, LoadedConfig config)
     {
-        var wanted = agent.DelegateModels.Where(m => m != ownModel).Distinct().ToList();
+        var wanted = agent.DelegateModels.Where(m => !config.App.SameModel(m, ownModel)).Distinct().ToList();
         var gone = wanted.Where(m => !config.App.IsAvailable(m)).ToList();
-        return ([ownModel, .. wanted.Except(gone)], gone);
+        return ([ownModel, .. wanted.Except(gone).Select(config.App.CurrentName).Distinct()], gone);
     }
 
     /// <summary>One line naming what a child is waiting for, as <c>session_wait</c> and <c>session_list</c> show it.</summary>
@@ -50,7 +50,7 @@ public static class SessionTools
         var text = new StringBuilder();
         foreach (var name in names.OrderBy(n => n, StringComparer.Ordinal))
         {
-            var model = config.App.Models[name];
+            var model = config.Model(name);
             var (context, vision, detectedLevels) = detected(name);
             var facts = new List<string> { $"provider {model.Provider}" };
             if (!string.IsNullOrWhiteSpace(model.Name)) facts.Insert(0, model.Name);
@@ -130,11 +130,11 @@ public static class SessionTools
         {
             if (agent is { Length: > 0 } && !config.Agents.ContainsKey(agent))
                 throw new ToolArgumentException($"No agent named '{agent}'. Agents: {string.Join(", ", config.Agents.Keys.Order(StringComparer.Ordinal))}.");
-            if (model is { Length: > 0 } && !allowed.Contains(model))
+            if (model is { Length: > 0 } && !allowed.Any(a => config.App.SameModel(a, model)))
                 throw new ToolArgumentException($"Model '{model}' is not one this agent may use for a child. Models: {string.Join(", ", allowed)}.{config.App.FullNameHint(model)}");
             if (string.IsNullOrWhiteSpace(effort)) return;
             string modelName = model is { Length: > 0 } ? model : ownModel;
-            var levels = config.App.Models[modelName].ReasoningLevels?.Names ?? detected(modelName).Levels;
+            var levels = config.Model(modelName).ReasoningLevels?.Names ?? detected(modelName).Levels;
             if (levels is null)
                 throw new ToolArgumentException($"Model '{modelName}' has no effort levels, so effort '{effort}' can't be set. Leave effort out.");
             if (!levels.Contains(effort))
@@ -150,7 +150,7 @@ public static class SessionTools
             Validate(agent, model, effort);
             if (string.IsNullOrWhiteSpace(model)) model = ownModel;
             // Another model starts at its own default effort: the caller's choice may not exist there.
-            if (string.IsNullOrWhiteSpace(effort) && model == ownModel) effort = ownEffort();
+            if (string.IsNullOrWhiteSpace(effort) && config.App.SameModel(model, ownModel)) effort = ownEffort();
 
             string id = await Children.StartAsync(agent, model, string.IsNullOrWhiteSpace(title) ? null : title.Trim(), cancellationToken);
             var control = Children.Control;

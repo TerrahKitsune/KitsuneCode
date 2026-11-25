@@ -62,7 +62,7 @@ public sealed class SubAgentTool : ITool
         string? effort = ToolArgs.OptionalString(input, "effort") is { Length: > 0 } given ? given : null;
         Validate(model, effort);
         // Another model starts at its own default effort: the caller's choice may not exist there.
-        effort ??= model == _session.Model.Name ? _session.ReasoningEffort : null;
+        effort ??= _config.App.SameModel(model, _session.Model.Name) ? _session.ReasoningEffort : null;
 
         var outcomes = await _session.RunSubAgentsAsync(context.CallId, tasks, model, effort, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -86,7 +86,7 @@ public sealed class SubAgentTool : ITool
     /// <summary>A model that isn't allowed, or an effort it doesn't have, is an error that lists what is valid.</summary>
     void Validate(string model, string? effort)
     {
-        if (!_allowed.Contains(model))
+        if (!_allowed.Any(a => _config.App.SameModel(a, model)))
             throw new ToolArgumentException($"Model '{model}' is not one this agent may use for sub-agents. Models: {string.Join(", ", _allowed)}.{_config.App.FullNameHint(model)}");
         if (effort is null) return;
         var levels = EffortLevels(model);
@@ -98,7 +98,7 @@ public sealed class SubAgentTool : ITool
 
     /// <summary>The entry's levels, else those the server reported for the session's own model.</summary>
     IReadOnlyList<string>? EffortLevels(string model) =>
-        model == _session.Model.Name ? _session.ReasoningLevelNames : _config.App.Models[model].ReasoningLevels?.Names;
+        _config.App.SameModel(model, _session.Model.Name) ? _session.ReasoningLevelNames : _config.Model(model).ReasoningLevels?.Names;
 
     static string Format(IReadOnlyList<SubAgentOutcome> outcomes)
     {

@@ -90,8 +90,9 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
 
     /// <summary>
     /// What <c>GET /props</c> reports: the GGUF file name (<c>model_path</c>, without <c>.gguf</c>), whether the model
-    /// takes images (<c>modalities.vision</c>), the context per slot (<c>default_generation_settings.n_ctx</c>) and the
-    /// slot count (<c>total_slots</c>); null for what is missing. With <paramref name="askSlots"/> and no context in <c>/props</c>, <c>/slots</c> is asked too.
+    /// takes images (<c>modalities.vision</c>), the context per slot (<c>default_generation_settings.n_ctx</c>), the
+    /// slot count (<c>total_slots</c>), the output limit (<c>n_predict</c>, none when it is not above 0) and the reasoning format of the
+    /// generation settings; null for what is missing. With <paramref name="askSlots"/> and no context in <c>/props</c>, <c>/slots</c> is asked too.
     /// Both sit beside <c>/v1</c>, under any path prefix of the base URL.
     /// </summary>
     public async Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false)
@@ -109,8 +110,15 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             context = Positive(list[0]?["n_ctx"]);
             slots ??= list.Count;
         }
-        return new LoadedModelInfo(file.Length > 0 ? file : null, vision, context, slots, ReasoningLevelsOf(props));
+        var settings = props["default_generation_settings"];
+        int? outputLimit = Positive(settings?["params"]?["n_predict"] ?? settings?["n_predict"]);
+        string? reasoningFormat = (settings?["params"]?["reasoning_format"] ?? settings?["reasoning_format"]) is JsonValue format && format.TryGetValue<string>(out var named) ? named : null;
+        return new LoadedModelInfo(file.Length > 0 ? file : null, vision, context, slots, ReasoningLevelsOf(props), outputLimit, reasoningFormat);
     }
+
+    public async Task<string?> FirstListedModelAsync(CancellationToken cancellationToken) =>
+        await GetJsonAsync(_baseUrl + "/models", cancellationToken) is { } list && list["data"] is JsonArray { Count: > 0 } data
+            && data[0]?["id"] is JsonValue id && id.TryGetValue<string>(out var first) && first.Length > 0 ? first : null;
 
     /// <summary>The levels the loaded model's chat template takes, lowest to highest (<c>chat_template_caps.reasoning_effort_levels</c>); null when the server does not say, as older ones do not.</summary>
     static IReadOnlyList<string>? ReasoningLevelsOf(JsonNode props) =>
@@ -264,8 +272,8 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             ["messages"] = messages,
             ["stream"] = true,
             ["stream_options"] = new JsonObject { ["include_usage"] = true },
-            ["max_tokens"] = request.Config.MaxOutputTokens,
         };
+        if (!request.Config.NoOutputLimit) body["max_tokens"] = request.Config.MaxOutputTokens;
         if (request.Tools.Count > 0)
         {
             body["tools"] = new JsonArray([.. request.Tools.Select(t => (JsonNode)new JsonObject

@@ -53,7 +53,7 @@ public sealed partial class ProviderStore(KitsunePaths paths)
     {
         if (!NamePattern().IsMatch(name)) throw new ProviderStoreException("A provider's name is letters, digits, - and _.");
         if (KitsunePaths.Existing(paths.ProvidersDir, name) is { } existing) throw new ProviderStoreException($"{Path.GetFileName(existing)} exists already.");
-        if (type == ProviderType.OpenAI && string.IsNullOrWhiteSpace(baseUrl)) throw new ProviderStoreException("An openai provider needs a base URL.");
+        if (type is ProviderType.OpenAI or ProviderType.Single && string.IsNullOrWhiteSpace(baseUrl)) throw new ProviderStoreException($"{(type == ProviderType.Single ? "A single" : "An openai")} provider needs a base URL.");
         if (keyReference is { Length: > 0 } && pastedKey is { Length: > 0 }) throw new ProviderStoreException("Give a key reference or a key, not both.");
         if (keyReference is { Length: > 0 } && !SecretRef.TryParse(keyReference, out _)) throw new ProviderStoreException("A key reference is {file:path} or {env:NAME}.");
 
@@ -65,10 +65,12 @@ public sealed partial class ProviderStore(KitsunePaths paths)
             KeyFile.Write(keyPath, pastedKey);
             apiKey = "{file:" + keyPath.Replace('\\', '/') + "}";
         }
-        var connection = new JsonObject { ["type"] = type == ProviderType.Anthropic ? "anthropic" : "openai" };
+        var connection = new JsonObject { ["type"] = ProviderConfig.TypeName(type) };
         if (!string.IsNullOrWhiteSpace(baseUrl)) connection["baseUrl"] = baseUrl.Trim();
         if (apiKey is not null) connection["apiKey"] = apiKey;
-        Write(Path.Combine(paths.ProvidersDir, name + ".json"), new JsonObject { ["connection"] = connection, ["models"] = new JsonObject() });
+        var file = new JsonObject { ["connection"] = connection };
+        if (type != ProviderType.Single) file["models"] = new JsonObject();
+        Write(Path.Combine(paths.ProvidersDir, name + ".json"), file);
     }
 
     public void RemoveProvider(string name)
@@ -76,9 +78,9 @@ public sealed partial class ProviderStore(KitsunePaths paths)
         var app = Current.App;
         if (!app.ProviderFiles.TryGetValue(name, out var file)) throw new ProviderStoreException($"No provider named '{name}'.");
         ManagedFile(file);
-        if (app.DefaultModelName is { } def && app.Models.TryGetValue(def, out var model) && model.Provider == name)
+        if (app.DefaultModelName is { } def && app.Find(def) is { } model && model.Provider == name)
             throw new ProviderStoreException($"'{def}', the default model, is in {name}; the provider can't be removed. Pick another default first.");
-        if (app.TitleModel is { } title && app.Models.TryGetValue(title, out var titleModel) && titleModel.Provider == name)
+        if (app.TitleModel is { } title && app.Find(title) is { } titleModel && titleModel.Provider == name)
             throw new ProviderStoreException($"'{title}', the title model, is in {name}; the provider can't be removed. Change titleModel in config.json first.");
         var key = app.Providers[name].ApiKey;
         File.Delete(file);

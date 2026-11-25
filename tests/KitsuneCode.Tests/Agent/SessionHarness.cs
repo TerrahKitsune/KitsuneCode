@@ -22,6 +22,8 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
     public int? LoadedContext { get; set; }
     public int? LoadedSlots { get; set; }
     public IReadOnlyList<string>? LoadedLevels { get; set; }
+    public int? LoadedOutputLimit { get; set; }
+    public string? LoadedReasoningFormat { get; set; }
     public bool LookupFails { get; set; }
     public int Lookups { get; private set; }
     /// <summary>When set, the lookup waits for it, like a slow server.</summary>
@@ -31,8 +33,14 @@ sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLoo
     {
         Lookups++;
         if (LookupWait is { } wait) await wait;
-        return LookupFails ? throw new HttpRequestException("connection refused") : new LoadedModelInfo(LoadedModel, LoadedVision, LoadedContext, LoadedSlots, LoadedLevels);
+        return LookupFails ? throw new HttpRequestException("connection refused") : new LoadedModelInfo(LoadedModel, LoadedVision, LoadedContext, LoadedSlots, LoadedLevels, LoadedOutputLimit, LoadedReasoningFormat);
     }
+
+    /// <summary>The first id the server lists on /models; null means it lists none.</summary>
+    public string? ListedModel { get; set; }
+
+    public Task<string?> FirstListedModelAsync(CancellationToken cancellationToken) =>
+        LookupFails ? throw new HttpRequestException("connection refused") : Task.FromResult(ListedModel);
 
     public IChatProvider For(string providerName) => this;
 
