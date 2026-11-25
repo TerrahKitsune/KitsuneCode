@@ -165,6 +165,14 @@ sealed partial class ChatWindow
         return [.. models.Select(m => $"{m.Model.Id.PadRight(idWidth)}  {m.Model.Provider.PadRight(providerWidth)}  {m.Key}")];
     }
 
+    /// <summary>The levels a model offers are what its server reports, so they are read after the server has answered (a bounded wait; Esc skips it).</summary>
+    void AwaitLoadedModel()
+    {
+        var session = _host.Session!;
+        if (session.LoadedModelLookup.IsCompleted) return;
+        Dialogs.Wait(_app, "Model", "Asking the server what it has loaded… (Esc skips)", async ct => { await session.LoadedModelLookup.WaitAsync(ct); return true; });
+    }
+
     void SwitchModel(string name)
     {
         if (RefuseWhileRunning()) return;
@@ -179,6 +187,7 @@ sealed partial class ChatWindow
             name = models[pick.Value.Index];
         }
         _host.Controller!.Execute(new SwitchModel(name));
+        AwaitLoadedModel();
         // A model with reasoning levels asks for one, since the right level depends on the model.
         if (picked && _host.Session!.ReasoningLevelNames?.ToList() is { Count: > 0 } levels
             && Dialogs.Pick(_app, "Reasoning effort", $"{name}: Enter sets the level. Esc keeps {_host.Session.EffectiveEffort ?? "its default"}.", levels, selected: Math.Max(0, levels.IndexOf(_host.Session.EffectiveEffort ?? ""))) is { } level)
@@ -207,10 +216,11 @@ sealed partial class ChatWindow
     {
         if (RefuseWhileRunning()) return;
         var session = _host.Session!;
+        AwaitLoadedModel();
         if (level.Length == 0)
         {
             var levels = session.ReasoningLevelNames?.ToList() ?? [];
-            if (levels.Count == 0) { Notice($"{session.Model.Name} has no reasoningLevels."); return; }
+            if (levels.Count == 0) { Notice($"{session.Model.Name} has no reasoning levels."); return; }
             var pick = Dialogs.Pick(_app, "Reasoning effort", "Enter sets. Esc closes.", levels, selected: levels.IndexOf(session.EffectiveEffort ?? ""));
             if (pick is null) return;
             level = levels[pick.Value.Index];

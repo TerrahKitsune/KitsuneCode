@@ -298,12 +298,24 @@ public sealed partial class AgentSession : IDisposable
 
     public void SetReasoningEffort(string? effort)
     {
+        WaitForLoadedModel();
         if (effort is not null && ReasoningLevelNames is { } levels && !levels.Contains(effort))
             throw new SessionException($"'{effort}' is not a reasoning level of {Model.Name} ({string.Join(", ", levels)}).");
         ReasoningEffort = effort;
         Info.ReasoningEffort = effort;
         _services.Store.UpdateSession(Info);
     }
+
+    /// <summary>
+    /// Waits for the server lookup of the loaded model, which is bounded, so a check against the levels it reports does not run before they are known.
+    /// The lookup never waits on the caller's thread, so this cannot deadlock.
+    /// </summary>
+    public void WaitForLoadedModel()
+    {
+        if (!LoadedModelLookup.IsCompleted) LoadedModelLookup.Wait(LoadedModelWait);
+    }
+
+    static readonly TimeSpan LoadedModelWait = TimeSpan.FromSeconds(5);
 
     /// <summary>The effort sent with the next call: the session's choice, else the agent's, else the model's.</summary>
     public string? EffectiveEffort => ReasoningEffort ?? Agent.Config.ReasoningEffort ?? ModelConfig.ReasoningEffort;

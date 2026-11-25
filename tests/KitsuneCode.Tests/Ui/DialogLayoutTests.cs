@@ -107,13 +107,13 @@ public class DialogLayoutTests
         Assert.Contains(controls, c => c.Text.StartsWith("Listing models"));
     }
 
-    static (Rectangle Content, List<Seen> Controls) AddModelForm(KitsuneCode.Core.Config.KnownModel known) =>
+    static (Rectangle Content, List<Seen> Controls) AddModelForm(KitsuneCode.Core.Providers.KnownModel known) =>
         Layout(app => new ProviderDialogs(app, new KitsuneCode.Core.Config.KitsunePaths(Path.GetTempPath()), new HttpClient(), _ => { }, () => { }).AskModelForm("m", known));
 
     [Fact]
     public void The_add_model_form_has_all_five_fields_inside_the_content_with_their_error_labels_when_nothing_is_known()
     {
-        var (content, controls) = AddModelForm(KitsuneCode.Core.Config.KnownModel.Of(null, null));
+        var (content, controls) = AddModelForm(KitsuneCode.Core.Providers.KnownModel.Of(null, null));
 
         AssertFits(content, controls);
         Assert.Equal(5, controls.Count(c => c.Kind == "TextField"));
@@ -125,8 +125,8 @@ public class DialogLayoutTests
     public void The_add_model_form_fits_with_fewer_than_five_fields_and_shows_only_the_unknown_ones(int fields)
     {
         var known = fields == 2
-            ? KitsuneCode.Core.Config.KnownModel.Of(new KitsuneCode.Core.Providers.ListedModel(1048576, 393216, true), null)
-            : KitsuneCode.Core.Config.KnownModel.Of(null, new KitsuneCode.Core.Providers.LoadedModelInfo("x", true, 229376, 1, ["low", "high"]));
+            ? KitsuneCode.Core.Providers.KnownModel.Of(new KitsuneCode.Core.Providers.ListedModel(1048576, 393216, true), null)
+            : KitsuneCode.Core.Providers.KnownModel.Of(null, new KitsuneCode.Core.Providers.LoadedModelInfo("x", true, 229376, 1, ["low", "high"]));
         var (content, controls) = AddModelForm(known);
 
         AssertFits(content, controls);

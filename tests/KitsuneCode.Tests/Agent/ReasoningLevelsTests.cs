@@ -46,6 +46,24 @@ public class ReasoningLevelsTests
     }
 
     [Fact]
+    public async Task An_effort_set_while_the_lookup_is_still_asking_waits_for_it_and_is_checked_against_the_levels_it_returns()
+    {
+        var answer = new TaskCompletionSource();
+        using var h = WithoutEntryLevels();
+        h.Provider.LoadedLevels = ["low", "high"];
+        h.Provider.LookupWait = answer.Task;
+        using var session = h.NewSession("build", "local");
+
+        var set = Task.Run(() => session.SetReasoningEffort("max"), TestContext.Current.CancellationToken);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.False(set.IsCompleted);
+        answer.SetResult();
+
+        await Assert.ThrowsAsync<SessionException>(() => set);
+        Assert.Null(session.ReasoningEffort);
+    }
+
+    [Fact]
     public async Task An_entry_with_levels_ignores_the_servers()
     {
         using var h = new SessionHarness();

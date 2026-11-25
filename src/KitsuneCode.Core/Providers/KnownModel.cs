@@ -1,7 +1,7 @@
 using System.Globalization;
-using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Config;
 
-namespace KitsuneCode.Core.Config;
+namespace KitsuneCode.Core.Providers;
 
 /// <summary>The five things the add-model form can ask about, in the order it asks them.</summary>
 public enum ModelField { Context, Output, Vision, Levels, Effort }

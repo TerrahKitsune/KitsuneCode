@@ -599,6 +599,131 @@ public class ChatWindowTests
         });
     }
 
+    // ---- /model's level prompt and /sessions
+    //
+    // A command that opens a dialog runs it inside the call that delivered its keys, and a dialog opened there does not see keys injected
+    // from another thread. These tests therefore run as steps on the UI thread: each waits for a condition on what is on screen, then
+    // presses keys from a fresh loop timeout.
+
+    sealed record Step(Func<bool> When, Action Then);
+
+    static Step On(Func<bool> when, Action then) => new(when, then);
+
+    static void Press(IApplication app, params Key[] keys) =>
+        app.AddTimeout(TimeSpan.FromMilliseconds(1), () => { foreach (var key in keys) app.InjectKey(key); return false; });
+
+    static Key[] Typed(string text) => [.. text.Select(c => new Key(c)), Key.Enter];
+
+    /// <summary>Runs the steps in order on the UI thread; completes when the last has run, and throws when one fails or its condition does not come about.</summary>
+    static async Task RunSteps(IApplication app, params Step[] steps)
+    {
+        var done = new TaskCompletionSource();
+        int next = 0, ticks = 0;
+        app.Invoke(() => app.AddTimeout(TimeSpan.FromMilliseconds(50), () =>
+        {
+            try
+            {
+                if (++ticks > 400) throw new TimeoutException($"step {next + 1} never came about; on screen: {Describe(app)}");
+                if (next < steps.Length && steps[next].When()) steps[next++].Then();
+                if (next < steps.Length) return true;
+                done.TrySetResult();
+            }
+            catch (Exception e)
+            {
+                done.TrySetException(e);
+                // Invoke does not reach a dialog that opened inside a timeout, so the open dialogs are closed from here.
+                app.AddTimeout(TimeSpan.FromMilliseconds(20), () => { if (app.TopRunnableView is not Dialog open) return false; open.RequestStop(); return true; });
+            }
+            return false;
+        }));
+        await done.Task;
+    }
+
+    static string Describe(IApplication app) => app.TopRunnableView is Dialog dialog
+        ? $"dialog \"{dialog.Title}\" with {dialog.SubViews.OfType<ListView>().FirstOrDefault()?.Source?.Count} rows, selected {dialog.SubViews.OfType<ListView>().FirstOrDefault()?.SelectedItem}, buttons {string.Join("/", dialog.SubViews.OfType<Button>().Select(b => b.Text))}"
+        : app.TopRunnableView?.GetType().Name ?? "nothing";
+
+    static ListView ListOf(IApplication app) => ((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Single();
+
+    static bool DialogTitled(IApplication app, string title) => app.TopRunnableView is Dialog dialog && dialog.Title.StartsWith(title);
+
+    [Fact]
+    public void Switching_models_waits_for_the_servers_levels_before_it_asks_for_one()
+    {
+        var answer = new TaskCompletionSource();
+        using var h = new SessionHarness(paths =>
+        {
+            SessionHarness.EditLlama(paths, text => text.Replace(", \"reasoningLevels\": [\"low\", \"medium\", \"high\"], \"reasoningEffort\": \"low\"", ""));
+            SessionHarness.AddModel(paths, "zzz", """{ "id": "zzz" }""");
+        });
+        h.Provider.LoadedLevels = ["low", "high"];
+        h.Provider.LookupWait = answer.Task;
+        Drive(h, async (app, window) => await RunSteps(app,
+            On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/model"))),
+            On(() => DialogTitled(app, "Model") && ((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Any(), () => Press(app, Key.CursorDown, Key.Enter)),
+            // The model is switched and the server has not answered: the list of levels is not asked for yet.
+            On(() => DialogTitled(app, "Model") && !((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Any(), () => answer.SetResult()),
+            On(() => DialogTitled(app, "Reasoning effort"), () => Press(app, Key.Esc)),
+            On(() => app.TopRunnableView is not Dialog, () => { })));
+    }
+
+    /// <summary>Three stored sessions in the harness's folder, the newest last created (listed first): alpha, beta, gamma.</summary>
+    static async Task<SessionHarness> HarnessWithSessions()
+    {
+        var h = new SessionHarness();
+        foreach (var prompt in new[] { "alpha", "beta", "gamma" })
+        {
+            h.Provider.Text("ok");
+            using var session = h.NewSession();
+            await session.RunAsync(prompt, TestContext.Current.CancellationToken);
+            await Task.Delay(1100, TestContext.Current.CancellationToken);
+        }
+        return h;
+    }
+
+    static void Expect(bool condition, string what) { if (!condition) throw new Xunit.Sdk.XunitException(what); }
+
+    [Fact]
+    public async Task The_session_list_stays_up_after_a_delete_with_the_selection_kept_and_after_a_declined_one()
+    {
+        using var h = await HarnessWithSessions();
+        Drive(h, async (app, window) => await RunSteps(app,
+            On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/sessions"))),
+            On(() => DialogTitled(app, "Sessions in"), () => { Expect(ListOf(app).Source!.Count == 3, "three rows"); Press(app, Key.CursorDown, new Key('d')); }),
+            // Declined: the list comes back with the same row selected.
+            On(() => DialogTitled(app, "Delete session"), () => Press(app, Key.Esc)),
+            On(() => DialogTitled(app, "Sessions in"), () => { Expect(ListOf(app).SelectedItem == 1 && ListOf(app).Source!.Count == 3, "row 1 of 3 kept"); Press(app, new Key('d')); }),
+            // Confirmed: the session is gone and the list comes back with one row fewer and the selection kept.
+            // The confirmation's focus starts on Cancel, so the answer is moved to Delete first.
+            On(() => DialogTitled(app, "Delete session"), () => Press(app, Key.CursorLeft, Key.Enter)),
+            On(() => DialogTitled(app, "Sessions in") && ListOf(app).Source!.Count == 2, () =>
+            {
+                Expect(ListOf(app).SelectedItem == 1, "row 1 kept after the delete");
+                Expect(!h.Store.ListSessions(h.Folder).Any(s => s.DisplayTitle == "beta") && h.Store.ListSessions(h.Folder).Count == 2, "beta deleted, two left");
+                Press(app, Key.Esc);
+            }),
+            On(() => app.TopRunnableView is not Dialog, () => Expect(window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Deleted session")), "the notice"))));
+    }
+
+    [Fact]
+    public async Task Choosing_to_delete_the_open_session_says_so_and_keeps_the_list_and_enter_opens_a_session_and_closes_it()
+    {
+        using var h = await HarnessWithSessions();
+        h.Provider.Text("ok");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "hello");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+            await RunSteps(app,
+                On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/sessions"))),
+                // The open session is the newest, so it is the first row.
+                On(() => DialogTitled(app, "Sessions in"), () => Press(app, new Key('d'))),
+                On(() => DialogTitled(app, "Sessions in") && window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("This session is open")),
+                    () => { Expect(h.Store.ListSessions(h.Folder).Count == 4, "nothing deleted"); Press(app, Key.CursorDown, Key.Enter); }),
+                On(() => app.TopRunnableView is not Dialog, () => { }));
+        });
+    }
+
     [Fact]
     public void Esc_twice_cancels_a_run()
     {

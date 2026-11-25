@@ -210,7 +210,9 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
             if (string.IsNullOrWhiteSpace(key)) return null;
             key = key.Trim();
         }
-        var known = KnownModel.Of(list?.Details?.GetValueOrDefault(id), Probe(provider));
+        var listed = list?.Details?.GetValueOrDefault(id);
+        // The server is asked only when the list left something unknown.
+        var known = KnownModel.Of(listed, KnownModel.Of(listed, null).Unknown.Count > 0 ? Probe(provider) : null);
         if (AskModelForm(id, known) is not { } entry) return null;
         if (!Try(() => _store.AddModel(provider, key, entry))) return null;
         say(known.Notice(key));
