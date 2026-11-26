@@ -165,12 +165,17 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
 
     static string StatusMark(string status) => status switch { "ok" => "✓", "denied" => "⊘ denied", _ => "✗" };
 
-    static string ToolTitle(string tool, JsonElement input)
+    /// <summary>
+    /// A tool block's header: the tool and the argument that says most about the call. For <c>bash</c> that is the description the model
+    /// gave, when it gave one; the command is in the expanded block.
+    /// </summary>
+    internal static string ToolTitle(string tool, JsonElement input)
     {
         string? detail = null;
+        string[] keys = tool == "bash" ? ["description", "command"] : ["command", "filePath", "pattern", "path", "code", "description"];
         if (input.ValueKind == JsonValueKind.Object)
-            foreach (var key in new[] { "command", "filePath", "pattern", "path", "code", "description" })
-                if (input.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String) { detail = v.GetString(); break; }
+            foreach (var key in keys)
+                if (input.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString())) { detail = v.GetString(); break; }
         if (tool == "subagent" && input.ValueKind == JsonValueKind.Object && input.TryGetProperty("tasks", out var tasks) && tasks.ValueKind == JsonValueKind.Array && tasks.GetArrayLength() > 0 && tasks[0].ValueKind == JsonValueKind.String)
             detail = tasks.GetArrayLength() == 1 ? tasks[0].GetString() : $"{tasks.GetArrayLength()} tasks: {tasks[0].GetString()}";
         detail = detail?.ReplaceLineEndings(" ");
