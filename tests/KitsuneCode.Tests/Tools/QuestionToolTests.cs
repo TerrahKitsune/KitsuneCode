@@ -87,34 +87,4 @@ public class QuestionToolTests
         Assert.Contains("\"question\": \"allow\"", DefaultAgents.BuildJson());
         Assert.Contains("\"question\": \"allow\"", DefaultAgents.PlanJson());
     }
-
-    [Fact]
-    public void The_form_carries_each_question_and_maps_the_answers_back()
-    {
-        var questions = new List<Question>
-        {
-            new("Pick one?", "One", [new("A", "first"), new("B", "")], false),
-            new("Pick some?", "Some", [new("X", "x"), new("Y", "y")], true),
-        };
-        var schema = QuestionForm.Schema(questions);
-        var one = schema.GetProperty("properties").GetProperty("q0");
-        Assert.Equal("One", one.GetProperty("title").GetString());
-        Assert.Equal("Pick one?", one.GetProperty("description").GetString());
-        Assert.Equal(["A: first", "B"], one.GetProperty("oneOf").EnumerateArray().Select(o => o.GetProperty("title").GetString()));
-        Assert.Equal("array", schema.GetProperty("properties").GetProperty("q1").GetProperty("type").GetString());
-        Assert.True(schema.GetProperty("properties").TryGetProperty("q1_other", out _));
-
-        var content = new Dictionary<string, JsonElement>
-        {
-            ["q0"] = JsonSerializer.SerializeToElement("B"),
-            ["q1"] = JsonSerializer.SerializeToElement(new[] { "X", "Y" }),
-            ["q1_other"] = JsonSerializer.SerializeToElement("Z"),
-        };
-        var answers = QuestionForm.Answers(questions, content);
-        Assert.Equal(["B"], answers[0].Chosen);
-        Assert.Null(answers[0].Other);
-        Assert.Equal(["X", "Y"], answers[1].Chosen);
-        Assert.Equal("Z", answers[1].Other);
-    }
-
 }

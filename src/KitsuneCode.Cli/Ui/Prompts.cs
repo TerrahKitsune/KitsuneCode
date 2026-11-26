@@ -61,81 +61,146 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
         return answer.Task;
     }
 
-    sealed record Field(string Name, string Type, bool Required, View Control, IReadOnlyList<string>? Values);
+    internal sealed record Field(string Name, string Type, bool Required, string Title, string Description, List<(string Value, string Title)>? Choices, JsonElement? Default);
 
+    internal enum Step { Back, Next, Decline, Cancel }
+
+    /// <summary>One page per field, so each field's description is written out in full. Back keeps what was answered.</summary>
     ElicitResult Show(string heading, string message, JsonElement schema, CancellationToken cancellationToken)
+    {
+        var fields = Fields(schema);
+        var content = new Dictionary<string, JsonElement>();
+        // A form without fields still shows its message, to be answered with Submit, Decline or Cancel.
+        int pages = Math.Max(1, fields.Count);
+        for (int page = 0; page < pages;)
+        {
+            switch (ShowPage(heading, message, fields, page, content, cancellationToken))
+            {
+                case Step.Back: page--; break;
+                case Step.Next: page++; break;
+                case Step.Decline: return new ElicitResult { Action = "decline" };
+                default: return new ElicitResult { Action = "cancel" };
+            }
+        }
+        return new ElicitResult { Action = "accept", Content = content };
+    }
+
+    internal static List<Field> Fields(JsonElement schema)
     {
         var required = schema.TryGetProperty("required", out var r) && r.ValueKind == JsonValueKind.Array
             ? r.EnumerateArray().Select(x => x.GetString()).ToHashSet() : [];
         var fields = new List<Field>();
-        using var dialog = new Dialog { Title = heading, Width = Dim.Percent(80), Height = Dim.Percent(80) };
-        var text = new Label { Text = message, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
-        dialog.Add(text);
-        int y = 2;
-        if (schema.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object)
+        if (!schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object) return fields;
+        foreach (var property in properties.EnumerateObject())
         {
-            foreach (var property in properties.EnumerateObject())
-            {
-                var p = property.Value;
-                string type = p.TryGetProperty("type", out var t) ? t.GetString() ?? "string" : "string";
-                string title = p.TryGetProperty("title", out var ti) ? ti.GetString() ?? property.Name : property.Name;
-                bool isRequired = required.Contains(property.Name);
-                dialog.Add(new Label { Text = title + (isRequired ? " *" : ""), X = 0, Y = y, HotKeySpecifier = NoHotKey.Specifier });
-                if (p.TryGetProperty("description", out var d) && d.GetString() is { Length: > 0 } description)
-                    dialog.Add(new Label { Text = description, X = 2, Y = ++y, HotKeySpecifier = NoHotKey.Specifier });
-                y++;
-                var values = Choices(p);
-                View control;
-                if (type == "boolean")
-                {
-                    control = new CheckBox { Text = title, X = 2, Y = y, Value = p.TryGetProperty("default", out var def) && def.ValueKind == JsonValueKind.True ? CheckState.Checked : CheckState.UnChecked };
-                    y += 1;
-                }
-                else if (values is not null)
-                {
-                    var list = new ListView { X = 2, Y = y, Width = Dim.Fill(), Height = Math.Min(values.Count, 6), MarkMultiple = type == "array", ShowMarks = type == "array" };
-                    list.SetSource(new ObservableCollection<string>(values.Select(v => v.Title)));
-                    list.SelectedItem = 0;
-                    control = list;
-                    y += Math.Min(values.Count, 6);
-                }
-                else
-                {
-                    string initial = p.TryGetProperty("default", out var def) ? def.ToString() : "";
-                    control = new TextField { Text = initial, X = 2, Y = y, Width = Dim.Fill() };
-                    y += 1;
-                }
-                dialog.Add(control);
-                fields.Add(new Field(property.Name, type, isRequired, control, values?.Select(v => v.Value).ToList()));
-                y++;
-            }
+            var p = property.Value;
+            fields.Add(new Field(property.Name,
+                p.TryGetProperty("type", out var t) ? t.GetString() ?? "string" : "string",
+                required.Contains(property.Name),
+                p.TryGetProperty("title", out var ti) ? ti.GetString() ?? property.Name : property.Name,
+                p.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "",
+                Choices(p),
+                p.TryGetProperty("default", out var def) ? def : null));
+        }
+        return fields;
+    }
+
+    /// <summary>The page's text above the control: the form's message, then the field's title and description, wrapped to <paramref name="width"/>.</summary>
+    internal static List<string> PageText(string message, Field? field, int width)
+    {
+        List<string> lines = [.. TranscriptView.Wrap(message, width)];
+        if (field is null) return lines;
+        lines.Add("");
+        lines.AddRange(TranscriptView.Wrap(field.Title + (field.Required ? " *" : ""), width));
+        if (field.Description.Length > 0) lines.AddRange(TranscriptView.Wrap(field.Description, width - 2).Select(line => "  " + line));
+        if (field is { Type: "array", Choices: not null }) lines.Add("  Space ticks an answer; several may be ticked.");
+        return lines;
+    }
+
+    internal Step ShowPage(string heading, string message, IReadOnlyList<Field> fields, int page, Dictionary<string, JsonElement> content, CancellationToken cancellationToken)
+    {
+        var field = page < fields.Count ? fields[page] : null;
+        var screen = Dialogs.ScreenSize(app);
+        int width = Math.Max(40, screen.Width * 85 / 100);
+        var text = PageText(message, field, width - 6);
+        var (control, controlRows) = field is null ? (null, 0) : Control(field, content.TryGetValue(field.Name, out var answered) ? answered : null);
+
+        int controlRow = text.Count + 1;
+        using var dialog = new Dialog
+        {
+            Title = fields.Count > 1 ? $"{heading} ({page + 1} of {fields.Count})" : heading,
+            Width = width, Height = Math.Min(controlRow + controlRows + 1 + Dialogs.ChromeRows, screen.Height),
+        };
+        dialog.Add(new Label { Text = string.Join('\n', text), X = 0, Y = 0, Width = Dim.Fill(), Height = text.Count, HotKeySpecifier = NoHotKey.Specifier });
+        if (control is not null)
+        {
+            control.Y = controlRow;
+            dialog.Add(control);
+            if (control is TextField typed) Dialogs.Bracket(dialog, typed);
         }
 
-        ElicitResult result = new() { Action = "cancel" };
-        var submit = new Button { Text = "Submit", IsDefault = true };
-        submit.Accepting += (_, e) =>
+        var step = Step.Cancel;
+        // Going back keeps a valid answer and drops one that is not; going on needs a valid one.
+        void Leave(Step to)
         {
-            e.Handled = true;
-            var (content, problem) = Read(fields);
-            if (problem is not null)
+            if (field is not null && control is not null)
             {
-                Dialogs.Choose(app, "Check the form", problem, "OK");
-                return;
+                var (value, problem) = Read(field, control);
+                if (problem is not null && to == Step.Next)
+                {
+                    Dialogs.Choose(app, "Check the form", problem, "OK");
+                    return;
+                }
+                if (problem is null && value is { } answer) content[field.Name] = answer;
+                else content.Remove(field.Name);
             }
-            result = new ElicitResult { Action = "accept", Content = content };
+            step = to;
             dialog.RequestStop();
-        };
+        }
+        if (page > 0)
+        {
+            var back = new Button { Text = "Back" };
+            back.Accepting += (_, e) => { e.Handled = true; Leave(Step.Back); };
+            dialog.AddButton(back);
+        }
+        var next = new Button { Text = page >= fields.Count - 1 ? "Submit" : "Next", IsDefault = true };
+        next.Accepting += (_, e) => { e.Handled = true; Leave(Step.Next); };
         var decline = new Button { Text = "Decline" };
-        decline.Accepting += (_, e) => { e.Handled = true; result = new ElicitResult { Action = "decline" }; dialog.RequestStop(); };
+        decline.Accepting += (_, e) => { e.Handled = true; step = Step.Decline; dialog.RequestStop(); };
         var cancel = new Button { Text = "Cancel" };
         cancel.Accepting += (_, e) => { e.Handled = true; dialog.RequestStop(); };
-        dialog.AddButton(submit);
+        dialog.AddButton(next);
         dialog.AddButton(decline);
         dialog.AddButton(cancel);
+
         // Cancelled by the run, or answered through kc answer: the dialog closes too.
         using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => dialog);
-        Dialogs.Run(app, dialog, [.. fields.Select(f => f.Control).OfType<TextField>()]);
-        return result;
+        TextField[] pasteInto = control is TextField field1 ? [field1] : [];
+        Dialogs.Run(app, dialog, control, pasteInto);
+        return cancellationToken.IsCancellationRequested ? Step.Cancel : step;
+    }
+
+    /// <summary>The control for a field and the rows it takes, showing <paramref name="answered"/> (what an earlier visit to the page left) or else the field's default.</summary>
+    static (View Control, int Rows) Control(Field field, JsonElement? answered)
+    {
+        if (field.Type == "boolean")
+        {
+            bool ticked = (answered ?? field.Default) is { ValueKind: JsonValueKind.True };
+            return (new CheckBox { Text = field.Title, X = 2, Value = ticked ? CheckState.Checked : CheckState.UnChecked }, 1);
+        }
+        if (field.Choices is { } choices)
+        {
+            bool multiple = field.Type == "array";
+            int rows = Math.Min(choices.Count, 8);
+            var list = new ListView { X = 2, Width = Dim.Fill(), Height = rows, MarkMultiple = multiple, ShowMarks = multiple };
+            list.SetSource(new ObservableCollection<string>(choices.Select(c => c.Title)));
+            List<string?> picked = answered is not { } a ? [] : a.ValueKind == JsonValueKind.Array ? [.. a.EnumerateArray().Select(v => v.GetString())] : [a.GetString()];
+            var indexes = picked.Select(value => choices.FindIndex(c => c.Value == value)).Where(i => i >= 0).ToList();
+            if (multiple) foreach (int index in indexes) list.Source?.SetMark(index, true);
+            list.SelectedItem = multiple ? 0 : indexes.FirstOrDefault();
+            return (list, rows);
+        }
+        return (new TextField { Text = (answered ?? field.Default)?.ToString() ?? "", X = 1, Width = Dim.Fill(1) }, 1);
     }
 
     /// <summary>The choices of an enum field: <c>oneOf</c> const/title, <c>enum</c> (+ <c>enumNames</c>), or the same under <c>items</c>.</summary>
@@ -162,46 +227,32 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
         return null;
     }
 
-    static (Dictionary<string, JsonElement> Content, string? Problem) Read(List<Field> fields)
+    /// <summary>What a field's control holds: the value (none for a field left empty), or what is wrong with it.</summary>
+    static (JsonElement? Value, string? Problem) Read(Field field, View control)
     {
-        var content = new Dictionary<string, JsonElement>();
-        foreach (var f in fields)
+        switch (control)
         {
-            switch (f.Control)
-            {
-                case CheckBox box:
-                    content[f.Name] = JsonSerializer.SerializeToElement(box.Value == CheckState.Checked);
-                    break;
-                case ListView list when f.Type == "array":
-                    var marked = list.GetAllMarkedItems().Select(i => f.Values![i]).ToList();
-                    if (marked.Count == 0 && f.Required) return (content, $"Pick at least one answer for {f.Name}.");
-                    if (marked.Count > 0) content[f.Name] = JsonSerializer.SerializeToElement(marked);
-                    break;
-                case ListView list:
-                    if (list.SelectedItem is { } index) content[f.Name] = JsonSerializer.SerializeToElement(f.Values![index]);
-                    break;
-                case TextField field:
-                    string text = field.Text.Trim();
-                    if (text.Length == 0)
-                    {
-                        if (f.Required) return (content, $"{f.Name} is required.");
-                        continue;
-                    }
-                    if (f.Type == "integer")
-                    {
-                        if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n)) return (content, $"{f.Name} must be a whole number.");
-                        content[f.Name] = JsonSerializer.SerializeToElement(n);
-                    }
-                    else if (f.Type == "number")
-                    {
-                        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var n)) return (content, $"{f.Name} must be a number.");
-                        content[f.Name] = JsonSerializer.SerializeToElement(n);
-                    }
-                    else content[f.Name] = JsonSerializer.SerializeToElement(text);
-                    break;
-            }
+            case CheckBox box:
+                return (JsonSerializer.SerializeToElement(box.Value == CheckState.Checked), null);
+            case ListView list when field.Type == "array":
+                var marked = list.GetAllMarkedItems().Select(i => field.Choices![i].Value).ToList();
+                if (marked.Count == 0) return (null, field.Required ? $"Pick at least one answer for {field.Name}." : null);
+                return (JsonSerializer.SerializeToElement(marked), null);
+            case ListView list:
+                return (list.SelectedItem is { } index ? JsonSerializer.SerializeToElement(field.Choices![index].Value) : null, null);
+            case TextField typed:
+                string text = typed.Text.Trim();
+                if (text.Length == 0) return (null, field.Required ? $"{field.Name} is required." : null);
+                if (field.Type == "integer")
+                    return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var whole)
+                        ? (JsonSerializer.SerializeToElement(whole), null) : (null, $"{field.Name} must be a whole number.");
+                if (field.Type == "number")
+                    return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+                        ? (JsonSerializer.SerializeToElement(number), null) : (null, $"{field.Name} must be a number.");
+                return (JsonSerializer.SerializeToElement(text), null);
+            default:
+                return (null, null);
         }
-        return (content, null);
     }
 }
 
@@ -261,8 +312,7 @@ sealed class DialogQuestions(IApplication app) : IQuestionAsker
     {
         var question = questions[page];
         bool last = page == questions.Count - 1;
-        // The text is wrapped here, so the dialog needs its size in cells; a screen that has not been sized yet reports none.
-        var screen = app.Screen is { Width: > 0, Height: > 0 } sized ? sized.Size : new System.Drawing.Size(80, 25);
+        var screen = Dialogs.ScreenSize(app);
         int width = Math.Max(40, screen.Width * 85 / 100);
         var text = PageText(question, width - 6);
         string hint = question.MultiSelect ? "Space ticks an answer; several may be ticked." : "Pick one:";

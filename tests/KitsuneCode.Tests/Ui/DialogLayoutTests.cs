@@ -162,6 +162,53 @@ public class DialogLayoutTests
         Assert.Single(controls, c => c.Kind == "TextField");
     }
 
+    const string LongMessage = "The server needs to know how you want the release notes written before it goes on, and it will not ask again for the rest of this session.";
+    const string FormSchema = """
+        {
+          "type": "object",
+          "required": ["style"],
+          "properties": {
+            "style": { "type": "string", "title": "Style", "description": "How the notes are worded. Terse lists one line per change; narrative writes a paragraph per area, which reads better for a large release but takes far longer to produce.", "oneOf": [{ "const": "terse", "title": "Terse" }, { "const": "narrative", "title": "Narrative" }] },
+            "count": { "type": "integer", "title": "Count", "default": 5 },
+            "draft": { "type": "boolean", "title": "Mark as draft" }
+          }
+        }
+        """;
+
+    [Theory]
+    [InlineData(0, "ListView")]
+    [InlineData(1, "TextField")]
+    [InlineData(2, "")]
+    public void A_form_page_shows_the_message_and_one_field_with_its_description_in_full_inside_the_dialog(int page, string control)
+    {
+        var fields = DialogElicitation.Fields(System.Text.Json.JsonDocument.Parse(FormSchema).RootElement);
+        var (content, controls) = Layout(app => new DialogElicitation(app).ShowPage("server asks", LongMessage, fields, page, [], CancellationToken.None));
+
+        AssertFits(content, controls);
+        var text = controls.First(c => c.Kind == "Label");
+        var lines = text.Text.Split('\n');
+        Assert.All(lines, line => Assert.True(line.Length <= content.Width, $"'{line}' is wider than the content ({content.Width})"));
+        string joined = string.Join(' ', lines.Select(l => l.Trim()));
+        Assert.Contains(LongMessage, joined);
+        Assert.Contains(fields[page].Title, joined);
+        Assert.Contains(fields[page].Description, joined);
+        Assert.DoesNotContain(fields[(page + 1) % 3].Title, joined);
+        // A check box is neither a list nor a text field.
+        Assert.Equal(control, controls.SingleOrDefault(c => c.Kind is "ListView" or "TextField")?.Kind ?? "");
+        if (page == 1) Assert.Equal("5", controls.Single(c => c.Kind == "TextField").Text);
+    }
+
+    [Fact]
+    public void The_fields_of_a_form_keep_their_order_titles_and_which_are_required()
+    {
+        var fields = DialogElicitation.Fields(System.Text.Json.JsonDocument.Parse(FormSchema).RootElement);
+
+        Assert.Equal(["style", "count", "draft"], fields.Select(f => f.Name));
+        Assert.Equal([true, false, false], fields.Select(f => f.Required));
+        Assert.Equal(["terse", "narrative"], fields[0].Choices!.Select(c => c.Value));
+        Assert.Null(fields[1].Choices);
+    }
+
     [Fact]
     public void The_answers_are_the_labels_picked_on_each_page_and_what_was_typed()
     {

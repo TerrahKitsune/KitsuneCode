@@ -27,6 +27,10 @@ static class Dialogs
     /// Runs a modal dialog. The first of <paramref name="fields"/> gets the focus once the dialog is running (focus set before then ends on the
     /// default button), and pasted text goes to the focused field.
     /// </summary>
+    /// <summary>The screen in cells, for a dialog that wraps its own text; a screen that has not been sized yet reports none, and 80 x 25 stands in.</summary>
+    public static System.Drawing.Size ScreenSize(IApplication app) =>
+        app.Screen is { Width: > 0, Height: > 0 } sized ? sized.Size : new System.Drawing.Size(80, 25);
+
     public static void Run(IApplication app, Dialog dialog, params TextField[] fields) => Run(app, dialog, fields.FirstOrDefault(), fields);
 
     /// <summary>Runs a modal dialog whose focus starts on <paramref name="focus"/>; pasted text still goes to its <paramref name="fields"/>.</summary>

@@ -1,7 +1,6 @@
 // Tool name and description follow opencode's question tool (MIT, https://github.com/anomalyco/opencode); the shape
 // of the arguments is Claude Code's AskUserQuestion.
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace KitsuneCode.Core.Tools.BuiltIn;
 
@@ -132,50 +131,4 @@ public sealed class QuestionTool(IQuestionAsker asker) : ITool
         }
         return questions;
     }
-}
-
-/// <summary>
-/// The questions as an elicitation form (so the full-screen view's form dialog draws them) and the form's answers
-/// back as <see cref="QuestionAnswer"/>s. Question <c>i</c> is the field <c>q{i}</c>, its typed answer <c>q{i}_other</c>.
-/// </summary>
-public static class QuestionForm
-{
-    public static JsonElement Schema(IReadOnlyList<Question> questions)
-    {
-        var properties = new JsonObject();
-        for (int i = 0; i < questions.Count; i++)
-        {
-            var q = questions[i];
-            var choices = new JsonArray([.. q.Options.Select(o => (JsonNode)new JsonObject
-            {
-                ["const"] = o.Label,
-                ["title"] = o.Description.Length > 0 ? $"{o.Label}: {o.Description}" : o.Label,
-            })]);
-            properties[$"q{i}"] = q.MultiSelect
-                ? new JsonObject { ["type"] = "array", ["title"] = q.Header, ["description"] = q.Text, ["items"] = new JsonObject { ["anyOf"] = choices } }
-                : new JsonObject { ["type"] = "string", ["title"] = q.Header, ["description"] = q.Text, ["oneOf"] = choices };
-            properties[$"q{i}_other"] = new JsonObject
-            {
-                ["type"] = "string",
-                ["title"] = "Other",
-                ["description"] = q.MultiSelect ? "Type your own answer to add it to the ticked ones" : "Type your own answer instead of the choice above",
-            };
-        }
-        return JsonSerializer.SerializeToElement(new JsonObject { ["type"] = "object", ["properties"] = properties });
-    }
-
-    public static IReadOnlyList<QuestionAnswer> Answers(IReadOnlyList<Question> questions, IDictionary<string, JsonElement>? content) =>
-    [
-        .. questions.Select((q, i) =>
-        {
-            var chosen = new List<string>();
-            if (content is not null && content.TryGetValue($"q{i}", out var value))
-            {
-                if (value.ValueKind == JsonValueKind.String) chosen.Add(value.GetString() ?? "");
-                else if (value.ValueKind == JsonValueKind.Array) chosen.AddRange(value.EnumerateArray().Select(v => v.GetString() ?? ""));
-            }
-            string? other = content is not null && content.TryGetValue($"q{i}_other", out var typed) && typed.ValueKind == JsonValueKind.String ? typed.GetString() : null;
-            return new QuestionAnswer(chosen, other);
-        }),
-    ];
 }
