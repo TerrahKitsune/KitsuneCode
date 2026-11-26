@@ -103,7 +103,7 @@ static class FullScreen
         var sink = new UiSink(app);
         var events = new EventBroadcaster(sink);
         var pending = new PendingInput();
-        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), generateTitles: true, questions: new DialogQuestions(new DialogElicitation(app)), pending: pending), events) { Http = http };
+        using var host = new SessionHost(SessionWiring.Services(config, store, http, new DialogPermissionPrompt(app), new DialogElicitation(app), generateTitles: true, questions: new DialogQuestions(app), pending: pending), events) { Http = http };
 
         string folder = Directory.GetCurrentDirectory();
         string source = "startup";

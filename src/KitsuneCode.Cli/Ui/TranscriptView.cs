@@ -91,7 +91,7 @@ sealed class TranscriptView : View
         return lines;
     }
 
-    static IEnumerable<string> Wrap(string text, int width)
+    internal static IEnumerable<string> Wrap(string text, int width)
     {
         foreach (var raw in text.Replace("\r", "").Replace("\t", "    ").Split('\n'))
         {

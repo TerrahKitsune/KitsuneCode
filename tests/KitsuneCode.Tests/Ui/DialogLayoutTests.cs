@@ -135,6 +135,47 @@ public class DialogLayoutTests
         Assert.DoesNotContain(controls, c => c.Text.Contains("detected"));
     }
 
+    static readonly KitsuneCode.Core.Tools.BuiltIn.Question LongQuestion = new(
+        "I have a browser automation tool available. Should I use it to actually launch and test the game after each milestone, or is reading the code enough for you this time?",
+        "Verification",
+        [
+            new("Use browser testing", "Open index.html in a real browser via automation, take screenshots, simulate key presses and check that each milestone really works before moving on"),
+            new("Code inspection only", "Verify by code review only; skip browser-based testing"),
+            new("Neither", ""),
+        ], false);
+
+    [Fact]
+    public void A_question_page_shows_the_question_and_every_explanation_in_full_inside_the_dialog()
+    {
+        var (content, controls) = Layout(app => new DialogQuestions(app).ShowPage([LongQuestion, LongQuestion], 1, new DialogQuestions.Draft(), CancellationToken.None));
+
+        AssertFits(content, controls);
+        var text = controls.First(c => c.Kind == "Label");
+        var lines = text.Text.Split('\n');
+        Assert.All(lines, line => Assert.True(line.Length <= content.Width, $"'{line}' is wider than the content ({content.Width})"));
+        string joined = string.Join(' ', lines.Select(l => l.Trim()));
+        Assert.Contains(LongQuestion.Text, joined);
+        Assert.Contains("Use browser testing: " + LongQuestion.Options[0].Description, joined);
+        Assert.Contains("Code inspection only: " + LongQuestion.Options[1].Description, joined);
+        Assert.Equal(lines.Length, text.Frame.Height);
+        Assert.Single(controls, c => c.Kind == "ListView");
+        Assert.Single(controls, c => c.Kind == "TextField");
+    }
+
+    [Fact]
+    public void The_answers_are_the_labels_picked_on_each_page_and_what_was_typed()
+    {
+        var some = LongQuestion with { MultiSelect = true };
+        var answers = DialogQuestions.Answers([LongQuestion, some, LongQuestion],
+            [new() { Chosen = [1] }, new() { Chosen = [0, 2], Other = "and this" }, new() { Chosen = [0], Other = "my own" }]);
+
+        Assert.Equal(["Code inspection only"], answers[0].Chosen);
+        Assert.Null(answers[0].Other);
+        Assert.Equal(["Use browser testing", "Neither"], answers[1].Chosen);
+        Assert.Equal("and this", answers[1].Other);
+        Assert.Equal("my own", answers[2].Other);
+    }
+
     [Fact]
     public void The_pick_list_fits_its_dialog()
     {

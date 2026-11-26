@@ -205,12 +205,112 @@ sealed class DialogElicitation(IApplication app) : IElicitationHandler
     }
 }
 
-/// <summary>The <c>question</c> tool's dialog: the questions drawn by the elicitation form, Esc means declined.</summary>
-sealed class DialogQuestions(DialogElicitation form) : IQuestionAsker
+/// <summary>
+/// The <c>question</c> tool's dialog: one page per question, with the question and what each choice means written out in full.
+/// Esc or Decline on any page declines them all.
+/// </summary>
+sealed class DialogQuestions(IApplication app) : IQuestionAsker
 {
-    public async Task<IReadOnlyList<QuestionAnswer>?> AskAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken)
+    internal enum Step { Back, Next, Declined }
+
+    /// <summary>What has been answered on a page so far, kept while the user moves between pages.</summary>
+    internal sealed class Draft
     {
-        var result = await form.AskAsync("Question", "The agent asks:", QuestionForm.Schema(questions), cancellationToken);
-        return result.Action == "accept" ? QuestionForm.Answers(questions, result.Content) : null;
+        public List<int> Chosen { get; set; } = [];
+        public string Other { get; set; } = "";
+    }
+
+    public Task<IReadOnlyList<QuestionAnswer>?> AskAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken)
+    {
+        var answer = new TaskCompletionSource<IReadOnlyList<QuestionAnswer>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.Invoke(() => { if (!answer.Task.IsCompleted) answer.TrySetResult(Show(questions, cancellationToken)); });
+        var registration = cancellationToken.Register(() => answer.TrySetResult(null));
+        _ = answer.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
+        return answer.Task;
+    }
+
+    IReadOnlyList<QuestionAnswer>? Show(IReadOnlyList<Question> questions, CancellationToken cancellationToken)
+    {
+        var drafts = questions.Select(_ => new Draft()).ToList();
+        for (int page = 0; page < questions.Count;)
+        {
+            var step = ShowPage(questions, page, drafts[page], cancellationToken);
+            if (step == Step.Declined) return null;
+            page += step == Step.Next ? 1 : -1;
+        }
+        return Answers(questions, drafts);
+    }
+
+    internal static IReadOnlyList<QuestionAnswer> Answers(IReadOnlyList<Question> questions, IReadOnlyList<Draft> drafts) =>
+        [.. questions.Select((q, i) => new QuestionAnswer([.. drafts[i].Chosen.Select(c => q.Options[c].Label)], drafts[i].Other.Length > 0 ? drafts[i].Other : null))];
+
+    /// <summary>The page's text above the choices: the question, then each choice that has an explanation, wrapped to <paramref name="width"/>.</summary>
+    internal static List<string> PageText(Question question, int width)
+    {
+        List<string> lines = [.. TranscriptView.Wrap(question.Text, width)];
+        foreach (var option in question.Options.Where(o => o.Description.Length > 0))
+        {
+            lines.Add("");
+            var wrapped = TranscriptView.Wrap($"{option.Label}: {option.Description}", width - 4).ToList();
+            lines.AddRange(wrapped.Select((line, i) => (i == 0 ? "  " : "    ") + line));
+        }
+        return lines;
+    }
+
+    internal Step ShowPage(IReadOnlyList<Question> questions, int page, Draft draft, CancellationToken cancellationToken)
+    {
+        var question = questions[page];
+        bool last = page == questions.Count - 1;
+        // The text is wrapped here, so the dialog needs its size in cells; a screen that has not been sized yet reports none.
+        var screen = app.Screen is { Width: > 0, Height: > 0 } sized ? sized.Size : new System.Drawing.Size(80, 25);
+        int width = Math.Max(40, screen.Width * 85 / 100);
+        var text = PageText(question, width - 6);
+        string hint = question.MultiSelect ? "Space ticks an answer; several may be ticked." : "Pick one:";
+        string otherHint = question.MultiSelect ? "Or add an answer of your own:" : "Or type your own answer instead:";
+
+        int listRow = text.Count + 3, otherRow = listRow + question.Options.Count + 1;
+        using var dialog = new Dialog
+        {
+            Title = questions.Count > 1 ? $"{question.Header} ({page + 1} of {questions.Count})" : question.Header,
+            Width = width, Height = Math.Min(otherRow + 2 + Dialogs.ChromeRows, screen.Height),
+        };
+        var list = new ListView { X = 2, Y = listRow, Width = Dim.Fill(), Height = question.Options.Count, MarkMultiple = question.MultiSelect, ShowMarks = question.MultiSelect };
+        list.SetSource(new ObservableCollection<string>(question.Options.Select(o => o.Label)));
+        if (question.MultiSelect) foreach (int chosen in draft.Chosen) list.Source?.SetMark(chosen, true);
+        list.SelectedItem = question.MultiSelect ? 0 : draft.Chosen.FirstOrDefault();
+        var other = new TextField { Text = draft.Other, X = 1, Y = otherRow + 1, Width = Dim.Fill(1) };
+        dialog.Add(
+            new Label { Text = string.Join('\n', text), X = 0, Y = 0, Width = Dim.Fill(), Height = text.Count, HotKeySpecifier = NoHotKey.Specifier },
+            new Label { Text = hint, X = 0, Y = listRow - 1, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier },
+            list,
+            new Label { Text = otherHint, X = 0, Y = otherRow, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier },
+            other);
+        Dialogs.Bracket(dialog, other);
+
+        var step = Step.Declined;
+        void Leave(Step to)
+        {
+            draft.Chosen = question.MultiSelect ? [.. list.GetAllMarkedItems()] : [list.SelectedItem ?? 0];
+            draft.Other = other.Text.Trim();
+            step = to;
+            dialog.RequestStop();
+        }
+        if (page > 0)
+        {
+            var back = new Button { Text = "Back" };
+            back.Accepting += (_, e) => { e.Handled = true; Leave(Step.Back); };
+            dialog.AddButton(back);
+        }
+        var next = new Button { Text = last ? "Submit" : "Next", IsDefault = true };
+        next.Accepting += (_, e) => { e.Handled = true; Leave(Step.Next); };
+        var decline = new Button { Text = "Decline" };
+        decline.Accepting += (_, e) => { e.Handled = true; dialog.RequestStop(); };
+        dialog.AddButton(next);
+        dialog.AddButton(decline);
+
+        // Cancelled by the run, or answered through kc answer: the dialog closes too.
+        using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => dialog);
+        Dialogs.Run(app, dialog, list, [other]);
+        return cancellationToken.IsCancellationRequested ? Step.Declined : step;
     }
 }

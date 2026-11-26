@@ -27,18 +27,21 @@ static class Dialogs
     /// Runs a modal dialog. The first of <paramref name="fields"/> gets the focus once the dialog is running (focus set before then ends on the
     /// default button), and pasted text goes to the focused field.
     /// </summary>
-    public static void Run(IApplication app, Dialog dialog, params TextField[] fields)
+    public static void Run(IApplication app, Dialog dialog, params TextField[] fields) => Run(app, dialog, fields.FirstOrDefault(), fields);
+
+    /// <summary>Runs a modal dialog whose focus starts on <paramref name="focus"/>; pasted text still goes to its <paramref name="fields"/>.</summary>
+    public static void Run(IApplication app, Dialog dialog, View? focus, IReadOnlyList<TextField> fields)
     {
-        var entry = (Dialog: (View?)dialog, Fields: (IReadOnlyList<TextField>)fields);
+        var entry = (Dialog: (View?)dialog, Fields: fields);
         OpenDialogs.Add(entry);
-        if (fields.Length > 0)
+        if (focus is not null)
         {
             int tries = 0;
             app.AddTimeout(TimeSpan.FromMilliseconds(10), () =>
             {
-                if (fields[0].HasFocus || ++tries > 50) return false;
-                fields[0].SetFocus();
-                return !fields[0].HasFocus;
+                if (focus.HasFocus || ++tries > 50) return false;
+                focus.SetFocus();
+                return !focus.HasFocus;
             });
         }
         try { app.Run(dialog); }
