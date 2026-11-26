@@ -153,6 +153,22 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void The_copy_note_takes_the_place_of_the_state_only_for_a_moment()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("an answer");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "go");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+
+            await OnUi(app, () => window.Transcript.Copied!("abc"));
+            Assert.True(window.State is "Copied 3 chars" or "Copy failed", window.State);
+            await Until(app, () => window.State == "Ready", "the state after the note");
+        });
+    }
+
+    [Fact]
     public void Copy_command_puts_the_raw_markdown_of_the_last_answer_on_the_clipboard()
     {
         using var h = new SessionHarness();

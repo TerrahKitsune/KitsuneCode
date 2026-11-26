@@ -114,7 +114,7 @@ sealed partial class ChatWindow : Window
         _transcript.Copied = text =>
         {
             bool ok = _app.Clipboard is { } clipboard && clipboard.TrySetClipboardData(text);
-            _state.Text = ok ? $"Copied {text.Length} chars" : "Copy failed";
+            ShowBriefly(ok ? $"Copied {text.Length} chars" : "Copy failed");
         };
         _input.SetFocus();
     }
@@ -167,11 +167,11 @@ sealed partial class ChatWindow : Window
 
     void OnEvent(RunEvent e)
     {
+        // The state line follows the turn only while it shows the turn: a note, a cancel or a compaction keeps its own text.
+        string shown = _activity.Text;
+        if (_spinner.Visible && _activity.Apply(e) && _state.Text == shown) _state.Text = _activity.Text;
         switch (e)
         {
-            case RunError { Retryable: true } retry:
-                _state.Text = retry.Message.Split(' ').Take(2).Aggregate((a, b) => $"{a} {b}");
-                break;
             case UsageReported u:
                 _sessionOutputTokens += u.Usage.OutputTokens;
                 break;
@@ -233,11 +233,43 @@ sealed partial class ChatWindow : Window
         ApplyAgentColor();
     }
 
+    readonly TurnActivity _activity = new();
+
     void SetWorking(bool working, string text)
     {
+        if (working) _activity.Reset();
         _spinner.Visible = working;
         _spinner.AutoSpin = working;
         _state.Text = text;
+    }
+
+    internal static readonly TimeSpan BriefNote = TimeSpan.FromSeconds(2);
+    string? _note;
+    string _stateUnderNote = "";
+    bool _noteCoversActivity;
+    int _noteShown;
+
+    /// <summary>
+    /// Shows <paramref name="note"/> in place of the state for a moment, then the state again unless it has changed meanwhile.
+    /// A note over what the turn is doing gives way to what it is doing by then.
+    /// </summary>
+    void ShowBriefly(string note)
+    {
+        // A second note while one is still up covers the same state as the first.
+        if (_note is null || _state.Text != _note)
+        {
+            _stateUnderNote = _state.Text;
+            _noteCoversActivity = _spinner.Visible && _state.Text == _activity.Text;
+        }
+        _state.Text = _note = note;
+        int shown = ++_noteShown;
+        _app.AddTimeout(BriefNote, () =>
+        {
+            if (shown != _noteShown) return false;
+            if (_state.Text == note) _state.Text = _noteCoversActivity && _spinner.Visible ? _activity.Text : _stateUnderNote;
+            _note = null;
+            return false;
+        });
     }
 
     // ---- input
@@ -420,7 +452,7 @@ sealed partial class ChatWindow : Window
             _state.Text = "Press Esc again to cancel";
             _app.AddTimeout(TimeSpan.FromSeconds(2), () =>
             {
-                if (_host.Running && DateTime.Now > _escArmedUntil) _state.Text = "Working…";
+                if (_host.Running && DateTime.Now > _escArmedUntil) _state.Text = _activity.Text;
                 return false;
             });
             return true;
