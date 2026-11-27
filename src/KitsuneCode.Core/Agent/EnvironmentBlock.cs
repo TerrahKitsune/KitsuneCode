@@ -22,13 +22,14 @@ public static class EnvironmentBlock
     }
 
     /// <summary>
-    /// The model's name, in order: the configured name, the model the llama.cpp server reports, the Anthropic model
-    /// id. Without one the line says the model is unspecified; the config alias is never offered as a name.
+    /// The model's name, in order: the configured name, the model the llama.cpp server reports, the vendor's model id
+    /// (Anthropic, DeepSeek). Without one the line says the model is unspecified; the config alias is never offered as a name.
     /// </summary>
     public static string ModelLine(ModelConfig model, ProviderType provider, string? loadedModelName)
     {
-        string kind = provider == ProviderType.Anthropic ? "Anthropic" : "llama.cpp";
-        string? name = new[] { model.Name, provider == ProviderType.Anthropic ? model.Id : loadedModelName }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+        string kind = provider switch { ProviderType.Anthropic => "Anthropic", ProviderType.DeepSeek => "DeepSeek", _ => "llama.cpp" };
+        bool vendor = provider is ProviderType.Anthropic or ProviderType.DeepSeek;
+        string? name = new[] { model.Name, vendor ? model.Id : loadedModelName }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
         return name is null ? $"unspecified model, running on {kind}." : $"You are {name}, running on {kind}.";
     }
 

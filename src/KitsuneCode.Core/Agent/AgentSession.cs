@@ -807,7 +807,7 @@ public sealed partial class AgentSession : IDisposable
         bool needsVision = ModelConfig.Vision is null;
         bool needsContext = ModelConfig.ContextWindow is null;
         bool needsLevels = ModelConfig.ReasoningLevels is null;
-        if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic || !(needsName || needsVision || needsContext || needsLevels)) return;
+        if (!_services.Config.App.Providers[ModelConfig.Provider].ReportsLoadedModel || !(needsName || needsVision || needsContext || needsLevels)) return;
         if (_services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return;
         string provider = ModelConfig.Provider;
         LoadedModelLookup = Task.Run(async () =>

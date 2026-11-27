@@ -55,6 +55,21 @@ static class ProviderCommands
         var app = ConfigLoader.Load(paths).App;
         using var http = ProviderFactory.CreateHttpClient();
         SingleModel.ProbeAllAsync(app, new ProviderFactory(app, http), CancellationToken.None).GetAwaiter().GetResult();
+        var balances = ReadBalancesAsync(app, (name, provider) => AccountReaders.For(name, provider, http)).GetAwaiter().GetResult();
+        Print(Console.Out, app, balances, json);
+        return 0;
+    }
+
+    /// <summary>The balance of every provider with an account reader that could be read, by provider; one that could not is left out.</summary>
+    internal static async Task<IReadOnlyDictionary<string, AccountBalance>> ReadBalancesAsync(AppConfig app, Func<string, ProviderConfig, IAccountReader?> readerFor)
+    {
+        var reads = app.Providers.Select(p => (Name: p.Key, Reader: readerFor(p.Key, p.Value))).Where(r => r.Reader is not null)
+            .Select(async r => (r.Name, (await AccountReaders.TryReadAsync(r.Reader!, CancellationToken.None)).Balance)).ToList();
+        return (await Task.WhenAll(reads)).Where(r => r.Balance is not null).ToDictionary(r => r.Name, r => r.Balance!);
+    }
+
+    internal static void Print(TextWriter output, AppConfig app, IReadOnlyDictionary<string, AccountBalance> balances, bool json)
+    {
         string? def = app.DefaultModelName is { } named ? app.CurrentName(named) : null;
         if (json)
         {
@@ -76,26 +91,33 @@ static class ProviderCommands
                     }
                     models.Add(entry);
                 }
-                providers.Add(new JsonObject
+                var listed = new JsonObject
                 {
                     ["name"] = name, ["file"] = file, ["readOnly"] = file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase),
-                    ["type"] = ProviderConfig.TypeName(provider.Type), ["baseUrl"] = provider.BaseUrl, ["models"] = models,
-                });
+                    ["type"] = ProviderConfig.TypeName(provider.Type), ["baseUrl"] = provider.Address, ["models"] = models,
+                };
+                if (balances.TryGetValue(name, out var balance))
+                    listed["balance"] = new JsonObject
+                    {
+                        ["available"] = balance.Available,
+                        ["amounts"] = new JsonArray([.. balance.Amounts.Select(a => (JsonNode)new JsonObject { ["currency"] = a.Currency, ["total"] = a.Total })]),
+                    };
+                providers.Add(listed);
             }
-            Console.WriteLine(new JsonObject { ["formatVersion"] = 2, ["defaultModel"] = def, ["providers"] = providers }.ToJsonString(Indented));
-            return 0;
+            output.WriteLine(new JsonObject { ["formatVersion"] = 2, ["defaultModel"] = def, ["providers"] = providers }.ToJsonString(Indented));
+            return;
         }
-        if (app.Providers.Count == 0) Console.WriteLine("No providers. Run kc to add one, or add providers/<name>.json.");
+        if (app.Providers.Count == 0) output.WriteLine("No providers. Run kc to add one, or add providers/<name>.json.");
         foreach (var (name, provider) in app.Providers.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
             string file = app.ProviderFiles[name];
-            Console.WriteLine($"{name}  {ProviderConfig.TypeName(provider.Type)}  {provider.BaseUrl}  ({Path.GetFileName(file)}{(file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : "")})");
+            string balance = balances.TryGetValue(name, out var read) ? $"  {read.Text}{(read.Available ? "" : " (not enough for calls)")}" : "";
+            output.WriteLine($"{name}  {ProviderConfig.TypeName(provider.Type)}  {provider.Address}  ({Path.GetFileName(file)}{(file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : "")}){balance}");
             foreach (var model in ModelsOf(app, name))
-                Console.WriteLine(provider.Type == ProviderType.Single
+                output.WriteLine(provider.Type == ProviderType.Single
                     ? $"  {model.FullName,-24} {(model.IsOffline ? "not answering" : ServerDetails(model))}{(model.FullName == def ? "  default" : "")}"
                     : $"  {model.FullName,-24} {model.Id}  {(model.Disabled ? "disabled" : "enabled")}{(model.FullName == def ? "  default" : "")}");
         }
-        return 0;
     }
 
     /// <summary>A provider's models in key order; a <c>single</c> provider's one model as its server described it.</summary>

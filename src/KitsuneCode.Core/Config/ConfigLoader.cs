@@ -144,6 +144,8 @@ public static class ConfigLoader
             throw new ConfigException(file, "connection.baseUrl", $"is required for {(shape.Connection.Type == ProviderType.Single ? "a single" : "an openai")} provider");
         if (shape.Connection.Type == ProviderType.Single && shape.Models is not null)
             throw new ConfigException(file, "models", "a single provider takes no models: its one model is whatever its server has loaded");
+        if (shape.Connection.Type == ProviderType.DeepSeek && shape.Connection.BaseUrl is not null)
+            throw new ConfigException(file, "connection.baseUrl", $"a deepseek provider has a fixed address ({ProviderConfig.DeepSeekAddress}); remove baseUrl");
         if (!string.IsNullOrWhiteSpace(shape.Connection.BaseUrl) && !Providers.ProviderHttp.IsValidBaseUrl(shape.Connection.BaseUrl))
             throw new ConfigException(file, "connection.baseUrl", "must start with http:// or https://");
         foreach (var (name, model) in shape.Models ?? [])

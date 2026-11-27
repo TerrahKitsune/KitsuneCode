@@ -20,7 +20,7 @@ public static class ModelLister
 {
     public static async Task<ModelList> ListAsync(HttpClient http, ProviderConfig provider, CancellationToken cancellationToken)
     {
-        string baseUrl = (provider.BaseUrl ?? (provider.Type == ProviderType.Anthropic ? "https://api.anthropic.com/v1" : "")).TrimEnd('/');
+        string baseUrl = (provider.Address ?? (provider.Type == ProviderType.Anthropic ? "https://api.anthropic.com/v1" : "")).TrimEnd('/');
         if (baseUrl.Length == 0) return new ModelList(null, "the provider has no base URL");
         if (!ProviderHttp.IsValidBaseUrl(baseUrl)) return new ModelList(null, "the base URL must start with http:// or https://");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

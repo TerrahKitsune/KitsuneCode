@@ -45,7 +45,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
         {
             var app_ = ConfigLoader.Load(paths).App;
             var names = app_.Providers.Keys.Order(StringComparer.Ordinal).ToList();
-            var rows = names.Select(n => $"{n,-16} {ProviderConfig.TypeName(app_.Providers[n].Type),-10} {app_.Providers[n].BaseUrl}  ({Path.GetFileName(app_.ProviderFiles[n])}{(app_.ProviderFiles[n].EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : "")}, {(app_.Providers[n].Type == ProviderType.Single ? "the model it has loaded" : $"{app_.Models.Count(m => m.Value.Provider == n)} models")})")
+            var rows = names.Select(n => $"{n,-16} {ProviderConfig.TypeName(app_.Providers[n].Type),-10} {app_.Providers[n].Address}  ({Path.GetFileName(app_.ProviderFiles[n])}{(app_.ProviderFiles[n].EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : "")}, {(app_.Providers[n].Type == ProviderType.Single ? "the model it has loaded" : $"{app_.Models.Count(m => m.Value.Provider == n)} models")})")
                 .Append(AddRow).ToList();
             var pick = Dialogs.Pick(app, "Providers", "Enter opens a provider · a adds one · i imports from an opencode config · r removes the picked one · Esc closes", rows, ProviderKeys, selected);
             if (pick is not var (action, index)) return;
@@ -291,7 +291,7 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     LoadedModelInfo? Probe(string provider)
     {
         var config = ConfigLoader.Load(paths);
-        if (new ProviderFactory(() => config.App, http).For(provider) is not ILoadedModelLookup lookup) return null;
+        if (!config.App.Providers[provider].ReportsLoadedModel || new ProviderFactory(() => config.App, http).For(provider) is not ILoadedModelLookup lookup) return null;
         var (finished, info) = Dialogs.Wait(app, provider, "Asking the server what it has loaded… (Esc skips)", async ct =>
         {
             try

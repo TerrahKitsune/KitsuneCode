@@ -88,8 +88,20 @@ public sealed class ProviderConfig
     public string? BaseUrl { get; set; }
     public SecretRef? ApiKey { get; set; }
 
+    /// <summary>DeepSeek's address, which a <c>deepseek</c> provider always uses.</summary>
+    public const string DeepSeekAddress = "https://api.deepseek.com";
+
+    /// <summary>The address kc calls: the vendor's own for a vendor type, else the written <c>baseUrl</c>.</summary>
+    [JsonIgnore] public string? Address => Type == ProviderType.DeepSeek ? DeepSeekAddress : BaseUrl;
+
+    /// <summary>Whether the server may say which model it has loaded (llama.cpp's <c>/props</c>); a vendor's API does not.</summary>
+    [JsonIgnore] public bool ReportsLoadedModel => Type is ProviderType.OpenAI or ProviderType.Single;
+
     /// <summary>The type as the provider file writes it.</summary>
-    public static string TypeName(ProviderType type) => type switch { ProviderType.Anthropic => "anthropic", ProviderType.Single => "single", _ => "openai" };
+    public static string TypeName(ProviderType type) => type switch
+    {
+        ProviderType.Anthropic => "anthropic", ProviderType.Single => "single", ProviderType.DeepSeek => "deepseek", _ => "openai",
+    };
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<ProviderType>))]
@@ -99,6 +111,8 @@ public enum ProviderType
     [JsonStringEnumMemberName("anthropic")] Anthropic,
     /// <summary>One OpenAI-compatible server and the one model it has loaded, found out by asking it; its file has no models.</summary>
     [JsonStringEnumMemberName("single")] Single,
+    /// <summary>DeepSeek: a fixed address, the OpenAI format, and an account whose balance kc can read.</summary>
+    [JsonStringEnumMemberName("deepseek")] DeepSeek,
 }
 
 public sealed class ModelConfig

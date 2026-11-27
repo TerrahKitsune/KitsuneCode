@@ -53,6 +53,8 @@ public sealed partial class ProviderStore(KitsunePaths paths)
     {
         if (!NamePattern().IsMatch(name)) throw new ProviderStoreException("A provider's name is letters, digits, - and _.");
         if (KitsunePaths.Existing(paths.ProvidersDir, name) is { } existing) throw new ProviderStoreException($"{Path.GetFileName(existing)} exists already.");
+        if (type == ProviderType.DeepSeek && !string.IsNullOrWhiteSpace(baseUrl)) throw new ProviderStoreException($"A deepseek provider has a fixed address ({ProviderConfig.DeepSeekAddress}); it takes no base URL.");
+        if (type == ProviderType.DeepSeek && string.IsNullOrWhiteSpace(keyReference) && string.IsNullOrWhiteSpace(pastedKey)) throw new ProviderStoreException("A deepseek provider needs an API key.");
         if (type is ProviderType.OpenAI or ProviderType.Single && string.IsNullOrWhiteSpace(baseUrl)) throw new ProviderStoreException($"{(type == ProviderType.Single ? "A single" : "An openai")} provider needs a base URL.");
         if (keyReference is { Length: > 0 } && pastedKey is { Length: > 0 }) throw new ProviderStoreException("Give a key reference or a key, not both.");
         if (keyReference is { Length: > 0 } && !SecretRef.TryParse(keyReference, out _)) throw new ProviderStoreException("A key reference is {file:path} or {env:NAME}.");

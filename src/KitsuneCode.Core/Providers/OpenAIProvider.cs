@@ -16,7 +16,7 @@ namespace KitsuneCode.Core.Providers;
 /// </summary>
 public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClient http) : IChatProvider, ILoadedModelLookup
 {
-    readonly string _baseUrl = config.BaseUrl!.TrimEnd('/');
+    readonly string _baseUrl = config.Address!.TrimEnd('/');
 
     public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
     {

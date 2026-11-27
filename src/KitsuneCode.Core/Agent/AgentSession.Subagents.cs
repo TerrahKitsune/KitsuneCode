@@ -42,7 +42,7 @@ public sealed partial class AgentSession
     async Task<int?> AskServerSlotsAsync(CancellationToken cancellationToken)
     {
         if (ServerSlots is { } reported) return reported;
-        if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic || _services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return null;
+        if (!_services.Config.App.Providers[ModelConfig.Provider].ReportsLoadedModel || _services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return null;
         string alias = Model.Name;
         try
         {
