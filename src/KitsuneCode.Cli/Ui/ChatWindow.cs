@@ -234,7 +234,7 @@ sealed partial class ChatWindow : Window
         _agentName.Text = s.Agent.Name;
         _modelName.Text = $" · {s.Model.Name}";
         _modelName.SetScheme(s.ModelConfig.IsOffline ? _offlineScheme : null);
-        _info.Text = $"{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out";
+        _info.Text = $"{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out{CacheShare(s.LastUsage)}";
         if (s.Model.Name != _balanceModel)
         {
             _balanceModel = s.Model.Name;
@@ -244,6 +244,15 @@ sealed partial class ChatWindow : Window
         _balance.SetScheme(_balanceProvider == s.ModelConfig.Provider && _shownBalance is { Available: false } ? _offlineScheme : null);
         ApplyAgentColor();
     }
+
+    /// <summary>
+    /// How much of the last request's prompt the provider read from its cache, for the status bar; empty when it said nothing about a cache.
+    /// A provider that reports only reads says nothing on a miss, so a request with no read and no write shows nothing rather than 0%.
+    /// </summary>
+    internal static string CacheShare(Core.Storage.UsageRecord? last) =>
+        last is null || last.PromptTokens <= 0 || (last.CachedTokens == 0 && last.CacheWriteTokens is null)
+            ? ""
+            : $" · cache {Math.Floor(100.0 * last.CachedTokens / last.PromptTokens):0}%";
 
     // ---- the account's balance
 
