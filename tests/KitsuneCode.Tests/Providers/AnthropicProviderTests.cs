@@ -69,6 +69,29 @@ public class AnthropicProviderTests : IDisposable
         Assert.Equal(3000, usage.Cached);
         Assert.Equal(1500, usage.CacheWrite);
     }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(CacheLifetime.FiveMinutes, null)]
+    [InlineData(CacheLifetime.OneHour, "1h")]
+    public async Task Every_cache_marker_asks_for_an_hour_only_when_the_provider_is_set_to_it(CacheLifetime? lifetime, string? ttl)
+    {
+        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
+        var config = Config();
+        config.CacheLifetime = lifetime;
+        var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
+        var ping = new ToolDefinition("ping", "Pings.", JsonDocument.Parse("""{"type":"object"}""").RootElement);
+        await foreach (var _ in new AnthropicProvider("anthropic", config, http.Client()).StreamAsync(Request([User("hi")], tools: [ping]), CancellationToken.None)) { }
+
+        var body = JsonNode.Parse(http.Bodies[0])!;
+        JsonNode?[] markers = [body["tools"]![0]!["cache_control"], body["system"]![0]!["cache_control"], body["messages"]![0]!["content"]![0]!["cache_control"]];
+        Assert.All(markers, marker =>
+        {
+            Assert.Equal("ephemeral", (string?)marker!["type"]);
+            Assert.Equal(ttl, (string?)marker["ttl"]);
+        });
+    }
+
     [Fact]
     public async Task The_cache_breakpoint_never_lands_on_a_thinking_block()
     {

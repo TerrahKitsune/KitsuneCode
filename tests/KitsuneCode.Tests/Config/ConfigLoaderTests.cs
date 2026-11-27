@@ -97,6 +97,8 @@ public class ConfigLoaderTests
     [InlineData("""{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "x", "maxOutputTokens": -1 } } }""", "models.m.maxOutputTokens")]
     [InlineData("""{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "x", "compactAt": 1.5 } } }""", "models.m.compactAt")]
     [InlineData("""{ "connection": { "type": "anthropic" }, "models": { "m": { "id": "" } } }""", "models.m.id")]
+    [InlineData("""{ "connection": { "type": "anthropic", "cacheLifetime": "2h" } }""", "connection.cacheLifetime")]
+    [InlineData("""{ "connection": { "type": "openai", "baseUrl": "http://x/v1", "cacheLifetime": "1h" } }""", "connection.cacheLifetime")]
     public void Provider_file_errors_name_the_file_and_field(string json, string field)
     {
         using var dir = new TempDir();
@@ -104,6 +106,20 @@ public class ConfigLoaderTests
         var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
         Assert.Equal(file, error.File);
         Assert.Contains(field, error.Message);
+    }
+
+    [Fact]
+    public void A_provider_file_takes_cacheLifetime_and_has_none_when_it_is_not_written()
+    {
+        using var dir = new TempDir();
+        dir.File("providers/hour.json", """{ "connection": { "type": "anthropic", "cacheLifetime": "1h" } }""");
+        dir.File("providers/short.json", """{ "connection": { "type": "anthropic", "cacheLifetime": "5m" } }""");
+        dir.File("providers/plain.json", """{ "connection": { "type": "anthropic" } }""");
+        var app = ConfigLoader.Load(new KitsunePaths(dir.Path)).App;
+
+        Assert.Equal(CacheLifetime.OneHour, app.Providers["hour"].CacheLifetime);
+        Assert.Equal(CacheLifetime.FiveMinutes, app.Providers["short"].CacheLifetime);
+        Assert.Null(app.Providers["plain"].CacheLifetime);
     }
 
     [Theory]

@@ -87,6 +87,11 @@ public sealed class ProviderConfig
     public ProviderType Type { get; set; }
     public string? BaseUrl { get; set; }
     public SecretRef? ApiKey { get; set; }
+    /// <summary>
+    /// How long an <c>anthropic</c> provider keeps the prompt cache: <c>"5m"</c> (the API's default, also when not set) or <c>"1h"</c>,
+    /// which costs more to write and survives a pause. Only for a provider known to take it; another vendor's endpoint may refuse it.
+    /// </summary>
+    public CacheLifetime? CacheLifetime { get; set; }
 
     /// <summary>DeepSeek's address, which a <c>deepseek</c> provider always uses.</summary>
     public const string DeepSeekAddress = "https://api.deepseek.com";
@@ -111,6 +116,9 @@ public sealed class ProviderConfig
         ProviderType.Anthropic => "anthropic", ProviderType.Single => "single", ProviderType.DeepSeek => "deepseek", _ => "openai",
     };
 }
+
+[JsonConverter(typeof(JsonStringEnumConverter<CacheLifetime>))]
+public enum CacheLifetime { [JsonStringEnumMemberName("5m")] FiveMinutes, [JsonStringEnumMemberName("1h")] OneHour }
 
 [JsonConverter(typeof(JsonStringEnumConverter<ProviderType>))]
 public enum ProviderType

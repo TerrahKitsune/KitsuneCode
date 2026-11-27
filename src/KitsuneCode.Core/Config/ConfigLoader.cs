@@ -148,6 +148,8 @@ public static class ConfigLoader
             throw new ConfigException(file, "connection.baseUrl", $"a deepseek provider has a fixed address ({ProviderConfig.DeepSeekAddress}); remove baseUrl");
         if (!string.IsNullOrWhiteSpace(shape.Connection.BaseUrl) && !Providers.ProviderHttp.IsValidBaseUrl(shape.Connection.BaseUrl))
             throw new ConfigException(file, "connection.baseUrl", "must start with http:// or https://");
+        if (shape.Connection.CacheLifetime is not null && shape.Connection.Type != ProviderType.Anthropic)
+            throw new ConfigException(file, "connection.cacheLifetime", "is only for an anthropic provider");
         foreach (var (name, model) in shape.Models ?? [])
         {
             if (string.IsNullOrWhiteSpace(model.Id))

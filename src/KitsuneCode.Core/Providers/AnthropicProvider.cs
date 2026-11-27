@@ -191,14 +191,15 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         return body;
     }
 
-    static JsonObject Ephemeral() => new() { ["type"] = "ephemeral" };
+    /// <summary>A cache marker: the default lifetime of five minutes unless the provider is set to an hour (<c>cacheLifetime</c>).</summary>
+    JsonObject Ephemeral() => config.CacheLifetime == CacheLifetime.OneHour ? new() { ["type"] = "ephemeral", ["ttl"] = "1h" } : new() { ["type"] = "ephemeral" };
 
     /// <summary>
     /// The history as Anthropic messages: tool results go back as <c>tool_result</c> blocks in the next user message,
     /// consecutive user turns are merged, and signed or redacted thinking blocks go back unchanged even after a switch
     /// between Anthropic models (the API drops the ones the current model can't read).
     /// </summary>
-    static JsonArray Messages(ChatRequest request)
+    JsonArray Messages(ChatRequest request)
     {
         var messages = new JsonArray();
         JsonArray? pendingUser = null;
