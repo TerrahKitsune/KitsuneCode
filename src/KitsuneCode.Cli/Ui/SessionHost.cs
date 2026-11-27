@@ -2,6 +2,7 @@ using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Cli.Ui;
@@ -14,6 +15,12 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
     public LoadedConfig Config => _services.Config;
     /// <summary>The HTTP client for provider calls that are not model calls (the model list).</summary>
     public HttpClient Http { get; init; } = new();
+
+    /// <summary>Gives the reader of a provider's account for the status bar's balance; unset, the type's own reader on <see cref="Http"/>.</summary>
+    public Func<string, ProviderConfig, IAccountReader?>? AccountReaderFor { get; init; }
+
+    public IAccountReader? AccountReader(string provider, ProviderConfig config) =>
+        AccountReaderFor is { } readerFor ? readerFor(provider, config) : AccountReaders.For(provider, config, Http);
 
     /// <summary>Reads the config again (after <c>/providers</c> changed something). Open sessions carry on; they see it the next time they look.</summary>
     public void ReloadConfig() => _services.Config = ConfigLoader.Load(_services.Config.Paths);

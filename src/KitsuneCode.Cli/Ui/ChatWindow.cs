@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Providers;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Input;
@@ -93,11 +94,12 @@ sealed partial class ChatWindow : Window
         _spinner.X = 0; _spinner.Y = Pos.AnchorEnd(1);
         _spinner.Style = new SpinnerStyle.Dots();
         _state.X = 2; _state.Y = Pos.AnchorEnd(1);
-        _info.X = Pos.AnchorEnd(); _info.Y = Pos.AnchorEnd(1);
+        _balance.X = Pos.AnchorEnd(); _balance.Y = Pos.AnchorEnd(1);
+        _info.X = Pos.Left(_balance) - Pos.Func(_ => _info.Text.Length); _info.Y = Pos.AnchorEnd(1);
         _modelName.X = Pos.Left(_info) - Pos.Func(_ => _modelName.Text.Length); _modelName.Y = Pos.AnchorEnd(1);
         _agentName.X = Pos.Left(_modelName) - Pos.Func(_ => _agentName.Text.Length); _agentName.Y = Pos.AnchorEnd(1);
         _children.X = 2; _children.Y = Pos.AnchorEnd(1);
-        Add(_transcript, _inputFrame, _completions, _spinner, _state, _agentName, _modelName, _info, _children);
+        Add(_transcript, _inputFrame, _completions, _spinner, _state, _agentName, _modelName, _info, _balance, _children);
         StartChildrenLine();
 
         _input.KeyDown += OnInputKey;
@@ -178,6 +180,7 @@ sealed partial class ChatWindow : Window
             case RunDone done:
                 SetWorking(false, done.Finish switch { "cancelled" => "Cancelled", "error" => "Failed", "limit" => "Stopped at a limit", "context" => "Context full", _ => "Ready" });
                 if (done.Finish == "cancelled") Notice("⨯ Cancelled");
+                ReadBalance();
                 break;
         }
         if (_builder.Apply(e)) _transcript.Changed();
@@ -229,8 +232,55 @@ sealed partial class ChatWindow : Window
         _agentName.Text = s.Agent.Name;
         _modelName.Text = $" · {s.Model.Name}";
         _modelName.SetScheme(s.ModelConfig.IsOffline ? _offlineScheme : null);
-        _info.Text = $"{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out ";
+        _info.Text = $"{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out";
+        if (s.Model.Name != _balanceModel)
+        {
+            _balanceModel = s.Model.Name;
+            ReadBalance();
+        }
+        _balance.Text = _balanceProvider == s.ModelConfig.Provider ? $" · {_shownBalance?.Text ?? "balance ?"} " : " ";
+        _balance.SetScheme(_balanceProvider == s.ModelConfig.Provider && _shownBalance is { Available: false } ? _offlineScheme : null);
         ApplyAgentColor();
+    }
+
+    // ---- the account's balance
+
+    readonly Label _balance = new() { HotKeySpecifier = NoHotKey.Specifier };
+
+    /// <summary>The balance part of the status bar, and whether it is red (not enough for calls). For tests.</summary>
+    public (string Text, bool Red) ShownBalance => (_balance.Text, _balance.GetScheme() == _offlineScheme);
+
+    /// <summary>The model the balance was last read for, so a switch reads it again.</summary>
+    string? _balanceModel;
+    /// <summary>The provider whose account the bar shows; null when the model's provider has no account reader.</summary>
+    string? _balanceProvider;
+    AccountBalance? _shownBalance;
+    int _balanceReads;
+
+    /// <summary>
+    /// Reads the account of the session's provider in the background (one short request) and shows it when it arrives: at session start, on a
+    /// model switch and after every turn, never during one. A balance that can't be read shows as <c>balance ?</c>; the reason goes to the log.
+    /// </summary>
+    void ReadBalance()
+    {
+        if (_host.Session is not { } s) return;
+        string provider = s.ModelConfig.Provider;
+        var reader = _host.Config.App.Providers.TryGetValue(provider, out var config) ? _host.AccountReader(provider, config) : null;
+        if (provider != _balanceProvider) _shownBalance = null;
+        _balanceProvider = reader is null ? null : provider;
+        if (reader is null) return;
+        int read = ++_balanceReads;
+        Task.Run(async () =>
+        {
+            var (balance, problem) = await AccountReaders.TryReadAsync(reader, CancellationToken.None);
+            if (problem is not null) s.Log.Write($"could not read the balance of {provider}: {problem}");
+            _app.Invoke(() =>
+            {
+                if (read != _balanceReads) return;
+                _shownBalance = balance;
+                UpdateInfo();
+            });
+        });
     }
 
     readonly TurnActivity _activity = new();
@@ -409,6 +459,7 @@ sealed partial class ChatWindow : Window
         _spinner.Y = Pos.AnchorEnd(1 + below);
         _state.Y = Pos.AnchorEnd(1 + below);
         _info.Y = Pos.AnchorEnd(1 + below);
+        _balance.Y = Pos.AnchorEnd(1 + below);
         _agentName.Y = Pos.AnchorEnd(1 + below);
         _modelName.Y = Pos.AnchorEnd(1 + below);
         _inputFrame.Y = Pos.AnchorEnd(lines + 2 + below);

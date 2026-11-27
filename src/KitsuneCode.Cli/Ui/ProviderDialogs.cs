@@ -80,10 +80,12 @@ sealed class ProviderDialogs(IApplication app, KitsunePaths paths, HttpClient ht
     {
         string? name = Dialogs.Ask(app, "Add provider", "Name (the file providers/<name>.json):");
         if (string.IsNullOrWhiteSpace(name)) return null;
-        int? type = Dialogs.Choose(app, "Add provider", "The provider's API format (single: one OpenAI-compatible server and the one model it has loaded, such as llama.cpp):", "openai", "anthropic", "single");
+        int? type = Dialogs.Choose(app, "Add provider", "The provider's API format (single: one OpenAI-compatible server and the one model it has loaded, such as llama.cpp; deepseek: DeepSeek's own address, with the account's balance):", "openai", "anthropic", "single", "deepseek");
         if (type is null) return null;
-        var kind = type switch { 1 => ProviderType.Anthropic, 2 => ProviderType.Single, _ => ProviderType.OpenAI };
-        string? baseUrl = Dialogs.Ask(app, "Add provider", kind == ProviderType.Anthropic ? "Base URL (blank for Anthropic's):" : "Base URL (for example http://127.0.0.1:9931/v1):");
+        var kind = type switch { 1 => ProviderType.Anthropic, 2 => ProviderType.Single, 3 => ProviderType.DeepSeek, _ => ProviderType.OpenAI };
+        // A vendor type knows its address: only the key is asked.
+        string? baseUrl = kind == ProviderType.DeepSeek ? ""
+            : Dialogs.Ask(app, "Add provider", kind == ProviderType.Anthropic ? "Base URL (blank for Anthropic's):" : "Base URL (for example http://127.0.0.1:9931/v1):");
         if (baseUrl is null) return null;
         if (!AskKey(out var reference, out var pasted)) return null;
         if (!Try(() => _store.AddProvider(name.Trim(), kind, baseUrl.Trim(), reference, pasted))) return null;

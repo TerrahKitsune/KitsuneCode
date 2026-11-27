@@ -30,14 +30,16 @@ public class ChatWindowTests
     }
 
     /// <summary>Runs the window and <paramref name="script"/> (off the UI thread) against it, then stops the app.</summary>
-    static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control = false, Action<IApplication, PendingInput>? setup = null)
+    static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control = false, Action<IApplication, PendingInput>? setup = null,
+        Func<string, KitsuneCode.Core.Config.ProviderConfig, IAccountReader?>? accounts = null)
     {
         string processFolder = Directory.GetCurrentDirectory();
-        try { DriveIn(h, script, control, setup); }
+        try { DriveIn(h, script, control, setup, accounts); }
         finally { Directory.SetCurrentDirectory(processFolder); }
     }
 
-    static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control, Action<IApplication, PendingInput>? setup)
+    static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control, Action<IApplication, PendingInput>? setup,
+        Func<string, KitsuneCode.Core.Config.ProviderConfig, IAccountReader?>? accounts)
     {
         OnlyOn.Terminal();
         using IApplication app = Application.Create();
@@ -47,7 +49,7 @@ public class ChatWindowTests
         var pending = new PendingInput();
         setup?.Invoke(app, pending);
         var events = new KitsuneCode.Core.Control.EventBroadcaster(sink);
-        using var host = new SessionHost(h.Services(), events);
+        using var host = new SessionHost(h.Services(), events) { AccountReaderFor = accounts };
         host.OpenNew(h.Folder);
         using var window = new ChatWindow(app, host, sink);
         if (control) host.EnableControl(session => window.ControlTargetFor(session, pending), events);
@@ -844,6 +846,83 @@ public class ChatWindowTests
             await Type(app, "anyone there?");
             await Until(app, () => window.ShownModel == (" · llama/(offline)", true), "the offline model in red");
         });
+    }
+
+    // ---- the account's balance
+
+    sealed class FakeAccount(Func<int, AccountBalance> answer) : IAccountReader
+    {
+        int _reads;
+        public int Reads => Volatile.Read(ref _reads);
+        public Task<AccountBalance> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(answer(Interlocked.Increment(ref _reads)));
+    }
+
+    static readonly AccountBalance Rich = new(true, [new BalanceAmount("USD", "8.42")]);
+
+    /// <summary>A harness whose default model is on a <c>deepseek</c> provider, beside the openai <c>llama</c> one.</summary>
+    static SessionHarness DeepSeekHarness() => new(paths =>
+    {
+        SessionHarness.AddProviderFile(paths, "deepseek", """{ "connection": { "type": "deepseek", "apiKey": "{env:KC_T_DEEPSEEK_UNSET}" }, "models": { "flash": { "id": "deepseek-v4-flash", "contextWindow": 1048576 }, "pro": { "id": "deepseek-v4-pro", "contextWindow": 1048576 } } }""");
+        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"model\": \"llama/local\"", "\"model\": \"deepseek/flash\""));
+    });
+
+    [Fact]
+    public void The_bar_shows_the_balance_after_the_output_count_on_a_deepseek_model_and_red_when_not_enough_for_calls()
+    {
+        using var h = DeepSeekHarness();
+        h.Provider.Text("ok");
+        var account = new FakeAccount(read => read == 1 ? Rich : new AccountBalance(false, [new BalanceAmount("USD", "0.00"), new BalanceAmount("CNY", "0.00")]));
+        Drive(h, async (app, window) =>
+        {
+            await Until(app, () => window.ShownBalance == (" · balance $8.42 ", false), "the balance in the bar");
+            await Type(app, "hello");
+            await Until(app, () => window.ShownBalance == (" · balance $0.00, ¥0.00 ", true), "the balance in red after the turn");
+        }, accounts: (_, _) => account);
+    }
+
+    [Fact]
+    public void A_balance_that_cannot_be_read_shows_as_unknown_in_the_normal_colour()
+    {
+        using var h = DeepSeekHarness();
+        Drive(h, async (app, window) =>
+            await Until(app, () => window.ShownBalance == (" · balance ? ", false), "an unknown balance"),
+            accounts: (_, _) => new FakeAccount(_ => throw new AccountException("deepseek: the balance request failed with HTTP 401")));
+    }
+
+    [Fact]
+    public void A_provider_without_an_account_reader_shows_no_balance()
+    {
+        using var h = new SessionHarness();
+        int asked = 0;
+        Drive(h, async (app, window) =>
+        {
+            await Until(app, () => window.Input.Text is not null, "the window");
+            await OnUi(app, () => Assert.Equal((" ", false), window.ShownBalance));
+            Assert.Equal(1, asked);
+        }, accounts: (_, _) => { asked++; return null; });
+    }
+
+    [Fact]
+    public void The_balance_is_read_at_start_after_each_turn_and_on_a_model_switch_and_not_again_otherwise()
+    {
+        using var h = DeepSeekHarness();
+        h.Provider.Text("one").Text("two");
+        var account = new FakeAccount(_ => Rich);
+        Drive(h, async (app, window) =>
+        {
+            await Until(app, () => account.Reads == 1, "the read at start");
+            await Type(app, "hello");
+            await Until(app, () => account.Reads == 2, "the read after the first turn");
+            await Type(app, "/model deepseek/pro");
+            await Until(app, () => account.Reads == 3, "the read after the switch");
+            await Type(app, "again");
+            await Until(app, () => account.Reads == 4, "the read after the second turn");
+            await Type(app, "/model llama/local");
+            await Until(app, () => window.ShownBalance == (" ", false), "no balance on an openai model");
+            await Task.Delay(300, TestContext.Current.CancellationToken);
+            Assert.Equal(4, account.Reads);
+            Assert.Equal(2, h.Provider.Requests.Count);
+        }, accounts: (_, provider) => provider.Type == KitsuneCode.Core.Config.ProviderType.DeepSeek ? account : null);
     }
 
     // ---- Tab switches agents, and the agent's colour
