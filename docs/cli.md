@@ -1,0 +1,309 @@
+# The command line
+
+`kc` with no command opens the full-screen window. Every other use is a command, and everything a person can do to
+a running session in the window, a script or another agent can do with these commands.
+
+`kc --help` lists the commands and exit codes. `kc <command> --help` (or `kc help <command>`) explains one command
+and its options. `kc --version` prints the version.
+
+| Command | Does |
+|---|---|
+| [`kc`](#the-window) | Open the window |
+| [`kc run`](#kc-run) | Run one turn without the window |
+| [`kc sessions`](#kc-sessions), [`kc projects`](#kc-projects) | List, delete and move stored sessions |
+| [`kc export`](#kc-export), [`kc compact`](#kc-compact) | Export or compact a stored session |
+| [`kc providers`](#kc-providers), [`kc models`](#kc-models) | List providers; turn models on and off |
+| [`kc status`](#kc-status), [`kc read`](#kc-read), [`kc stats`](#kc-stats), [`kc events`](#kc-events) | Look at a session |
+| [`kc send`](#kc-send), [`kc wait`](#kc-wait) | Talk to a live session and wait for it |
+| [`kc pending`](#kc-pending), [`kc answer`](#kc-answer) | See and answer what a session waits for |
+| [`kc agent`](#kc-agent-kc-model-kc-effort), `kc model`, `kc effort` | Switch a live session's agent, model or reasoning level |
+| [`kc cancel`](#kc-cancel), [`kc end`](#kc-end) | Stop a turn; end an interactive run |
+
+## Conventions
+
+- **Session ids** look like `ses_01ab…`. `kc sessions` shows them, and `kc run` prints the id in its first event.
+- **Live** means the session is open in a `kc` process now: a window or a run. Commands that act on a session
+  (`send`, `wait`, `pending`, `answer`, `agent`, `model`, `effort`, `cancel`, `end`, `events`) need a live one.
+  `status`, `read`, `stats`, `export` and `compact` work from the store.
+- **One process per session.** A session that is open in one `kc` cannot be opened by another.
+- **`--json`** is taken by every command that prints something. The output then has a `formatVersion`.
+- **Durations** are written like `45m`, `90s`, `2h` or `1h30m`.
+- **Text on standard input.** A prompt or message is read from standard input as UTF-8, because shells mangle
+  quotes in arguments.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Done: a turn that finished, or a command that worked |
+| 1 | A failure, a session that is not live, or a refused request |
+| 2 | A usage error, or a session that is open in another `kc` |
+| 3 | A run limit was reached |
+| 4 | `kc wait` and `kc send --wait`: the session is waiting for input |
+| 5 | `kc wait` and `kc send --wait`: the `--timeout` ran out |
+| 6 | The context is full and compaction cannot make room |
+| 130 | The turn was cancelled |
+
+## The window
+
+```
+kc [--continue | --session <id>] [--agent <name or .json file>] [--model <provider/key>] [--driver ansi|windows|dotnet]
+```
+
+| Option | Meaning |
+|---|---|
+| `--continue` | Open the latest session of the current folder |
+| `--session <id>` | Open that session |
+| `--agent <name or .json file>` | Start with that agent: a name from `agents\`, or the path of an agent file |
+| `--model <provider/key>` | Start with that model |
+| `--driver ansi\|windows\|dotnet` | The terminal driver, for a terminal the default does not suit |
+
+Without `--continue` or `--session` it starts a new session in the current folder.
+
+## kc run
+
+```
+kc run [options] < prompt.txt
+kc run --cli-interactive [--idle-timeout 30m] [options] [< first-prompt.txt]
+```
+
+Runs one turn without the window. The prompt comes on standard input. Standard output is JSON lines, one event
+per line: `session` first (with the id), then `reasoning`, `text`, `tool_start`, `tool_end`, `usage`, `compaction`
+and `error` as they happen, and `done` last with the finish reason and totals. Diagnostics go to standard error.
+The session is saved as it goes, so a killed run leaves its record.
+
+| Option | Meaning |
+|---|---|
+| `--agent <name or .json file>` | The agent. Default: the configured default agent |
+| `--model <provider/key>` | The model. Default: the agent's, then the default model |
+| `--session <id>` | Add the turn to that session |
+| `--continue` | Add the turn to the latest session of the working folder |
+| `--cwd <dir>` | The working folder. Default: the current folder |
+| `--max-wall-time <duration>` | Stop after this long |
+| `--max-tool-calls <N>` | Stop after N tool calls |
+| `--max-steps <N>` | Stop after N model calls |
+| `--elicitation decline\|cancel` | The answer to an MCP server's form. Default: `decline` |
+| `--cli-interactive` | Stay alive between turns; see below |
+| `--idle-timeout <duration>` | With `--cli-interactive`: end after this long without a turn |
+
+The three limits override the agent's own `limits`.
+
+**A plain run never waits.** Nobody can answer a prompt, so a tool call that would ask is refused with a reason the
+model can act on, and the run carries on. An agent for unattended runs has its working tools on `allow`. While it
+runs, the session is live: `kc send` steers it, `kc cancel` stops it and `kc events` follows it.
+
+**`--cli-interactive`** keeps the process alive between turns. Asks are not refused: they wait as pending input for
+`kc answer`. After a turn it waits for the next `kc send`, and it ends with `kc end`, Ctrl+C or SIGTERM. The first
+prompt on standard input is optional.
+
+```powershell
+"Run the tests and fix what fails" | kc run --agent build --max-wall-time 30m
+```
+
+## kc sessions
+
+```
+kc sessions [--folder <path> | --all] [--json]
+kc sessions --live [--all] [--json]
+kc sessions delete <id>
+kc sessions move <id> <folder>
+```
+
+A session belongs to the exact folder it was started in. Without an option the command lists the current folder's
+sessions.
+
+| Option | Meaning |
+|---|---|
+| `--folder <path>` | The sessions of another folder |
+| `--all` | The sessions of every folder |
+| `--live` | Only the sessions that are open in a `kc` now, with pid, agent, model and state |
+
+`delete` removes a session and its log folder, and is refused while the session is open in a `kc`. `move` gives a
+session another working folder.
+
+## kc projects
+
+```
+kc projects
+kc projects move <old folder> <new folder>
+```
+
+Lists every folder that has sessions and marks the ones that no longer exist as missing. `move` points all
+sessions of one folder at another, for a project that was moved or renamed.
+
+## kc export
+
+```
+kc export <id> [--out file.json]
+```
+
+Writes one session as JSON, to standard output or to the file after `--out`. The format is described in
+[export-format.md](export-format.md).
+
+## kc compact
+
+```
+kc compact <id>
+```
+
+Compacts a stored session now and writes the same JSON-line events as `kc run`. For a session that is open in a
+window, use `/compact` there.
+
+## kc providers
+
+```
+kc providers [--json]
+```
+
+Lists the providers with their type, address and file, and under each its models: the name to use, the model id,
+and whether it is enabled or the default. A `single` provider shows what its server has loaded, and a provider
+whose account `kc` can read shows its balance. See [providers.md](providers.md).
+
+## kc models
+
+```
+kc models enable <provider/key>
+kc models disable <provider/key>
+```
+
+Turns a model on or off. The default model cannot be disabled, and a provider file named `.jsonc` is never
+changed.
+
+## kc status
+
+```
+kc status <id> [--json]
+```
+
+One session's details, such as its agent, model, state and context use. It asks the running `kc` when the session
+is live and reads the store otherwise.
+
+## kc read
+
+```
+kc read <id> [--last N] [--subagents] [--json]
+```
+
+Prints the transcript from the store. `--last N` gives only the last N messages, and `--subagents` includes the
+runs of the session's sub-agents.
+
+## kc stats
+
+```
+kc stats <id> [--json]
+```
+
+Totals of a session: turns, steps, finish reasons, tool calls, tokens, compactions and time.
+
+## kc events
+
+```
+kc events <id>
+```
+
+Follows a live session's events as JSON lines, the same events `kc run` writes, until the session ends or you press
+Ctrl+C.
+
+## kc send
+
+```
+kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]
+```
+
+Sends a message to a live session. While a turn runs it is steering, picked up in that turn; otherwise it starts a
+turn. Without `text` the message is read from standard input, and everything after `--` is text.
+
+| Option | Meaning |
+|---|---|
+| `--wait` | Wait until the turn ends or the session asks for input, as `kc wait` does |
+| `--timeout <duration>` | With `--wait`: give up after this long. The session carries on |
+| `--quiet` | With `--wait`: print nothing, only the exit code |
+| `--json` | With `--wait`: print the `done` event, not the answer |
+
+## kc wait
+
+```
+kc wait <id> [--timeout 10m] [--quiet | --json]
+```
+
+Waits until the session's turn ends or it asks for input, then prints the final answer. Ctrl+C stops waiting and
+does not touch the session. It exits with 0 when the turn finished, 3 for a run limit, 130 when cancelled, 4 when
+the session waits for input and 5 when `--timeout` ran out.
+
+## kc pending
+
+```
+kc pending <id> [--json]
+```
+
+Lists what a session is waiting for, each with an id: a permission request, an MCP server's form, or a question.
+
+## kc answer
+
+```
+kc answer <id> <pending id> <answer>
+```
+
+| Waiting for | Answers |
+|---|---|
+| A permission | `allow`, `always` (for the rest of the session) or `deny` |
+| An MCP server's form | `'{"field":"value"}'` (also from standard input), `decline` or `cancel` |
+| A question | One value per question: an option's label, `other:<text>`, or `a\|b` for several labels. `decline` declines |
+
+The answer takes the same path as the dialog in the window, so that dialog closes. Whoever answers first wins.
+
+## kc agent, kc model, kc effort
+
+```
+kc agent <id> <name>
+kc model <id> <provider/key>
+kc effort <id> <level>
+```
+
+Switch a live session's agent, model or reasoning level, as `/agent`, `/model` and `/effort` do in the window. Only
+between turns: they are refused while a turn runs.
+
+## kc cancel
+
+```
+kc cancel <id> [--json]
+```
+
+Stops the running turn, like pressing Esc twice. A plain `kc run` then exits with code 130. A window and a
+`--cli-interactive` run stay open.
+
+## kc end
+
+```
+kc end <id> [--json]
+```
+
+Ends a `kc run --cli-interactive` session. It exits with code 0.
+
+## Driving a session from a script
+
+Send a message and wait for the answer:
+
+```powershell
+kc send ses_01ab "Add a test for the parser" --wait --timeout 30m
+```
+
+Exit code 4 means the session stopped to ask something. See what it is, answer, and wait again:
+
+```powershell
+kc pending ses_01ab
+```
+
+```powershell
+kc answer ses_01ab <pending id> allow
+```
+
+```powershell
+kc wait ses_01ab --timeout 30m
+```
+
+A turn can stop for input more than once, so a script repeats the last three steps until `kc wait` exits with
+something other than 4.
+
+To start the session yourself and keep it for several turns, use `kc run --cli-interactive` in the background and
+read the id from its first output line.

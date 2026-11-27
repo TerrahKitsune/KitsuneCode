@@ -129,13 +129,15 @@ kc sessions --live
 kc send <id> "Also update the tests" --wait
 ```
 
-`kc --help` lists every command and the exit codes. Most commands take `--json`.
+`kc --help` lists every command and the exit codes, and `kc <command> --help` explains one. Most commands take
+`--json`. The full reference is [docs/cli.md](docs/cli.md).
 
 ## More
 
 - [docs/configuration.md](docs/configuration.md): the config folder, `config.json`, secrets and MCP servers.
 - [docs/providers.md](docs/providers.md): provider types and model settings.
 - [docs/agents.md](docs/agents.md): agents, permissions, commands, skills and hooks.
+- [docs/cli.md](docs/cli.md): every command, its options and the exit codes.
 - [docs/linux.md](docs/linux.md): running on Linux.
 - [docs/export-format.md](docs/export-format.md): the format of an exported session.
 - [plans/FEATURES.md](plans/FEATURES.md): the full specification of what `kc` does.

@@ -34,6 +34,13 @@ static class KcApp
             Console.WriteLine(Help.Text);
             return ExitCode.Ok;
         }
+        if (Help.RequestedTopic(args) is { } command)
+        {
+            string? topic = Help.For(command);
+            if (topic is null) Console.Error.WriteLine($"kc: no help for '{command}'. See kc --help.");
+            else Console.WriteLine(topic);
+            return topic is null ? ExitCode.Usage : ExitCode.Ok;
+        }
         try
         {
             return await DispatchAsync(paths, args);
