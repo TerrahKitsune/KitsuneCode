@@ -36,6 +36,8 @@ public static class ModelLister
             }
             if (provider.Type == ProviderType.Anthropic) request.Headers.Add("anthropic-version", AnthropicProvider.ApiVersion);
             using var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            // No list at the address is as often a wrong address as a provider without a list, so it says where it looked.
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return new ModelList(null, $"HTTP 404 at {baseUrl}/models; the address may be wrong");
             if (!response.IsSuccessStatusCode) return new ModelList(null, $"HTTP {(int)response.StatusCode}");
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false));
             if (!json.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return new ModelList(null, "the answer has no model list");

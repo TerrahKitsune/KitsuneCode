@@ -91,8 +91,16 @@ public sealed class ProviderConfig
     /// <summary>DeepSeek's address, which a <c>deepseek</c> provider always uses.</summary>
     public const string DeepSeekAddress = "https://api.deepseek.com";
 
-    /// <summary>The address kc calls: the vendor's own for a vendor type, else the written <c>baseUrl</c>.</summary>
-    [JsonIgnore] public string? Address => Type == ProviderType.DeepSeek ? DeepSeekAddress : BaseUrl;
+    /// <summary>
+    /// The address kc calls: the vendor's own for a vendor type, else the written <c>baseUrl</c>. An <c>anthropic</c> address that is only
+    /// a host gets <c>/v1</c>, where that API lives; one with a path of its own is another server's and is left as written.
+    /// </summary>
+    [JsonIgnore] public string? Address => Type switch
+    {
+        ProviderType.DeepSeek => DeepSeekAddress,
+        ProviderType.Anthropic when BaseUrl is { } url && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.AbsolutePath == "/" => url.TrimEnd('/') + "/v1",
+        _ => BaseUrl,
+    };
 
     /// <summary>Whether the server may say which model it has loaded (llama.cpp's <c>/props</c>); a vendor's API does not.</summary>
     [JsonIgnore] public bool ReportsLoadedModel => Type is ProviderType.OpenAI or ProviderType.Single;

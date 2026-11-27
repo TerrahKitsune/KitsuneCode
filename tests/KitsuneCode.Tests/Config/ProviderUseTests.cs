@@ -227,6 +227,22 @@ public class ProviderUseTests
         finally { Environment.SetEnvironmentVariable(name, null); }
     }
 
+    [Theory]
+    [InlineData(ProviderType.Anthropic, "https://api.anthropic.com", "https://api.anthropic.com/v1")]
+    [InlineData(ProviderType.Anthropic, "https://api.anthropic.com/", "https://api.anthropic.com/v1")]
+    [InlineData(ProviderType.Anthropic, "https://api.anthropic.com/v1", "https://api.anthropic.com/v1")]
+    [InlineData(ProviderType.Anthropic, "https://other.example/apps/anthropic", "https://other.example/apps/anthropic")]
+    [InlineData(ProviderType.OpenAI, "https://api.deepseek.com", "https://api.deepseek.com")]
+    public async Task An_anthropic_address_that_is_only_a_host_gets_v1_and_any_other_address_is_used_as_written(ProviderType type, string written, string called)
+    {
+        var provider = new ProviderConfig { Type = type, BaseUrl = written };
+        Assert.Equal(called, provider.Address!.TrimEnd('/'));
+
+        var server = new FakeServer(_ => Json("""{ "data": [] }"""));
+        await ModelLister.ListAsync(new HttpClient(server), provider, Token);
+        Assert.StartsWith(called + "/models", Assert.Single(server.Requests).RequestUri!.ToString());
+    }
+
     [Fact]
     public async Task A_provider_without_a_list_gives_a_reason_without_the_key_so_the_menu_can_offer_add_by_id()
     {
@@ -235,7 +251,7 @@ public class ProviderUseTests
 
         var notFound = await ModelLister.ListAsync(new HttpClient(new FakeServer(_ => new HttpResponseMessage(HttpStatusCode.NotFound))), provider, Token);
         Assert.Null(notFound.Ids);
-        Assert.Equal("HTTP 404", notFound.Problem);
+        Assert.Equal("HTTP 404 at https://cloud/v1/models; the address may be wrong", notFound.Problem);
 
         var noData = await ModelLister.ListAsync(new HttpClient(new FakeServer(_ => Json("""{ "oops": 1 }"""))), provider, Token);
         Assert.Null(noData.Ids);

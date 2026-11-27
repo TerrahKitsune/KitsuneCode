@@ -21,7 +21,7 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
 
     string Name => name;
 
-    readonly string _baseUrl = (config.BaseUrl ?? DefaultBaseUrl).TrimEnd('/');
+    readonly string _baseUrl = (config.Address ?? DefaultBaseUrl).TrimEnd('/');
 
     public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
