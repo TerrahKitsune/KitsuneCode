@@ -133,6 +133,8 @@ sealed partial class ChatWindow : Window
         _builder.Notice($"Session {session.Id} in {session.WorkingFolder}{(session.MessageCount > 0 ? $" — {session.Info.DisplayTitle}" : "")}. /help for commands.");
         ShowFolder();
         _transcript.Changed();
+        // A session that starts reads the balance again, even on the model the last one had.
+        _balanceModel = null;
         UpdateInfo();
         // A single provider's model is named once its server has answered.
         if (!session.LoadedModelLookup.IsCompleted)
@@ -250,7 +252,7 @@ sealed partial class ChatWindow : Window
     /// <summary>The balance part of the status bar, and whether it is red (not enough for calls). For tests.</summary>
     public (string Text, bool Red) ShownBalance => (_balance.Text, _balance.GetScheme() == _offlineScheme);
 
-    /// <summary>The model the balance was last read for, so a switch reads it again.</summary>
+    /// <summary>The model the balance was last read for, so a switch reads it again; a session that starts clears it.</summary>
     string? _balanceModel;
     /// <summary>The provider whose account the bar shows; null when the model's provider has no account reader.</summary>
     string? _balanceProvider;
@@ -270,7 +272,7 @@ sealed partial class ChatWindow : Window
         _balanceProvider = reader is null ? null : provider;
         if (reader is null) return;
         int read = ++_balanceReads;
-        Task.Run(async () =>
+        _ = Task.Run(async () =>
         {
             var (balance, problem) = await AccountReaders.TryReadAsync(reader, CancellationToken.None);
             if (problem is not null) s.Log.Write($"could not read the balance of {provider}: {problem}");

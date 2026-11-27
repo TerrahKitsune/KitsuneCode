@@ -14,21 +14,18 @@ public class DeepSeekProviderTests
 {
     static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    const string KeyVariable = "KC_T_DEEPSEEK_KEY";
+    /// <summary>A key reference to a variable no test sets: a provider file needs a key, and resolving this one fails before any request.</summary>
+    const string UnsetKey = "{env:KC_T_DEEPSEEK_UNSET}";
 
-    /// <summary>A test key in a file of its own, so tests running at once share no environment variable.</summary>
-    static readonly string KeyFile = WriteKey();
-
-    static string WriteKey()
+    /// <summary>A deepseek provider whose key is a test key in a file under <paramref name="dir"/>, which the test cleans up.</summary>
+    static ProviderConfig DeepSeek(string dir)
     {
-        string path = Path.Combine(Path.GetTempPath(), $"kc-test-deepseek-{Guid.NewGuid():N}.key");
-        File.WriteAllText(path, "sk-test");
-        return path;
+        string keyFile = Path.Combine(dir, "deepseek-test.key");
+        File.WriteAllText(keyFile, "sk-test");
+        return new() { Type = ProviderType.DeepSeek, ApiKey = SecretRef.Parse("{file:" + keyFile.Replace('\\', '/') + "}") };
     }
 
-    static ProviderConfig DeepSeek() => new() { Type = ProviderType.DeepSeek, ApiKey = SecretRef.Parse("{file:" + KeyFile.Replace('\\', '/') + "}") };
-
-    static SessionHarness Harness(string connection = """{ "type": "deepseek", "apiKey": "{env:KC_T_DEEPSEEK_KEY}" }""") =>
+    static SessionHarness Harness(string connection = $$"""{ "type": "deepseek", "apiKey": "{{UnsetKey}}" }""") =>
         new(paths => SessionHarness.AddProviderFile(paths, "deepseek",
             $$"""{ "connection": {{connection}}, "models": { "flash": { "id": "deepseek-v4-flash", "contextWindow": 1048576 } } }"""));
 
@@ -63,9 +60,9 @@ public class DeepSeekProviderTests
         using var h = new SessionHarness();
         var store = new ProviderStore(h.Paths);
 
-        store.AddProvider("ds", ProviderType.DeepSeek, "", "{env:" + KeyVariable + "}", null);
+        store.AddProvider("ds", ProviderType.DeepSeek, "", UnsetKey, null);
 
-        Assert.Equal("""{"connection":{"type":"deepseek","apiKey":"{env:KC_T_DEEPSEEK_KEY}"},"models":{}}""",
+        Assert.Equal($$$"""{"connection":{"type":"deepseek","apiKey":"{{{UnsetKey}}}"},"models":{}}""",
             JsonNode.Parse(File.ReadAllText(Path.Combine(h.Paths.ProvidersDir, "ds.json")))!.ToJsonString());
         Assert.Contains("fixed address", Assert.Throws<ProviderStoreException>(() => store.AddProvider("a", ProviderType.DeepSeek, "https://x", "{env:X}", null)).Message);
         Assert.Contains("needs an API key", Assert.Throws<ProviderStoreException>(() => store.AddProvider("b", ProviderType.DeepSeek, "", null, null)).Message);
@@ -76,8 +73,9 @@ public class DeepSeekProviderTests
     [Fact]
     public async Task A_chat_request_goes_to_the_fixed_address_with_the_key()
     {
+        using var dir = new TempDir();
         var http = new FakeHttp().Sse("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
-        var provider = new OpenAIProvider("deepseek", DeepSeek(), http.Client());
+        var provider = new OpenAIProvider("deepseek", DeepSeek(dir.Path), http.Client());
         var model = new ModelRef("deepseek/flash", "deepseek", "deepseek-v4-flash");
 
         await foreach (var _ in provider.StreamAsync(new ChatRequest(model, new ModelConfig { Id = "deepseek-v4-flash" }, "s", [], [], null), Token)) { }
@@ -90,9 +88,10 @@ public class DeepSeekProviderTests
     [Fact]
     public async Task The_model_list_is_asked_at_the_fixed_address()
     {
+        using var dir = new TempDir();
         var http = new FakeHttp().Respond(HttpStatusCode.OK, """{"data":[{"id":"deepseek-v4-flash","context_window":1048576,"max_output_tokens":393216}]}""");
 
-        var list = await ModelLister.ListAsync(http.Client(), DeepSeek(), Token);
+        var list = await ModelLister.ListAsync(http.Client(), DeepSeek(dir.Path), Token);
 
         Assert.Equal("https://api.deepseek.com/models", http.Requests[0].RequestUri!.ToString());
         Assert.Equal("Bearer sk-test", http.Requests[0].Headers.Authorization!.ToString());
@@ -120,16 +119,17 @@ public class DeepSeekProviderTests
 
     // ---- the account reader
 
-    static DeepSeekAccount Reader(HttpMessageHandler http, string? address = null) => new("deepseek", DeepSeek(), new HttpClient(http), address);
+    static DeepSeekAccount Reader(TempDir dir, HttpMessageHandler http, string? address = null) => new("deepseek", DeepSeek(dir.Path), new HttpClient(http), address);
 
     [Fact]
     public async Task The_reader_reads_the_total_of_each_currency_and_whether_calls_can_be_made()
     {
+        using var dir = new TempDir();
         var http = new FakeHttp()
             .Respond(HttpStatusCode.OK, """{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"8.42","granted_balance":"0.00","topped_up_balance":"8.42"}]}""")
             .Respond(HttpStatusCode.OK, """{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"110.00","granted_balance":"10.00","topped_up_balance":"100.00"},{"currency":"USD","total_balance":"8.42","granted_balance":"0.00","topped_up_balance":"8.42"}]}""")
             .Respond(HttpStatusCode.OK, """{"is_available":false,"balance_infos":[{"currency":"USD","total_balance":"0.00","granted_balance":"0.00","topped_up_balance":"0.00"}]}""");
-        var reader = Reader(http);
+        var reader = Reader(dir, http);
 
         var one = await reader.ReadAsync(Token);
         var two = await reader.ReadAsync(Token);
@@ -147,9 +147,10 @@ public class DeepSeekProviderTests
     [Fact]
     public async Task The_reader_can_be_pointed_at_another_address()
     {
+        using var dir = new TempDir();
         var http = new FakeHttp().Respond(HttpStatusCode.OK, """{"is_available":true,"balance_infos":[]}""");
 
-        await Reader(http, "http://127.0.0.1:5000/").ReadAsync(Token);
+        await Reader(dir, http, "http://127.0.0.1:5000/").ReadAsync(Token);
 
         Assert.Equal("http://127.0.0.1:5000/user/balance", http.Requests[0].RequestUri!.ToString());
     }
@@ -157,12 +158,13 @@ public class DeepSeekProviderTests
     [Fact]
     public async Task An_error_or_an_unreadable_answer_is_a_reason_and_no_balance()
     {
+        using var dir = new TempDir();
         var http = new FakeHttp()
             .Respond(HttpStatusCode.Unauthorized, """{"error":{"message":"bad key"}}""")
             .Respond(HttpStatusCode.OK, "<html>")
             .Respond(HttpStatusCode.OK, """{"balance_infos":[]}""")
             .Throw(new HttpRequestException("refused"));
-        var reader = Reader(http);
+        var reader = Reader(dir, http);
 
         Assert.Equal((null, "deepseek: the balance request failed with HTTP 401"), await AccountReaders.TryReadAsync(reader, Token));
         Assert.Equal((null, "deepseek: the balance answer is not JSON"), await AccountReaders.TryReadAsync(reader, Token));
@@ -182,7 +184,8 @@ public class DeepSeekProviderTests
     [Fact]
     public async Task A_reader_that_takes_too_long_gives_up()
     {
-        var read = await AccountReaders.TryReadAsync(Reader(new Hanging()), Token, TimeSpan.FromMilliseconds(100));
+        using var dir = new TempDir();
+        var read = await AccountReaders.TryReadAsync(Reader(dir, new Hanging()), Token, TimeSpan.FromMilliseconds(100));
 
         Assert.Equal((null, "timed out"), read);
     }
@@ -190,8 +193,9 @@ public class DeepSeekProviderTests
     [Fact]
     public void Only_a_deepseek_provider_has_a_reader()
     {
+        using var dir = new TempDir();
         using var http = new HttpClient();
-        Assert.IsType<DeepSeekAccount>(AccountReaders.For("d", DeepSeek(), http));
+        Assert.IsType<DeepSeekAccount>(AccountReaders.For("d", DeepSeek(dir.Path), http));
         Assert.Null(AccountReaders.For("o", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://x" }, http));
         Assert.Null(AccountReaders.For("a", new ProviderConfig { Type = ProviderType.Anthropic }, http));
         Assert.Null(AccountReaders.For("s", new ProviderConfig { Type = ProviderType.Single, BaseUrl = "http://x" }, http));
@@ -203,8 +207,8 @@ public class DeepSeekProviderTests
     public async Task Kc_providers_gives_the_balance_when_it_could_be_read_and_leaves_it_out_when_not()
     {
         using var h = Harness();
-        SessionHarness.AddProviderFile(h.Paths, "broke", """{ "connection": { "type": "deepseek", "apiKey": "{env:KC_T_DEEPSEEK_KEY}" }, "models": {} }""");
-        SessionHarness.AddProviderFile(h.Paths, "gone", """{ "connection": { "type": "deepseek", "apiKey": "{env:KC_T_DEEPSEEK_KEY}" }, "models": {} }""");
+        SessionHarness.AddProviderFile(h.Paths, "broke", $$"""{ "connection": { "type": "deepseek", "apiKey": "{{UnsetKey}}" }, "models": {} }""");
+        SessionHarness.AddProviderFile(h.Paths, "gone", $$"""{ "connection": { "type": "deepseek", "apiKey": "{{UnsetKey}}" }, "models": {} }""");
         var app = ConfigLoader.Load(h.Paths).App;
         var answers = new Dictionary<string, FakeHttp>
         {
@@ -218,7 +222,7 @@ public class DeepSeekProviderTests
         {
             if (provider.Type != ProviderType.DeepSeek) return null;
             readers++;
-            return Reader(answers[name]);
+            return new DeepSeekAccount(name, DeepSeek(h.Dir), new HttpClient(answers[name]));
         });
         var text = new StringWriter();
         ProviderCommands.Print(text, app, balances, json: false);
@@ -242,7 +246,7 @@ public class DeepSeekProviderTests
     public async Task Kc_providers_exits_0_when_a_balance_could_not_be_read()
     {
         using var h = new SessionHarness(paths => SessionHarness.AddProviderFile(paths, "deepseek",
-            """{ "connection": { "type": "deepseek", "apiKey": "{env:KC_T_DEEPSEEK_UNSET}" }, "models": {} }"""));
+            $$"""{ "connection": { "type": "deepseek", "apiKey": "{{UnsetKey}}" }, "models": {} }"""));
 
         var listed = await KcProcess.RunWithErrorsAsync(h.Dir, h.Paths.Root, "providers");
 

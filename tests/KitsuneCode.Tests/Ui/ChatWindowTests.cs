@@ -925,6 +925,20 @@ public class ChatWindowTests
         }, accounts: (_, provider) => provider.Type == KitsuneCode.Core.Config.ProviderType.DeepSeek ? account : null);
     }
 
+    [Fact]
+    public void A_new_session_on_the_same_deepseek_model_reads_the_balance_again()
+    {
+        using var h = DeepSeekHarness();
+        var account = new FakeAccount(read => read == 1 ? Rich : new AccountBalance(true, [new BalanceAmount("USD", "7.00")]));
+        Drive(h, async (app, window) =>
+        {
+            await Until(app, () => window.ShownBalance == (" · balance $8.42 ", false), "the balance at start");
+            await Type(app, "/new");
+            await Until(app, () => window.ShownBalance == (" · balance $7.00 ", false), "the balance read again for the new session");
+            Assert.Equal(2, account.Reads);
+        }, accounts: (_, provider) => provider.Type == KitsuneCode.Core.Config.ProviderType.DeepSeek ? account : null);
+    }
+
     // ---- Tab switches agents, and the agent's colour
 
     [Fact]
