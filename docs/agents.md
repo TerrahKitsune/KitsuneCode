@@ -1,0 +1,227 @@
+# Agents
+
+An agent is one JSON file: a system prompt, a model, and the tools the agent may use with a permission for each.
+The model sees only what its agent gives it. Nothing is picked up from the project or your home folder unless the
+agent says so.
+
+- Agents in `agents\` are available by name: `/agent review`, `kc --agent review`, `kc run --agent review`.
+- An agent file anywhere else is used by its path: `kc --agent C:\work\review.agent.json`. Relative paths inside
+  such a file (prompt files, skill folders, hook scripts) are resolved from the file's own folder. In `agents\`,
+  write those paths in full or with `%USERPROFILE%`.
+
+The first run creates three agents: `build` (all built-in tools), `plan` (read-only) and `coordinator` (starts and
+steers other sessions).
+
+## Example
+
+```json agents/review.json
+{
+  "name": "review",
+  "description": "Reads the project and reports; changes nothing",
+  "color": "#d7875f",
+  "model": "example/fast",
+  "reasoningEffort": "high",
+  "systemPrompt": "You review code. Read before you judge, and refer to code as path:line.",
+  "contextFiles": ["AGENTS.md"],
+  "tools": {
+    "read": "allow", "list": "allow", "glob": "allow", "grep": "allow",
+    "webfetch": "ask",
+    "question": "allow",
+    "mcp__files__*": "allow",
+    "mcp__files__delete_file": "deny"
+  },
+  "externalPaths": "deny",
+  "commands": {
+    "run_tests": {
+      "description": "Run the tests of one project folder",
+      "tool": "bash",
+      "arguments": { "dir": { "type": "path", "description": "The project folder" } },
+      "parameters": { "command": "dotnet test {@dir}" }
+    }
+  },
+  "limits": { "maxWallTime": "45m", "maxToolCalls": 500, "maxSteps": 200 },
+  "hooks": {
+    "PreToolUse": [
+      { "match": "mcp__files__*", "command": "pwsh C:/hooks/check.ps1", "timeoutMs": 5000 }
+    ]
+  }
+}
+```
+
+## Settings
+
+Only `name` is required.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | Required | The agent's name. Two files with the same name are an error |
+| `description` | | Shown in the agent picker |
+| `color` | | The colour of the window frame and the agent's name, as `#rrggbb` |
+| `showReasoning` | `false` | Show the model's reasoning as it arrives: the latest stays open and an earlier one closes when the next starts |
+| `model` | The default model | The agent's model, as `provider/key` |
+| `reasoningEffort` | The model's | The reasoning level, one of the model's `reasoningLevels` |
+| `systemPrompt` | | The system prompt as text |
+| `systemPromptFile` | | The system prompt from a file. Give one of the two, not both |
+| `contextFiles` | None | Files from the working folder that are added to the system prompt when they exist, such as `AGENTS.md` |
+| `environment` | `true` | End the system prompt with the date, working folder, system, model and git state |
+| `tools` | None | The tools the agent may use; see [Tools and permissions](#tools-and-permissions) |
+| `externalPaths` | `ask` | What happens when a file tool reaches outside the project: `allow`, `ask` or `deny` |
+| `commands` | None | Tools of the agent's own; see [Commands](#commands) |
+| `skills` | None | Skill folders; see [Skills](#skills) |
+| `hooks` | None | External commands run on events; see [Hooks](#hooks) |
+| `limits` | None | Run limits; see [Limits](#limits) |
+| `repeatLimit` | `3` | Identical tool calls in a row before the next is refused. `0` turns the guard off |
+| `output.maxLines`, `output.maxBytes` | `2000`, `51200` | Where a tool's output is cut for the model. The full output is saved in the session's log folder |
+| `compaction` | | See [Compaction](#compaction) |
+| `onOutputLimit` | Stop | What happens when a reply reaches the model's output limit; see [Limits](#limits) |
+| `shell` | From `config.json` | This agent's own shell, as `{ "kind": …, "path": … }` |
+| `envRemove` | None | Environment variables removed from everything the agent starts |
+| `delegateModels` | None | Models, besides its own, the agent may give to a sub-agent or a session it starts |
+| `childPermissions` | None | For a coordinator: what it may allow the sessions it started, in the shape of `tools` |
+
+## Tools and permissions
+
+Each tool gets `"allow"`, `"ask"` or `"deny"`. **Only listed tools are offered to the model**, so a tool that is
+missing behaves like one on `deny`.
+
+| Tool | Does |
+|---|---|
+| `read`, `list`, `glob`, `grep` | Read a file, list a folder, find files, search in files |
+| `write`, `edit` | Create or overwrite a file; replace text in a file |
+| `bash` | Run a shell command |
+| `webfetch` | Download a page as markdown or text |
+| `websearch` | Search the web. Needs `search` in `config.json` |
+| `question` | Ask the user a question with options |
+| `subagent` | Hand a task to a sub-agent that runs inside the session |
+| `session_start`, `session_list`, `session_read`, `session_send`, `session_wait`, `session_answer`, `session_stop` | Start and steer other sessions, for a coordinator |
+| `mcp__<server>__<tool>` | A tool of an MCP server from `mcp.json` |
+
+- **`allow`** runs the call. **`ask`** prompts first: allow once, always allow (for the rest of the session), or
+  deny. **`deny`** hides the tool.
+- **Wildcards** work for MCP tools: `mcp__files__*` covers everything that server offers, now and later. The
+  longest matching wildcard wins and an exact name beats any wildcard.
+- **Outside the project.** The file tools and the working folder of `bash` are checked against the project folder
+  and the session's scratchpad. A path outside them follows `externalPaths`. Answering "always allow" there grants
+  that folder to every tool for the rest of the session.
+- **`bash` and MCP tools are not confined.** `kc` does not read a command's text for paths, so an allowed `bash`
+  can reach anything you can. Keep it on `ask`, or on `deny` with [commands](#commands) for the routine work.
+- **Writes under `.git`** always ask.
+- **Unattended runs.** In a plain `kc run`, and in a sub-agent, nobody can answer. A call that would prompt is
+  refused with a reason the model can act on, and the run carries on. An agent meant for unattended use has its
+  working tools on `allow`.
+
+Permissions are a safety net against a model's mistakes. They are not a sandbox.
+
+## Commands
+
+A command is a tool you define: it runs one existing tool with prepared parameters, and the model supplies only the
+arguments you declared. This opens part of `bash` (or of an MCP tool) without opening the rest. A command is always
+allowed, because writing it in the agent file is the approval, and the tool it wraps may itself be on `deny`.
+
+In the example above, `run_tests` lets the model run `dotnet test` on a folder of its choosing and nothing else.
+
+| Key | Meaning |
+|---|---|
+| `description` | What the model sees as the tool's description |
+| `tool` | The tool it wraps: a file tool, `bash`, `webfetch`, or an MCP tool by its full name |
+| `arguments` | The arguments the model gives, by name |
+| `parameters` | The wrapped tool's parameters. `{@name}` is where the argument `name` goes |
+
+An argument has a `type`, a `description`, and optionally a `default`; without a default it is required.
+
+| Type | Meaning |
+|---|---|
+| `path` | A file or folder. Checked like a file tool's path, and quoted for the shell in a command that wraps `bash` |
+| `shell` | Text passed to the shell as one word, never read as shell syntax |
+| `number` | A number and nothing else |
+| `string` | Any text, inserted as written. In a command that wraps `bash` this gives the model raw shell text |
+
+For `string` and `number` in another language's text, `quote` is the symbol the value is wrapped in and `escape`
+the text put in front of that symbol inside the value. For example `"quote": "'", "escape": "'"` turns `it's` into
+`'it''s'` for SQL.
+
+A malformed command does not stop the agent from loading: `kc` warns, naming the file and the command, and leaves
+that command out.
+
+## Skills
+
+A skill is a folder with a `SKILL.md`: frontmatter with `name` and `description`, then the instructions. An agent
+lists the folders it takes skills from:
+
+```json
+"skills": [
+  "%USERPROFILE%/.config/kitsunecode/skills",
+  { "folder": "C:/work/skills", "names": ["release-notes"] }
+]
+```
+
+The model sees each skill's name and description and loads the full text with the `skill` tool, which the agent
+gets without listing it. Skills from any other folder are never picked up.
+
+## Hooks
+
+A hook is an external command that runs on an event. It gets JSON on standard input and may answer with JSON on
+standard output.
+
+| Event | Runs | Can |
+|---|---|---|
+| `SessionStart` | When a session starts, is resumed or is compacted | Add context to the system prompt |
+| `PreToolUse` | Before a tool call | Deny the call |
+| `PostToolUse` | After a tool call that worked | Add text to the result |
+| `PostToolUseFailure` | After a tool call that failed | Add text to the result |
+| `PreCompact` | Before compaction | Supply the summary instructions |
+| `PostCompact` | After compaction | Read the summary |
+| `Stop` | When the model answers without calling a tool | Make the model continue |
+
+Each hook has a `command`, an optional `match` (a pattern with `*` on the tool name, for the tool events) and a
+`timeoutMs` (`60000` by default).
+
+- **Input** always has `session_id`, `cwd`, `hook_event_name`, `timestamp`, `agent` and `model`. Tool events add
+  `tool_name`, `tool_input` and `tool_use_id`.
+- **Output** on exit code 0 is JSON, or nothing:
+  - `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"…"}}` adds context.
+  - `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"…"}}`
+    denies a call.
+  - `{"decision":"block","reason":"…"}` on `Stop` continues the turn with `reason` as the next message.
+- **Exit code 2** blocks, with standard error as the reason.
+- A `PreToolUse` hook that cannot start, times out or prints something that is not JSON blocks the call. For other
+  events a failed hook is logged and ignored.
+
+The format follows Claude Code's command hooks, so hooks written for it mostly work unchanged.
+
+## Limits
+
+`limits` ends a run cleanly when one is reached. None is set by default, and `kc run` can override each on its
+command line.
+
+| Key | Meaning |
+|---|---|
+| `maxWallTime` | The whole run, as a duration such as `45m`, `90s` or `1h30m` |
+| `maxToolCalls` | Tool calls in one run |
+| `maxSteps` | Model calls in one run |
+
+`onOutputLimit` decides what happens when a reply is cut off at the model's output limit:
+
+```json
+"onOutputLimit": {
+  "action": "retry",
+  "message": "Output limit reached. Carry on directly and break the work into smaller pieces.",
+  "maxRetries": 2
+}
+```
+
+`action` is `stop` (the default) or `retry`, which sends `message` to the model so it carries on, at most
+`maxRetries` times in a row.
+
+## Compaction
+
+When the conversation reaches a share of the model's context window, `kc` replaces the older part with a summary
+written by the same model. Nothing is deleted from the stored session.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `compaction.at` | The model's, then `config.json` | The share of the context window that triggers it |
+| `compaction.keepTurns` | `2` | The latest turns kept word for word |
+| `compaction.keepSteps` | `6` | Steps kept word for word when compacting inside a turn |
+| `compaction.prompt` | Built in | The instructions for the summary |
+| `compaction.promptFile` | | The same from a file. Give one of the two, not both |

@@ -8,6 +8,12 @@ are in `plans/` (`plans/kitsune-code.md`, `plans/FEATURES.md`).
 - `dotnet test`
 - `prototypes/` holds throwaway experiments and is not part of the solution.
 
+## Documentation
+- `README.md` and `docs/` are for people who use kc. A change to a setting, a command or behaviour they describe
+  updates them in the same commit.
+- A JSON block that shows a whole config file names it in its fence (` ```json providers/example.json `). A test
+  loads all of those together as one config folder, so they must agree with each other.
+
 ## Git
 - Agents may commit freely on the current branch. Stage only the files your change touches.
 - Never push.
