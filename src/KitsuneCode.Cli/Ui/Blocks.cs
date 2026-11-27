@@ -27,6 +27,9 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
     /// <summary>Tool output beyond this is cut in the expanded block; the model's copy is unaffected.</summary>
     const int DisplayLines = 400;
 
+    /// <summary>Whether reasoning is shown as it comes in (the agent's <c>showReasoning</c>): the latest reasoning block open, the earlier ones closed.</summary>
+    public Func<bool> ShowReasoning { get; set; } = () => false;
+
     /// <summary>A user message. One sent during a run is marked <c>queued</c> until it joins the conversation.</summary>
     public void User(string text, bool queued = false)
     {
@@ -66,7 +69,7 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
                 if (!MarkSent(sent.Text)) User(sent.Text);
                 return true;
             case ReasoningDelta r:
-                var thinking = blocks.LastOrDefault() is { Kind: BlockKind.Reasoning } last ? last : Add(new Block(BlockKind.Reasoning, "Thinking"));
+                var thinking = blocks.LastOrDefault() is { Kind: BlockKind.Reasoning } last ? last : Add(NewReasoning());
                 thinking.Body.Append(r.Text);
                 thinking.Status = $"{thinking.Body.Length:N0} chars";
                 return true;
@@ -148,6 +151,13 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
             else if (m.State == MessageState.Incomplete) Notice($"Incomplete: {m.Error}");
             else if (m.Finish == "length") Notice("Reply cut off by the output limit.");
         }
+    }
+
+    Block NewReasoning()
+    {
+        bool show = ShowReasoning();
+        if (show) foreach (var earlier in blocks.Where(b => b.Kind == BlockKind.Reasoning)) earlier.Expanded = false;
+        return new Block(BlockKind.Reasoning, "Thinking") { Expanded = show };
     }
 
     Block Add(Block block)

@@ -78,7 +78,7 @@ sealed partial class ChatWindow : Window
     {
         _app = app;
         _host = host;
-        _builder = new TranscriptBuilder(_transcript.Blocks);
+        _builder = new TranscriptBuilder(_transcript.Blocks) { ShowReasoning = () => _host.Session?.Agent.Config.ShowReasoning ?? false };
         sink.Target = OnEvent;
         BorderStyle = LineStyle.Rounded;
 
