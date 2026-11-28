@@ -19,6 +19,8 @@ public sealed class McpServerConfig
     /// <summary>Extra headers for an http server. A value may be a secret reference, or contain {env:NAME} or {env:NAME:default}.</summary>
     public Dictionary<string, string> Headers { get; set; } = [];
     public int TimeoutMs { get; set; } = 300000;
+    /// <summary>Tools the user disabled, by the name the server reports (not the <c>mcp__</c> name): still offered, but a call is refused.</summary>
+    public List<string> DisabledTools { get; set; } = [];
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<McpTransport>))]

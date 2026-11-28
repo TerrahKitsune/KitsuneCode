@@ -31,7 +31,7 @@ public sealed partial class ProviderStore(KitsunePaths paths)
         return file;
     }
 
-    static bool HasComments(string json)
+    internal static bool HasComments(string json)
     {
         try
         {
@@ -171,7 +171,7 @@ public sealed partial class ProviderStore(KitsunePaths paths)
 
     static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    static void Write(string file, JsonObject root) => AtomicFile.WriteAllText(file, root.ToJsonString(Indented) + "\n");
+    internal static void Write(string file, JsonObject root) => AtomicFile.WriteAllText(file, root.ToJsonString(Indented) + "\n");
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]+$")]
     private static partial Regex NamePattern();

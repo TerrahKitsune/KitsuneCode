@@ -231,14 +231,18 @@ public static class ConfigLoader
     static void Validate(string file, McpConfig mcp)
     {
         foreach (var (name, server) in mcp.Servers)
-        {
-            if (server.Type == McpTransport.Stdio && string.IsNullOrWhiteSpace(server.Command))
-                throw new ConfigException(file, $"servers.{name}.command", "is required for a stdio server");
-            if (server.TimeoutMs <= 0)
-                throw new ConfigException(file, $"servers.{name}.timeoutMs", "must be above 0");
-            if (server.Type == McpTransport.Http && !EnvReference.Contains(server.Url ?? "") && !Uri.TryCreate(server.Url, UriKind.Absolute, out _))
-                throw new ConfigException(file, $"servers.{name}.url", "must be an absolute URL for an http server");
-        }
+            if (ServerProblem(server) is (var field, var problem))
+                throw new ConfigException(file, $"servers.{name}.{field}", problem);
+    }
+
+    /// <summary>What is wrong with one server of <c>mcp.json</c>: the field and the problem, or null when nothing is.</summary>
+    internal static (string Field, string Problem)? ServerProblem(McpServerConfig server)
+    {
+        if (server.Type == McpTransport.Stdio && string.IsNullOrWhiteSpace(server.Command)) return ("command", "is required for a stdio server");
+        if (server.TimeoutMs <= 0) return ("timeoutMs", "must be above 0");
+        if (server.Type == McpTransport.Http && !EnvReference.Contains(server.Url ?? "") && !Uri.TryCreate(server.Url, UriKind.Absolute, out _))
+            return ("url", "must be an absolute URL for an http server");
+        return null;
     }
 
     static void Validate(string file, AgentConfig agent)

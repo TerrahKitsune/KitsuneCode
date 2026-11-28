@@ -11,6 +11,8 @@ public sealed class KitsunePaths(string root)
     public string ProvidersDir => Path.Combine(Root, "providers");
     public string SkillsDir => Path.Combine(Root, "skills");
     public string LogsDir => Path.Combine(Root, "logs");
+    /// <summary>The last tool list each MCP server reported, <c>&lt;alias&gt;.json</c>, so its tools stay offered while it is down.</summary>
+    public string McpCacheDir => Path.Combine(Root, "cache", "mcp");
     public string Database => Path.Combine(Root, "sessions.db");
 
     /// <summary>The file <c>stem.json</c> or <c>stem.jsonc</c> in <paramref name="folder"/>, or null when neither exists. Both is a config error naming both.</summary>
