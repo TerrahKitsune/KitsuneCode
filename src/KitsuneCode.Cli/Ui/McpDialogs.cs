@@ -18,7 +18,7 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
     static readonly Dictionary<char, string> ToolKeys = new() { ['e'] = "enable", ['d'] = "disable", ['c'] = "connect" };
     const string AddRow = "+ Add a server";
 
-    readonly McpStore _store = new(paths);
+    readonly McpStore _store = new(paths, session.Log);
     McpServers Servers => session.Mcp;
 
     public void Menu()
@@ -31,7 +31,8 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
             var pick = Dialogs.Pick(app, "MCP servers", "Enter opens a server · a adds one · r removes · c connects or reconnects · d disconnects (this session only) · Esc closes", rows, ServerKeys, selected);
             if (pick is not var (action, index)) return;
             selected = index;
-            if (index == servers.Count || action == "add") { Add(); continue; }
+            if (action == "add" || (index == servers.Count && action == "open")) { Add(); continue; }
+            if (index == servers.Count) continue;
             string name = servers[index].Name;
             switch (action)
             {
@@ -57,7 +58,9 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
         int selected = 0;
         while (true)
         {
-            if (!ConfigLoader.Load(paths).Mcp.Servers.TryGetValue(name, out var config)) return;
+            if (!Servers.Status().Any(s => s.Name == name)) return;
+            // What this session applies, which the file only matches once a change has reached the session.
+            var disabled = Servers.DisabledTools(name);
             var tools = Servers.ReportedTools(name);
             var status = Servers.Status().Single(s => s.Name == name);
             if (tools.Count == 0)
@@ -67,7 +70,7 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
                 if (Servers.ReportedTools(name).Count == 0) return;
                 continue;
             }
-            var rows = tools.Select(t => $"{(config.DisabledTools.Contains(t.Name) ? "disabled" : "enabled"),-9} {t.Name,-28} {OneLine(t.Description)}").ToList();
+            var rows = tools.Select(t => $"{(disabled.Contains(t.Name) ? "disabled" : "enabled"),-9} {t.Name,-28} {OneLine(t.Description)}").ToList();
             string help = $"{name}: {State(status.State)}{(status.ToolsFromCache ? ", tools from the cache" : "")}. Enter shows a tool in full · e enables · d disables (saved in mcp.json) · c reconnects · Esc goes back";
             var pick = Dialogs.Pick(app, $"Tools of {name}", help, rows, ToolKeys, selected);
             if (pick is not var (action, index)) return;
@@ -165,22 +168,30 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
         if (finished) say($"{name} is disconnected for this session: its tools stay offered, and a call to one says it is offline. c connects it again.");
     }
 
-    /// <summary>Makes a change to <c>mcp.json</c> and brings the open session in line with it; what the store refuses is told to the user, not thrown.</summary>
+    /// <summary>
+    /// Makes a change to <c>mcp.json</c> and brings the open session in line with it. True when both happened. What the store refuses, and a
+    /// change the session has not taken because the user stopped waiting for it, are told to the user.
+    /// </summary>
     bool Change(Action change)
     {
+        McpConfig saved;
         try
         {
             change();
-            var config = ConfigLoader.Load(paths);
+            saved = ConfigLoader.Load(paths).Mcp;
             changed();
-            Dialogs.Wait(app, "MCP servers", "Applying the change… (Esc stops waiting)", async ct => { await Servers.ApplyAsync(config.Mcp, ct); return true; });
-            return true;
         }
-        catch (McpStoreException e) { say(e.Message); }
-        catch (ConfigException e) { say(e.Message); }
-        catch (IOException e) { say($"Could not write the file: {e.Message}"); }
+        catch (McpStoreException e) { say(e.Message); return false; }
+        catch (ConfigException e) { say(e.Message); return false; }
+        catch (IOException e) { say($"Could not write the file: {e.Message}"); return false; }
+        var (applied, _) = Dialogs.Wait(app, "MCP servers", "Applying the change… (Esc stops waiting)", async ct => { await Servers.ApplyAsync(saved, ct); return true; });
+        if (applied) return true;
+        say(NotApplied);
         return false;
     }
+
+    internal const string NotApplied = "The change is saved in mcp.json, but this session has not taken it yet: it was waiting for a server that is connecting. "
+        + "A new session has it, and so does this one after your next change here.";
 
     /// <summary>Words separated by spaces; double or single quotes keep spaces in a word and are removed. A backslash is a path character, not an escape.</summary>
     internal static List<string> SplitCommandLine(string line)

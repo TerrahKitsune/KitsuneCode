@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using KitsuneCode.Core.Logging;
 using KitsuneCode.Core.Mcp;
 
 namespace KitsuneCode.Core.Config;
@@ -11,7 +12,8 @@ public sealed class McpStoreException(string message) : Exception(message);
 /// Changes to <c>mcp.json</c>: add and remove servers, enable and disable their tools. kc writes only a <c>.json</c> file (indented);
 /// a <c>.jsonc</c> file, or a <c>.json</c> with comments, is the user's and every change to it is refused, never partly made.
 /// </summary>
-public sealed class McpStore(KitsunePaths paths)
+/// <param name="log">Where a cache file that could not be deleted is noted; a remove does not fail for it.</param>
+public sealed class McpStore(KitsunePaths paths, FileLog? log = null)
 {
     McpConfig Current => ConfigLoader.Load(paths).Mcp;
 
@@ -26,7 +28,7 @@ public sealed class McpStore(KitsunePaths paths)
     }
 
     /// <summary>Where a server's last reported tool list is kept: <c>cache\mcp\&lt;alias&gt;.json</c>.</summary>
-    public static string CacheFile(KitsunePaths paths, string server) => McpServers.CacheFile(paths.McpCacheDir, server);
+    static string CacheFile(KitsunePaths paths, string server) => McpServers.CacheFile(paths.McpCacheDir, server);
 
     public void AddServer(string name, McpServerConfig server)
     {
@@ -34,9 +36,9 @@ public sealed class McpStore(KitsunePaths paths)
         name = name.Trim();
         var current = Current;
         if (current.Servers.ContainsKey(name)) throw new McpStoreException($"A server named '{name}' exists already.");
-        // The alias names the server's tools and its cache file, so two servers may not share one.
-        if (current.Servers.Keys.FirstOrDefault(n => McpServers.Sanitized(n) == McpServers.Sanitized(name)) is { } clash)
-            throw new McpStoreException($"'{name}' and '{clash}' give the same name to their tools (mcp__{McpServers.Sanitized(name)}__…); pick another name.");
+        // The alias names the server's tools and its cache file, so two servers may not share one, not even in another case: Windows file names ignore it.
+        if (current.Servers.Keys.FirstOrDefault(n => McpServers.Sanitized(n).Equals(McpServers.Sanitized(name), StringComparison.OrdinalIgnoreCase)) is { } clash)
+            throw new McpStoreException($"'{name}' is too close to '{clash}': their tool names (mcp__{McpServers.Sanitized(name)}__…) differ at most in case; pick another name.");
         if (ConfigLoader.ServerProblem(server) is (var field, var problem)) throw new McpStoreException($"{field} {problem}.");
 
         string file = ManagedFile();
@@ -53,7 +55,9 @@ public sealed class McpStore(KitsunePaths paths)
         var root = Read(file);
         ((JsonObject)root["servers"]!).Remove(name);
         ProviderStore.Write(file, root);
-        if (File.Exists(CacheFile(paths, name))) File.Delete(CacheFile(paths, name));
+        // The server is gone from mcp.json either way; a cache file left behind is only a stale list.
+        try { if (File.Exists(CacheFile(paths, name))) File.Delete(CacheFile(paths, name)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log?.Write($"mcp {name}: removed, but its tool cache could not be deleted: {e.Message}"); }
     }
 
     /// <param name="tool">The tool's name as the server reports it, not its <c>mcp__</c> name.</param>

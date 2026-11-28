@@ -79,6 +79,9 @@ public sealed partial class McpServers : IAsyncDisposable
             ? new McpServerStatus(s.Name, s.Config.Type, McpServerState.Stopped, s.Tools.Count, s.Error ?? "the server process has exited; it starts again on the next call to one of its tools", s.ToolsFromCache)
             : new McpServerStatus(s.Name, s.Config.Type, s.State, s.Tools.Count, s.Error, s.ToolsFromCache))];
 
+    /// <summary>The tools this session refuses for a server (its <c>disabledTools</c> as last applied); empty for an unknown server.</summary>
+    public IReadOnlyList<string> DisabledTools(string name) => _servers.TryGetValue(name, out var server) ? server.Config.DisabledTools : [];
+
     /// <summary>The tools a server reported (live, else cached), in its own order and with its own names; empty for an unknown server.</summary>
     public IReadOnlyList<McpReportedTool> ReportedTools(string name) =>
         _servers.TryGetValue(name, out var server) ? [.. server.Tools.Values.Select(t => t.Reported)] : [];
@@ -182,10 +185,13 @@ public sealed partial class McpServers : IAsyncDisposable
     /// <summary>
     /// Brings the servers in line with a changed <c>mcp.json</c>: a new server is added, not started; a removed one is closed and its tools
     /// go; a server whose connection settings changed is connected again if it was up or had failed. A change to <c>disabledTools</c> alone
-    /// applies at once and touches no connection.
+    /// touches no connection and applies at once, without waiting for a connect in progress; cancelling the wait for the rest leaves it applied.
     /// </summary>
     public async Task ApplyAsync(McpConfig config, CancellationToken cancellationToken)
     {
+        foreach (var (name, settings) in config.Servers)
+            if (_servers.TryGetValue(name, out var same) && ConnectionOf(same.Config) == ConnectionOf(settings)) same.Config = settings;
+        if (!NeedsConnecting(config)) return;
         await _connecting.WaitAsync(cancellationToken);
         try
         {
@@ -212,6 +218,11 @@ public sealed partial class McpServers : IAsyncDisposable
         finally { _connecting.Release(); }
     }
 
+    /// <summary>Whether bringing the servers in line with <paramref name="config"/> adds, removes or reconfigures one, which waits for the connect lock.</summary>
+    bool NeedsConnecting(McpConfig config) =>
+        _servers.Keys.Any(name => !config.Servers.ContainsKey(name))
+        || config.Servers.Any(s => !_servers.TryGetValue(s.Key, out var server) || ConnectionOf(server.Config) != ConnectionOf(s.Value));
+
     /// <summary>A server's settings without <c>disabledTools</c>, which needs no new connection.</summary>
     static string ConnectionOf(McpServerConfig settings)
     {
@@ -229,18 +240,18 @@ public sealed partial class McpServers : IAsyncDisposable
     /// <summary>A server is wanted when the agent offers some of its tools, or a command wraps one of them (the tool itself may be <c>deny</c>).</summary>
     static bool Wanted(AgentConfig agent, string server) =>
         agent.Tools.Where(t => t.Value != Permission.Deny).Any(t => KeyCouldMatchServer(t.Key, server))
-        || agent.Commands.Values.Any(c => c.Tool.StartsWith($"{ToolPrefix}{server}__", StringComparison.Ordinal));
+        || agent.Commands.Values.Any(c => c.Tool.StartsWith(ToolNamePrefix(server), StringComparison.Ordinal));
 
     /// <summary>Whether a tools key can match a tool of <paramref name="server"/>: the server segment of <c>mcp__server__tool</c> may itself be a wildcard, as in <c>mcp__*__get_*</c>.</summary>
     static bool KeyCouldMatchServer(string key, string server)
     {
         const string Prefix = ToolPrefix;
-        if (key.StartsWith($"{Prefix}{server}__", StringComparison.Ordinal)) return true;
+        if (key.StartsWith(ToolNamePrefix(server), StringComparison.Ordinal)) return true;
         if (!key.Contains('*')) return false;
         // A key that names no server could still match any of this server's tools: it can if what it fixes before its first * is not at odds with "mcp__server__".
         if (!key.StartsWith(Prefix, StringComparison.Ordinal))
         {
-            string fixedStart = key[..key.IndexOf('*')], candidate = $"{Prefix}{server}__";
+            string fixedStart = key[..key.IndexOf('*')], candidate = ToolNamePrefix(server);
             return candidate.StartsWith(fixedStart, StringComparison.Ordinal);
         }
         string rest = key[Prefix.Length..];
@@ -301,7 +312,7 @@ public sealed partial class McpServers : IAsyncDisposable
     public const int ConnectTimeoutMs = 60_000;
 
     /// <summary>Tests connect a server in-process instead of starting it.</summary>
-    internal Func<string, IClientTransport>? TransportFactory { get; init; }
+    internal Func<string, IClientTransport>? TransportFactory { get; set; }
 
     /// <summary>Tells every connected server the working folder changed, so it asks for the roots again.</summary>
     public async Task NotifyRootsChangedAsync()
@@ -391,7 +402,7 @@ public sealed partial class McpServers : IAsyncDisposable
         var named = new Dictionary<string, McpTool>();
         foreach (var t in reported)
         {
-            string name = UniqueName($"{ToolPrefix}{server.Alias}__{Sanitized(t.Name)}", taken, named);
+            string name = UniqueName(ToolNamePrefix(server.Name) + Sanitized(t.Name), taken, named);
             named[name] = new McpTool(this, server, t, name);
         }
         return named;
@@ -511,12 +522,17 @@ public sealed partial class McpServers : IAsyncDisposable
     }
 
     /// <summary>One MCP tool. Its result text is the concatenated text content; other content is named in brackets.</summary>
-    sealed class McpTool(McpServers owner, Server server, McpReportedTool tool, string name) : ITool
+    sealed class McpTool(McpServers owner, Server server, McpReportedTool tool, string name) : IMaybeUnavailableTool
     {
         public string Name { get; } = name;
         public string Description => tool.Description ?? "";
         public JsonElement Parameters => tool.InputSchema;
         public McpReportedTool Reported => tool;
+
+        public string? Unavailable =>
+            server.Config.DisabledTools.Contains(tool.Name) ? $"{Name} was disabled by the user; don't call it again this session."
+            : server.State == McpServerState.Disconnected ? Offline(Name, server)
+            : null;
 
         /// <summary>A stdio server whose process ended while a call was on it (the client's completion follows the failed call by a moment).</summary>
         static async Task<bool> EndedTheServerAsync(Server server) =>
@@ -533,8 +549,8 @@ public sealed partial class McpServers : IAsyncDisposable
                 ? input.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone())
                 : [];
 
-            if (server.Config.DisabledTools.Contains(tool.Name)) return ToolResult.Error($"{Name} was disabled by the user; don't call it again this session.");
-            if (server.State == McpServerState.Disconnected) return ToolResult.Error(Offline(Name, server));
+            // A command that wraps this tool reaches it without the tool box's check.
+            if (Unavailable is { } refused) return ToolResult.Error(refused);
 
             // A server found down before the call is started again and the call runs on it. A call that is already
             // on its way is never repeated: it may have run.

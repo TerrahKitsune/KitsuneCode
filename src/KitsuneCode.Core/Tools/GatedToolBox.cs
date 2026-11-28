@@ -66,6 +66,7 @@ public sealed class GatedToolBox(
             return await base.RunAsync(tool, input, context, cancellationToken);
 
         if (_agent.RepeatLimit > 0 && await RefuseRepeatAsync(tool, input, context, cancellationToken) is { } repeated) return repeated;
+        if (implementation is IMaybeUnavailableTool { Unavailable: { } unavailable }) return ToolResult.Error(unavailable);
 
         ToolResult? refusal;
         try { refusal = await CheckPermissionAsync(implementation, input, context, cancellationToken); }

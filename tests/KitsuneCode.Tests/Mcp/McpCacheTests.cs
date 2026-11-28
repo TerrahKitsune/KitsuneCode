@@ -72,6 +72,8 @@ public class McpCacheTests
         public List<Fake> Started { get; } = [];
         public List<string> Notices { get; } = [];
         public bool FailStart;
+        /// <summary>When set, a start waits for it while holding the connect lock, as a slow server does.</summary>
+        public ManualResetEventSlim? Gate;
         public McpServers Servers { get; private set; } = null!;
         public string CacheDir => Dir.Combine("cache", "mcp");
 
@@ -91,6 +93,7 @@ public class McpCacheTests
         {
             TransportFactory = _ =>
             {
+                Gate?.Wait();
                 if (FailStart) throw new InvalidOperationException("the server would not start");
                 var fake = new Fake(this, _stop.Token);
                 Started.Add(fake);
@@ -279,5 +282,84 @@ public class McpCacheTests
         Assert.NotEqual(before, rig.Definitions());
         Assert.Contains("Answers better.", rig.Definitions());
         Assert.Equal(["fake: tool definitions changed; the prompt cache starts over"], rig.Notices);
+    }
+
+    sealed class CountingPrompt(bool canAsk) : IPermissionPrompt
+    {
+        public int Asked;
+        public bool CanAsk => canAsk;
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken) { Asked++; return Task.FromResult(PermissionAnswer.AllowOnce); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_disabled_or_offline_tool_on_ask_is_refused_without_asking_and_an_unattended_run_hears_why(bool canAsk)
+    {
+        var server = Rig.Stdio();
+        server.DisabledTools = ["work"];
+        await using var rig = new Rig(server: server);
+        await rig.ConnectAsync();
+        var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "mcp__*": "ask" } }""", ConfigLoader.JsonOptions)!;
+        var prompt = new CountingPrompt(canAsk);
+        var box = new GatedToolBox(agent, () => rig.Servers.Tools, new SessionPermissions(), prompt);
+        var context = new ToolContext { WorkingFolder = rig.Dir.Path, SessionLogDir = rig.Dir.Path, CallId = "c" };
+        var none = JsonSerializer.SerializeToElement(new { });
+
+        var disabled = await box.RunAsync("mcp__fake__work", none, context, CancellationToken.None);
+        await rig.Servers.DisconnectAsync("fake", CancellationToken.None);
+        var offline = await box.RunAsync("mcp__fake__read", none, context, CancellationToken.None);
+
+        Assert.Equal("mcp__fake__work was disabled by the user; don't call it again this session.", disabled.Output);
+        Assert.Equal("mcp__fake__read is offline: the user disconnected the fake server.", offline.Output);
+        Assert.Equal(0, prompt.Asked);
+        Assert.Empty(rig.Runs);
+    }
+
+    /// <summary>Starts a reconnect that holds the connect lock until the gate opens.</summary>
+    static async Task<Task> HoldTheLockAsync(Rig rig, ManualResetEventSlim gate)
+    {
+        rig.Gate = gate;
+        var connecting = Task.Run(() => rig.Servers.ReconnectAsync("fake", Rig.Agent, CancellationToken.None));
+        await Until(() => rig.Servers.Status().Single(s => s.Name == "fake").State == McpServerState.Connecting);
+        return connecting;
+    }
+
+    [Fact]
+    public async Task A_change_to_disabledTools_applies_at_once_while_a_connect_holds_the_lock()
+    {
+        await using var rig = new Rig();
+        await rig.ConnectAsync();
+        using var gate = new ManualResetEventSlim();
+        var connecting = await HoldTheLockAsync(rig, gate);
+        var disabled = Rig.Stdio();
+        disabled.DisabledTools = ["work"];
+
+        var apply = rig.Servers.ApplyAsync(new McpConfig { Servers = { ["fake"] = disabled } }, CancellationToken.None);
+        bool appliedAtOnce = await Task.WhenAny(apply, Task.Delay(5000, TestContext.Current.CancellationToken)) == apply;
+        gate.Set();
+        await connecting;
+
+        Assert.True(appliedAtOnce);
+        Assert.Equal(["work"], rig.Servers.DisabledTools("fake"));
+    }
+
+    [Fact]
+    public async Task An_apply_cancelled_while_waiting_for_the_lock_keeps_the_disabledTools_part_and_adds_nothing()
+    {
+        await using var rig = new Rig();
+        await rig.ConnectAsync();
+        using var gate = new ManualResetEventSlim();
+        var connecting = await HoldTheLockAsync(rig, gate);
+        var disabled = Rig.Stdio();
+        disabled.DisabledTools = ["work"];
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rig.Servers.ApplyAsync(new McpConfig { Servers = { ["fake"] = disabled, ["web"] = Rig.Stdio() } }, cancel.Token));
+        gate.Set();
+        await connecting;
+
+        Assert.Equal(["work"], rig.Servers.DisabledTools("fake"));
+        Assert.DoesNotContain(rig.Servers.Status(), s => s.Name == "web");
     }
 }

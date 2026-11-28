@@ -70,6 +70,22 @@ public class McpStoreTests
     }
 
     [Fact]
+    public void A_cache_file_that_cant_be_deleted_does_not_fail_the_remove_and_is_logged()
+    {
+        OnlyOn.Windows();
+        using var dir = new TempDir();
+        dir.File("mcp.json", Lua);
+        string cache = dir.File("cache/mcp/lua.json", "[]");
+        var log = new KitsuneCode.Core.Logging.FileLog(dir.Combine("log.txt"));
+
+        using (new FileStream(cache, FileMode.Open, FileAccess.Read, FileShare.Read)) // deleting a file someone holds open fails
+            new McpStore(Home(dir), log).RemoveServer("lua");
+
+        Assert.Empty(ConfigLoader.Load(Home(dir)).Mcp.Servers);
+        Assert.Contains("mcp lua: removed, but its tool cache could not be deleted", File.ReadAllText(dir.Combine("log.txt")));
+    }
+
+    [Fact]
     public void A_tool_is_disabled_and_enabled_again_and_the_key_goes_when_no_tool_is_disabled()
     {
         using var dir = new TempDir();
@@ -99,7 +115,8 @@ public class McpStoreTests
         var stdio = new McpServerConfig { Type = McpTransport.Stdio, Command = "k" };
 
         Assert.Contains("exists already", Assert.Throws<McpStoreException>(() => store.AddServer("my.web", stdio)).Message);
-        Assert.Contains("same name to their tools", Assert.Throws<McpStoreException>(() => store.AddServer("my_web", stdio)).Message);
+        Assert.Contains("too close to 'my.web'", Assert.Throws<McpStoreException>(() => store.AddServer("my_web", stdio)).Message);
+        Assert.Contains("differ at most in case", Assert.Throws<McpStoreException>(() => store.AddServer("My.Web", stdio)).Message);
         Assert.Contains("needs a name", Assert.Throws<McpStoreException>(() => store.AddServer(" ", stdio)).Message);
         Assert.Equal("No MCP server named 'nope'.", Assert.Throws<McpStoreException>(() => store.RemoveServer("nope")).Message);
         Assert.Equal("No MCP server named 'nope'.", Assert.Throws<McpStoreException>(() => store.SetToolDisabled("nope", "t", true)).Message);

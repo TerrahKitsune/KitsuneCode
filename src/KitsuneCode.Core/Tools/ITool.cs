@@ -12,6 +12,13 @@ public interface ITool
     Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken);
 }
 
+/// <summary>A tool that stays offered but may not run now (an MCP tool the user disabled, or whose server they disconnected).</summary>
+public interface IMaybeUnavailableTool : ITool
+{
+    /// <summary>Why a call is refused now, as the model is told; null when it can run. Checked before the tool's permission, so nobody is asked about a call that is refused anyway.</summary>
+    string? Unavailable { get; }
+}
+
 /// <summary>What a tool returns: the text the model sees, and whether it is an error.</summary>
 public sealed record ToolResult(string Output, bool IsError = false, bool Denied = false)
 {
