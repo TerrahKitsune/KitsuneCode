@@ -17,7 +17,7 @@ sealed partial class ChatWindow
     public static readonly SlashCommand[] Commands =
     [
         new("/help", "list commands and keys"),
-        new("/agent", "switch agent (picker without a name)"),
+        new("/agent", "switch agent; without a name, the agents with their tools and permissions"),
         new("/model", "switch model (picker without an id; enabled models only)"),
         new("/providers", "providers and their models: add, remove, enable, disable"),
         new("/effort", "set reasoning effort"),
@@ -148,11 +148,18 @@ sealed partial class ChatWindow
         if (RefuseWhileRunning()) return;
         if (name.Length == 0)
         {
-            var agents = _host.Config.Agents.Values.OrderBy(a => a.Name).ToList(); // the order AgentNames() and Tab use
-            var pick = Dialogs.Pick(_app, "Agent", "Enter switches. Esc closes.", [.. agents.Select(a => $"{a.Name,-16} {a.Description}")],
-                selected: agents.FindIndex(a => a.Name == _host.Session!.Agent.Name));
-            if (pick is null) return;
-            name = agents[pick.Value.Index].Name;
+            var session = _host.Session!;
+            var menu = new AgentDialogs(_app, () => _host.Config, session,
+                text => { Notice(text); Dialogs.Choose(_app, "Agent", text, "OK"); },
+                _host.ReloadConfig,
+                () =>
+                {
+                    _host.Controller!.Execute(new SwitchModel(session.Model.Name));
+                    Notice($"The tools of agent {session.Agent.Name} changed: they apply from the next request, and the prompt cache starts over.");
+                    UpdateInfo();
+                });
+            if (menu.Menu() is not { } picked) return;
+            name = picked;
         }
         _host.Controller!.Execute(new SwitchAgent(name));
         Notice($"Agent: {_host.Session!.Agent.Name}. From the next call on, its system prompt and tools apply.");

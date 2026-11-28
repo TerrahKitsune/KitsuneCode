@@ -86,6 +86,10 @@ public sealed partial class McpServers : IAsyncDisposable
     public IReadOnlyList<McpReportedTool> ReportedTools(string name) =>
         _servers.TryGetValue(name, out var server) ? [.. server.Tools.Values.Select(t => t.Reported)] : [];
 
+    /// <summary>The <c>mcp__</c> names of a server's tools (live, else cached), in its own order; empty for an unknown server.</summary>
+    public IReadOnlyList<string> ToolNames(string name) =>
+        _servers.TryGetValue(name, out var server) ? [.. server.Tools.Keys] : [];
+
     /// <summary>
     /// The tools of every server, whatever its state: a server that is down offers the tools it reported last (live or cached), and a
     /// call finds out what it can do. Only a server that has never reported any tools offers none.

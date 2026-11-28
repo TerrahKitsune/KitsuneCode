@@ -104,6 +104,8 @@ public sealed partial class AgentSession : IDisposable
     }
 
     public IReadOnlyList<ToolDefinition> OfferedTools => _tools.Definitions;
+    /// <summary>Every tool the session holds for its agent, offered or not (not the agent's commands).</summary>
+    public IEnumerable<ITool> AvailableTools => _tools.Available;
     public UsageRecord? LastUsage { get; private set; }
     /// <summary>"Always allow" answers and the repeat guard, for the life of this session. A sub-agent has its own repeat guard and also honours its parent's answers.</summary>
     public SessionPermissions Permissions { get; }

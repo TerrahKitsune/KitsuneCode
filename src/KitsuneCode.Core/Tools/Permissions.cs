@@ -158,12 +158,15 @@ public static class PermissionDecision
 public static class PermissionRules
 {
     /// <summary>The entry for a tool: <c>off</c> when its server's wildcard is, else its exact name, else the most specific wildcard. Null means not listed.</summary>
-    public static Permission? For(IReadOnlyDictionary<string, Permission> tools, string tool)
+    public static Permission? For(IReadOnlyDictionary<string, Permission> tools, string tool) =>
+        Source(tools, tool) is { } key ? tools[key] : null;
+
+    /// <summary>The key whose entry <see cref="For"/> gives for a tool: the server's <c>off</c> wildcard, the exact name or the most specific wildcard. Null means not listed.</summary>
+    public static string? Source(IReadOnlyDictionary<string, Permission> tools, string tool)
     {
-        if (OffServer(tools, tool) is not null) return Permission.Off;
-        if (tools.TryGetValue(tool, out var exact)) return exact;
-        return tools.Where(t => t.Key.Contains('*') && Wildcard(t.Key).IsMatch(tool))
-            .OrderByDescending(t => t.Key.Length).Select(t => (Permission?)t.Value).FirstOrDefault();
+        if (OffServer(tools, tool) is { } server) return $"{Mcp.McpServers.ToolPrefix}{server}__*";
+        if (tools.ContainsKey(tool)) return tool;
+        return tools.Keys.Where(k => k.Contains('*') && Wildcard(k).IsMatch(tool)).OrderByDescending(k => k.Length).FirstOrDefault();
     }
 
     /// <summary>The server whose <c>mcp__&lt;server&gt;__*</c> entry is <c>off</c> and covers the tool, or null.</summary>

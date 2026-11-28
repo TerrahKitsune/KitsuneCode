@@ -11,6 +11,9 @@ public class ToolBox(Func<IEnumerable<ITool>> tools)
     /// <summary>The tools on offer now; an MCP server can add some while the session runs.</summary>
     protected virtual IEnumerable<ITool> Offered => tools();
 
+    /// <summary>Every tool the box holds, whether its agent offers it or not.</summary>
+    public IEnumerable<ITool> Available => tools();
+
     public IReadOnlyList<ToolDefinition> Definitions =>
         [.. Offered.Select(t => new ToolDefinition(t.Name, t.Description, t.Parameters))];
 

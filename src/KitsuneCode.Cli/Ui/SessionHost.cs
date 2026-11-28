@@ -4,6 +4,7 @@ using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Storage;
+using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Cli.Ui;
 
@@ -22,8 +23,18 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
     public IAccountReader? AccountReader(string provider, ProviderConfig config) =>
         AccountReaderFor is { } readerFor ? readerFor(provider, config) : AccountReaders.For(provider, config, Http);
 
-    /// <summary>Reads the config again (after <c>/providers</c> changed something). Open sessions carry on; they see it the next time they look.</summary>
-    public void ReloadConfig() => _services.Config = ConfigLoader.Load(_services.Config.Paths);
+    /// <summary>
+    /// Reads the config again (after <c>/providers</c> changed something), with the agents that were loaded by path read again from their
+    /// files. Open sessions carry on; they see it the next time they look.
+    /// </summary>
+    public void ReloadConfig()
+    {
+        var current = _services.Config;
+        var config = ConfigLoader.Load(current.Paths);
+        foreach (var agent in current.Agents.Values.Where(a => a.File is { } file && !ToolPaths.IsInside(file, current.Paths.AgentsDir)))
+            config = AgentFile.Add(config, agent.File!, out _);
+        _services.Config = config;
+    }
     public ISessionStore Store => _services.Store;
     /// <summary>Move, delete and re-point stored sessions, with the checks <c>kc sessions</c> makes too.</summary>
     public SessionAdmin Admin { get; } = new(services.Config.Paths, services.Store);

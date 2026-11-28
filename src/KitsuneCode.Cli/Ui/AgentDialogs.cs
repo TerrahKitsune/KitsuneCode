@@ -1,0 +1,150 @@
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Mcp;
+using KitsuneCode.Core.Skills;
+using KitsuneCode.Core.Tools;
+using Terminal.Gui.App;
+
+namespace KitsuneCode.Cli.Ui;
+
+internal enum ToolRowKind { Heading, BuiltIn, Server, McpTool, Pattern }
+
+/// <summary>One row of the tools screen. <paramref name="Key"/> is the <c>tools</c> key the row writes (or, for a pattern, shows).</summary>
+internal sealed record ToolRow(ToolRowKind Kind, string Name, string Value = "", string Key = "");
+
+/// <summary>
+/// <c>/agent</c>: the agents, where Enter switches and <c>t</c> opens an agent's tools: every built-in tool and every tool of the servers in
+/// <c>mcp.json</c>, each with its effective value. A change is written to the agent's file at once through <see cref="AgentStore"/>
+/// (so a <c>.jsonc</c> file is refused); for the open session's agent, it is applied on leaving the tools screen.
+/// </summary>
+/// <param name="reload">Reads the config again after a write.</param>
+/// <param name="applyToSession">Brings the open session in line with its agent's changed file, and tells the user.</param>
+sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSession session, Action<string> say, Action reload, Action applyToSession)
+{
+    static readonly Dictionary<char, string> AgentKeys = new() { ['t'] = "tools" };
+    static readonly Dictionary<char, string> ToolKeys = new() { ['a'] = "allow", ['k'] = "ask", ['d'] = "deny", ['o'] = "off", ['i'] = "inherit" };
+    const string PatternsHeading = "Hand-written patterns (edit the file to change them)";
+
+    /// <summary>The agent list; returns the agent Enter picked, to switch to, or null.</summary>
+    public string? Menu()
+    {
+        int selected = -1;
+        while (true)
+        {
+            var agents = config().Agents.Values.OrderBy(a => a.Name).ToList(); // the order Tab uses
+            if (selected < 0) selected = agents.FindIndex(a => a.Name == session.Agent.Name);
+            var pick = Dialogs.Pick(app, "Agent", "Enter switches · t edits the agent's tools · Esc closes", [.. agents.Select(a => $"{a.Name,-16} {a.Description}")], AgentKeys, selected);
+            if (pick is not var (action, index)) return null;
+            selected = index;
+            if (action == "open") return agents[index].Name;
+            Tools(agents[index].Name);
+        }
+    }
+
+    void Tools(string agentName)
+    {
+        var agent = config().Agent(agentName);
+        if (agent.File is not { } file) { say($"The agent {agentName} has no file to write."); return; }
+        if (AgentStore.Refusal(file) is { } refusal) { say(refusal); return; }
+        bool open = agentName.Equals(session.Agent.Name, StringComparison.OrdinalIgnoreCase), changed = false;
+        string help = $"a allow · k ask · d deny · o off (a server) · i inherit (an MCP tool) · saved in {Path.GetFileName(file)} at once · Esc goes back"
+            + (open ? "\nThe open session's agent: changes apply from the next request, and the prompt cache starts over." : "");
+        int selected = 0;
+        while (true)
+        {
+            var rows = Rows(config().Agent(agentName).Tools, BuiltInTools(), Servers());
+            var pick = Dialogs.Pick(app, $"Tools of {agentName}", help, [.. rows.Select(Text)], ToolKeys, selected);
+            if (pick is not var (action, index)) break;
+            selected = index;
+            if (Write(rows[index], action, config().Agent(agentName).Tools) is not var (key, value)) continue;
+            try
+            {
+                AgentStore.SetTool(file, key, value);
+                changed = true;
+                reload();
+            }
+            catch (Exception e) when (e is AgentStoreException or ConfigException or IOException or UnauthorizedAccessException) { say(e.Message); }
+        }
+        if (changed && open) applyToSession();
+    }
+
+    /// <summary>The built-in tools this session has, in its order: neither MCP tools nor the ones every agent has without asking (skills).</summary>
+    List<string> BuiltInTools() =>
+        [.. session.AvailableTools.Where(t => t is not IImplicitTool && !t.Name.StartsWith(McpServers.ToolPrefix, StringComparison.Ordinal)).Select(t => t.Name)];
+
+    /// <summary>The servers of <c>mcp.json</c> by name, each with the tools it reported (live or cached).</summary>
+    List<(string Name, IReadOnlyList<string> Tools)> Servers() =>
+        [.. config().Mcp.Servers.Keys.Order(StringComparer.Ordinal).Select(name => (name, session.Mcp.ToolNames(name)))];
+
+    /// <summary>
+    /// The rows: a <c>Built-in</c> group, then each server and its tools, then the hand-written patterns (any other key with a <c>*</c>),
+    /// read-only. Every value is the effective one, as <see cref="PermissionRules.For"/> gives it.
+    /// </summary>
+    internal static List<ToolRow> Rows(IReadOnlyDictionary<string, Permission> tools, IEnumerable<string> builtIn, IEnumerable<(string Name, IReadOnlyList<string> Tools)> servers)
+    {
+        List<ToolRow> rows = [new(ToolRowKind.Heading, "Built-in")];
+        rows.AddRange(builtIn.Select(name => new ToolRow(ToolRowKind.BuiltIn, name, Word(PermissionRules.For(tools, name) ?? Permission.Deny), name)));
+        var serverKeys = new HashSet<string>();
+        foreach (var (name, serverTools) in servers)
+        {
+            string key = ServerKey(name);
+            serverKeys.Add(key);
+            rows.Add(new ToolRow(ToolRowKind.Server, name, Word(tools.TryGetValue(key, out var value) ? value : Permission.Deny), key));
+            rows.AddRange(serverTools.Select(tool => new ToolRow(ToolRowKind.McpTool, tool, McpToolValue(tools, tool), tool)));
+        }
+        var patterns = tools.Where(t => t.Key.Contains('*') && !serverKeys.Contains(t.Key)).ToList();
+        if (patterns.Count > 0)
+        {
+            rows.Add(new ToolRow(ToolRowKind.Heading, PatternsHeading));
+            rows.AddRange(patterns.Select(p => new ToolRow(ToolRowKind.Pattern, p.Key, Word(p.Value), p.Key)));
+        }
+        return rows;
+    }
+
+    static string ServerKey(string server) => McpServers.ToolNamePrefix(server) + "*";
+
+    static string McpToolValue(IReadOnlyDictionary<string, Permission> tools, string tool)
+    {
+        if (PermissionRules.For(tools, tool) == Permission.Off) return Word(Permission.Off);
+        if (tools.TryGetValue(tool, out var exact)) return Word(exact);
+        return PermissionRules.Source(tools, tool) is { } source ? $"inherit ({Word(tools[source])}, {source})" : "inherit (deny, unlisted)";
+    }
+
+    static string Word(Permission value) => value.ToString().ToLowerInvariant();
+
+    internal static string Text(ToolRow row) => row.Kind switch
+    {
+        ToolRowKind.Heading => row.Name,
+        ToolRowKind.Server => $"{row.Name + " (MCP server)",-42} {row.Value}",
+        _ => $"  {row.Name,-40} {row.Value}",
+    };
+
+    /// <summary>
+    /// What a key writes for a row: the <c>tools</c> key and its new value (null removes it), or null when the key does not apply to the row
+    /// or would leave the file as it is.
+    /// </summary>
+    internal static (string Key, Permission? Value)? Write(ToolRow row, string action, IReadOnlyDictionary<string, Permission> tools)
+    {
+        bool editable = row.Kind is ToolRowKind.BuiltIn or ToolRowKind.Server or ToolRowKind.McpTool;
+        Permission? value;
+        switch (action)
+        {
+            case "allow" when editable: value = Permission.Allow; break;
+            case "ask" when editable: value = Permission.Ask; break;
+            case "deny" when row.Kind == ToolRowKind.BuiltIn: value = DenyForBuiltIn(row.Key, tools); break;
+            case "deny" when editable: value = Permission.Deny; break;
+            case "off" when row.Kind == ToolRowKind.Server: value = Permission.Off; break;
+            case "inherit" when row.Kind == ToolRowKind.McpTool: value = null; break;
+            default: return null;
+        }
+        Permission? current = tools.TryGetValue(row.Key, out var entry) ? entry : null;
+        return current == value ? null : (row.Key, value);
+    }
+
+    /// <summary>Unlisted means deny, so the entry goes; unless a hand-written wildcard would still give the tool something else.</summary>
+    static Permission? DenyForBuiltIn(string tool, IReadOnlyDictionary<string, Permission> tools)
+    {
+        var without = tools.Where(t => t.Key != tool).ToDictionary();
+        return PermissionRules.For(without, tool) is null or Permission.Deny ? null : Permission.Deny;
+    }
+}
