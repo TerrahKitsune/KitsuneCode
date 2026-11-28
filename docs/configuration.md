@@ -121,6 +121,8 @@ A call to a tool that can't run returns an error to the model rather than failin
 - a tool of a server you disconnected: `<tool> is offline: the user disconnected the <server> server.` A
   disconnected server stays down until you connect it again.
 - a tool in `disabledTools`: `<tool> was disabled by the user; don't call it again this session.`
+- a tool of a server that is `off` for the agent: `<tool> is offline: the <server> server is off for this agent.`
+  See [Tools and permissions](agents.md#tools-and-permissions).
 
 A server that failed to start or whose process ended is started again by the next call to one of its tools.
 
@@ -129,9 +131,10 @@ A server that failed to start or whose process ended is started again by the nex
 The tool definitions are part of every request, so a change to them makes the provider's prompt cache start over.
 Disconnecting, a server going down and disabling a tool change nothing in them. They change only when a server
 reports different tools (a new or removed tool, a changed description or parameters; the same tools with their keys
-in another order count as unchanged), and when you remove a server whose tools the agent uses (`/mcp` warns before it
-does). A server that reports different tools is named in the transcript:
-`<server>: tool definitions changed; the prompt cache starts over`.
+in another order count as unchanged), when you remove a server whose tools the agent uses (`/mcp` warns before it
+does), and when you change an agent's tools with `/agent` (see
+[Editing tools in the window](agents.md#editing-tools-in-the-window)). A server that reports different tools is named
+in the transcript: `<server>: tool definitions changed; the prompt cache starts over`.
 
 ### `/mcp` in the window
 

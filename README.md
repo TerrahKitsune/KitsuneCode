@@ -102,7 +102,7 @@ Type a prompt and press Enter. Typing `/` lists the commands; the ones you will 
 | Command | Does |
 |---|---|
 | `/help` | Lists the commands and keys |
-| `/agent`, `/model`, `/effort` | Switch agent, model or reasoning effort |
+| `/agent`, `/model`, `/effort` | Switch agent, model or reasoning effort; `/agent` alone also edits an agent's tools and their permissions |
 | `/new`, `/sessions`, `/resume` | Start, list or switch sessions |
 | `/providers` | Manage providers and models |
 | `/mcp` | Manage MCP servers: connect, disconnect, enable or disable tools, add, remove |

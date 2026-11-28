@@ -81,8 +81,9 @@ Only `name` is required.
 
 ## Tools and permissions
 
-Each tool gets `"allow"`, `"ask"` or `"deny"`. **Only listed tools are offered to the model**, so a tool that is
-missing behaves like one on `deny`.
+Each tool gets `"allow"`, `"ask"` or `"deny"`, and a whole MCP server can be `"off"`. **Only listed tools are offered
+to the model**, so a tool that is missing behaves like one on `deny`. `/agent` edits this list in the window
+([below](#editing-tools-in-the-window)).
 
 | Tool | Does |
 |---|---|
@@ -100,6 +101,11 @@ missing behaves like one on `deny`.
   deny. **`deny`** hides the tool.
 - **Wildcards** work for MCP tools: `mcp__files__*` covers everything that server offers, now and later. The
   longest matching wildcard wins and an exact name beats any wildcard.
+- **`off`** is only for a whole server, on its `mcp__<server>__*` key; anywhere else the agent fails to load. It beats
+  every other entry for that server, exact names included: none of its tools are offered, and the server is not
+  started for this agent, not even for a [command](#commands) that wraps one of its tools. A call to one of its tools
+  anyway (from earlier in the conversation) gets `<tool> is offline: the <server> server is off for this agent.` The
+  server's other entries stay in the file, so switching it back restores them.
 - **Outside the project.** The file tools and the working folder of `bash` are checked against the project folder
   and the session's scratchpad. A path outside them follows `externalPaths`. Answering "always allow" there grants
   that folder to every tool for the rest of the session.
@@ -111,6 +117,34 @@ missing behaves like one on `deny`.
   working tools on `allow`.
 
 Permissions are a safety net against a model's mistakes. They are not a sandbox.
+
+### Editing tools in the window
+
+`/agent` without a name lists the agents. Enter switches to the picked one; `t` opens its tools: every built-in tool
+of the session, then each server in `mcp.json` with the tools it reported (live or from the cache), then any other
+wildcard you wrote by hand, which is shown but not changed here. Each row shows the value the agent really gets.
+
+| Key | Does |
+|---|---|
+| `a`, `k`, `d` | `allow`, `ask` or `deny`. On a built-in tool `d` removes its entry (unlisted means deny), or writes `"deny"` when a wildcard you wrote would still allow it |
+| `o` | On a server row: `off` |
+| `i` | On a server's tool: `inherit`, which removes the tool's own entry so it follows the server row (or the wildcard named in brackets, as in `inherit (ask, mcp__files__*)`) |
+| Esc | Back to the agent list |
+
+A server row writes `mcp__<server>__*`; a server without one shows `deny`. A tool's own `deny` is written, so it stays
+denied whatever the server row says later. Each change is saved in the agent's file at once, and only its `tools` change.
+A `.jsonc` agent file, or a `.json` one with comments, is not changed: edit it by hand. Everything else about an agent
+is edited in its file. The menu can't be opened while a turn runs.
+
+Changing an agent's tools changes the tool definitions it sends, so the provider's prompt cache starts over. For the
+agent of the open session the tools screen says so, and on leaving it after a change the session takes the new tools
+(keeping its model and reasoning effort) with a notice in the transcript. Other sessions take the change the next time
+they load the agent.
+
+`/mcp` and `/agent` do different things. `/mcp` manages the servers for every agent: connected or not, a tool enabled
+or disabled; it never changes an agent's tool definitions. `/agent` decides which tools an agent has. A call is checked
+in this order: the agent's server `off` (offline), the agent's permission (`deny` or unlisted: not offered), then a tool
+disabled in `/mcp` and a disconnected server.
 
 ## Commands
 
