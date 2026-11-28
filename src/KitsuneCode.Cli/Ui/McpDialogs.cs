@@ -1,0 +1,174 @@
+using System.Text;
+using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Mcp;
+using Terminal.Gui.App;
+
+namespace KitsuneCode.Cli.Ui;
+
+/// <summary>
+/// <c>/mcp</c>: the MCP servers with their state, and per server the tools it reports (live or cached) with enable and disable; connect,
+/// disconnect, add and remove. Changes to <c>mcp.json</c> go through <see cref="McpStore"/> (so a <c>.jsonc</c> file is refused) and reach
+/// the open session at once; connect and disconnect are this session's only and are never written.
+/// </summary>
+sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession session, Action<string> say, Action changed)
+{
+    static readonly Dictionary<char, string> ServerKeys = new() { ['a'] = "add", ['r'] = "remove", ['c'] = "connect", ['d'] = "disconnect" };
+    static readonly Dictionary<char, string> ToolKeys = new() { ['e'] = "enable", ['d'] = "disable", ['c'] = "connect" };
+    const string AddRow = "+ Add a server";
+
+    readonly McpStore _store = new(paths);
+    McpServers Servers => session.Mcp;
+
+    public void Menu()
+    {
+        int selected = 0;
+        while (true)
+        {
+            var servers = Servers.Status().OrderBy(s => s.Name, StringComparer.Ordinal).ToList();
+            var rows = servers.Select(Row).Append(AddRow).ToList();
+            var pick = Dialogs.Pick(app, "MCP servers", "Enter opens a server · a adds one · r removes · c connects or reconnects · d disconnects (this session only) · Esc closes", rows, ServerKeys, selected);
+            if (pick is not var (action, index)) return;
+            selected = index;
+            if (index == servers.Count || action == "add") { Add(); continue; }
+            string name = servers[index].Name;
+            switch (action)
+            {
+                case "remove": Remove(name); break;
+                case "connect": Connect(name); break;
+                case "disconnect": Disconnect(name); break;
+                default: ServerMenu(name); break;
+            }
+        }
+    }
+
+    static string Row(McpServerStatus s) =>
+        $"{s.Name,-16} {(s.Transport == McpTransport.Http ? "http" : "stdio"),-6} {State(s.State),-13} {s.ToolCount,3} tools{(s.ToolsFromCache ? " (cached)" : "")}{(s.Error is null ? "" : $"  {OneLine(s.Error)}")}";
+
+    static string State(McpServerState state) => state switch
+    {
+        McpServerState.NotStarted => "not started",
+        _ => state.ToString().ToLowerInvariant(),
+    };
+
+    void ServerMenu(string name)
+    {
+        int selected = 0;
+        while (true)
+        {
+            if (!ConfigLoader.Load(paths).Mcp.Servers.TryGetValue(name, out var config)) return;
+            var tools = Servers.ReportedTools(name);
+            var status = Servers.Status().Single(s => s.Name == name);
+            if (tools.Count == 0)
+            {
+                if (!Dialogs.Confirm(app, name, $"{name} has not reported any tools yet ({State(status.State)}{(status.Error is null ? "" : $": {OneLine(status.Error)}")}). Connect it now?", "Connect")) return;
+                Connect(name);
+                if (Servers.ReportedTools(name).Count == 0) return;
+                continue;
+            }
+            var rows = tools.Select(t => $"{(config.DisabledTools.Contains(t.Name) ? "disabled" : "enabled"),-9} {t.Name,-28} {OneLine(t.Description)}").ToList();
+            string help = $"{name}: {State(status.State)}{(status.ToolsFromCache ? ", tools from the cache" : "")}. e enables · d disables (saved in mcp.json) · c reconnects · Esc goes back";
+            var pick = Dialogs.Pick(app, $"Tools of {name}", help, rows, ToolKeys, selected);
+            if (pick is not var (action, index)) return;
+            selected = index;
+            switch (action)
+            {
+                case "enable": Change(() => _store.SetToolDisabled(name, tools[index].Name, false)); break;
+                case "disable": Change(() => _store.SetToolDisabled(name, tools[index].Name, true)); break;
+                case "connect": Connect(name); break;
+            }
+        }
+    }
+
+    static string OneLine(string? text) => (text ?? "").ReplaceLineEndings(" ").Trim();
+
+    void Add()
+    {
+        string? name = Dialogs.Ask(app, "Add MCP server", "Name (its tools are named mcp__<name>__<tool>):");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        int? type = Dialogs.Choose(app, "Add MCP server", "How kc reaches it (stdio: a program kc starts; http: a server at a URL):", "stdio", "http");
+        if (type is null) return;
+        var server = new McpServerConfig { Type = type == 1 ? McpTransport.Http : McpTransport.Stdio };
+        if (server.Type == McpTransport.Http)
+        {
+            string? url = Dialogs.Ask(app, "Add MCP server", "URL (for example http://127.0.0.1:8770/mcp):");
+            if (url is null) return;
+            server.Url = url.Trim();
+        }
+        else
+        {
+            string? line = Dialogs.Ask(app, "Add MCP server", "Command and its arguments, as on a command line (quote an argument that has spaces):");
+            if (line is null) return;
+            var words = SplitCommandLine(line);
+            server.Command = words.FirstOrDefault();
+            server.Args = [.. words.Skip(1)];
+        }
+        if (Change(() => _store.AddServer(name, server)))
+            say($"Added {name.Trim()}. It starts when an agent that uses its tools runs; c connects it now. env, headers and timeoutMs are set in mcp.json by hand.");
+    }
+
+    void Remove(string name)
+    {
+        bool used = session.OfferedTools.Any(t => t.Name.StartsWith(McpServers.ToolNamePrefix(name), StringComparison.Ordinal));
+        string message = $"Remove {name} from mcp.json?"
+            + (used ? $" The agent {session.Agent.Name} uses it: its tools leave this session's tool definitions and the prompt cache starts over." : "");
+        if (Dialogs.Confirm(app, "Remove MCP server", message, "Remove")) Change(() => _store.RemoveServer(name));
+    }
+
+    void Connect(string name)
+    {
+        var (finished, status) = Dialogs.Wait(app, name, $"Connecting {name}… (Esc cancels)", ct => Servers.ReconnectAsync(name, session.Agent.Config, ct));
+        if (!finished || status is null) { say($"Connecting {name} was cancelled."); return; }
+        if (status.State != McpServerState.Connected) say($"{name} did not connect: {status.Error}");
+    }
+
+    void Disconnect(string name)
+    {
+        var (finished, _) = Dialogs.Wait(app, name, $"Disconnecting {name}…", async ct => { await Servers.DisconnectAsync(name, ct); return true; });
+        if (finished) say($"{name} is disconnected for this session: its tools stay offered, and a call to one says it is offline. c connects it again.");
+    }
+
+    /// <summary>Makes a change to <c>mcp.json</c> and brings the open session in line with it; what the store refuses is told to the user, not thrown.</summary>
+    bool Change(Action change)
+    {
+        try
+        {
+            change();
+            var config = ConfigLoader.Load(paths);
+            changed();
+            Dialogs.Wait(app, "MCP servers", "Applying the change… (Esc stops waiting)", async ct => { await Servers.ApplyAsync(config.Mcp, ct); return true; });
+            return true;
+        }
+        catch (McpStoreException e) { say(e.Message); }
+        catch (ConfigException e) { say(e.Message); }
+        catch (IOException e) { say($"Could not write the file: {e.Message}"); }
+        return false;
+    }
+
+    /// <summary>Words separated by spaces; double or single quotes keep spaces in a word and are removed. A backslash is a path character, not an escape.</summary>
+    internal static List<string> SplitCommandLine(string line)
+    {
+        var words = new List<string>();
+        var word = new StringBuilder();
+        bool inWord = false;
+        char? quote = null;
+        foreach (char c in line)
+        {
+            if (quote is { } open)
+            {
+                if (c == open) quote = null;
+                else word.Append(c);
+            }
+            else if (c is '"' or '\'') { quote = c; inWord = true; }
+            else if (char.IsWhiteSpace(c))
+            {
+                if (inWord) words.Add(word.ToString());
+                word.Clear();
+                inWord = false;
+            }
+            else { word.Append(c); inWord = true; }
+        }
+        if (inWord) words.Add(word.ToString());
+        return words;
+    }
+}

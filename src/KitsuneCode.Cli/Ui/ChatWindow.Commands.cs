@@ -34,7 +34,7 @@ sealed partial class ChatWindow
         new("/expand", "expand all blocks"),
         new("/collapse", "collapse all blocks"),
         new("/copy", "copy the last answer"),
-        new("/mcp", "MCP server status; /mcp reconnect <name>"),
+        new("/mcp", "MCP servers: connect, disconnect, tools, add, remove; /mcp reconnect <name>"),
         new("/exit", "quit (Ctrl+C doesn't)"),
     ];
 
@@ -526,8 +526,11 @@ sealed partial class ChatWindow
             });
             return;
         }
-        var lines = session.Mcp.Status().Select(s => $"{s.Name,-16} {s.Transport.ToString().ToLowerInvariant(),-6} {s.State,-11} {s.ToolCount,3} tools{(s.Error is null ? "" : $"  {s.Error}")}").ToList();
-        Notice(lines.Count == 0 ? "No MCP servers in mcp.json." : "MCP servers (started when an agent that uses them runs):\n" + string.Join("\n", lines) + "\n/mcp reconnect <name> restarts one.");
+        if (arg.Length > 0) { Notice("Usage: /mcp, or /mcp reconnect <server>"); return; }
+        if (RefuseWhileRunning()) return;
+        new McpDialogs(_app, _host.Config.Paths, session,
+            text => { Notice(text); Dialogs.Choose(_app, "MCP servers", text, "OK"); },
+            () => _host.ReloadConfig()).Menu();
     }
 
     void Exit()

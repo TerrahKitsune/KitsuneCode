@@ -65,6 +65,9 @@ public sealed partial class McpServers : IAsyncDisposable
     /// <summary>The start of every MCP tool's name: <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.</summary>
     public const string ToolPrefix = "mcp__";
 
+    /// <summary>The start of a server's tool names: <c>mcp__&lt;alias&gt;__</c>.</summary>
+    public static string ToolNamePrefix(string server) => $"{ToolPrefix}{Sanitized(server)}__";
+
     /// <summary>Replaced whole on every change, so a reader on another thread always sees a complete set.</summary>
     volatile Dictionary<string, Server> _servers = [];
 
