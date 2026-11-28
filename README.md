@@ -104,7 +104,8 @@ Type a prompt and press Enter. Typing `/` lists the commands; the ones you will 
 | `/help` | Lists the commands and keys |
 | `/agent`, `/model`, `/effort` | Switch agent, model or reasoning effort |
 | `/new`, `/sessions`, `/resume` | Start, list or switch sessions |
-| `/providers`, `/mcp` | Manage providers and MCP servers |
+| `/providers` | Manage providers and models |
+| `/mcp` | Manage MCP servers: connect, disconnect, enable or disable tools, add, remove |
 | `/compact`, `/clear`, `/undo` | Shrink, empty or step back the session |
 | `/cd` | Change the session's working folder |
 | `/exit` | Quit |

@@ -11,6 +11,7 @@ Set the environment variable `KITSUNECODE_HOME` to use another folder.
 | `agents\<name>.json` | One agent | [agents.md](agents.md) |
 | `skills\` | Skills, for agents that list this folder | [agents.md](agents.md#skills) |
 | `sessions.db`, `logs\` | The sessions and their logs | |
+| `cache\mcp\` | The tools each MCP server reported last, so they stay offered while it is down | [mcp.json](#servers-that-are-down) |
 
 The first run creates what is missing and never overwrites a file.
 
@@ -82,7 +83,8 @@ agent uses is not started for that agent.
       "type": "stdio",
       "command": "npx",
       "args": ["-y", "example-mcp-server"],
-      "env": { "EXAMPLE_TOKEN": "{env:EXAMPLE_TOKEN}" }
+      "env": { "EXAMPLE_TOKEN": "{env:EXAMPLE_TOKEN}" },
+      "disabledTools": ["write_file"]
     },
     "remote": {
       "type": "http",
@@ -102,7 +104,40 @@ agent uses is not started for that agent.
 | `url` | `http` | The server's address. Required |
 | `headers` | `http` | Extra headers. A value may be a secret reference, or text that contains `{env:NAME}` or `{env:NAME:default}` |
 | `timeoutMs` | Both | The time limit of one call, `300000` (five minutes) by default |
+| `disabledTools` | Both | Tools the agent may not call, by the name the server gives them (`write_file`, not `mcp__files__write_file`). They stay in the tool definitions, and a call returns an error that tells the model not to call them again. `/mcp` sets it |
 
 A server's tools are named `mcp__<server>__<tool>`, for example `mcp__files__read_file`. In a name, any character
-other than a letter, a digit, `_` or `-` is written as `_`. `/mcp` in the window shows each server's state and
-reconnects it.
+other than a letter, a digit, `_` or `-` is written as `_`.
+
+### Servers that are down
+
+The tools an agent offers depend only on its agent file and on the tools its servers reported, never on whether a
+server is up right now. Each time a server reports its tools, `kc` keeps the list in `cache\mcp\<server>.json`; a
+server that is not connected (it failed to start, stopped, or you disconnected it) goes on offering the tools it
+reported last. A server that has never reported any tools offers none.
+
+A call to a tool that can't run returns an error to the model rather than failing the turn:
+
+- a tool of a server you disconnected: `<tool> is offline: the user disconnected the <server> server.` A
+  disconnected server stays down until you connect it again.
+- a tool in `disabledTools`: `<tool> was disabled by the user; don't call it again this session.`
+
+A server that failed to start or whose process ended is started again by the next call to one of its tools.
+
+### The prompt cache
+
+The tool definitions are part of every request, so a change to them makes the provider's prompt cache start over.
+Disconnecting, a server going down and disabling a tool change nothing in them. They change only when a server
+reports different tools (a new or removed tool, a changed description or parameters; the same tools with their keys
+in another order count as unchanged), and when you remove a server whose tools the agent uses (`/mcp` warns before it
+does). A server that reports different tools is named in the transcript:
+`<server>: tool definitions changed; the prompt cache starts over`.
+
+### `/mcp` in the window
+
+`/mcp` lists the servers with their state and number of tools (`(cached)` when the tools come from the cache). Enter
+opens a server's tools, where `e` and `d` enable and disable the picked one (saved as `disabledTools`). In the
+list, `c` connects or reconnects a server, `d` disconnects it for this session only, `a` adds a server (its name,
+`stdio` or `http`, then the command line or the URL) and `r` removes one. `env`, `headers` and `timeoutMs` are set
+in the file by hand. `/mcp` can't be opened while a turn runs, and like `/providers` it refuses to change an
+`mcp.jsonc`, or an `mcp.json` with comments. `/mcp reconnect <name>` reconnects a server without the menu.
