@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Mcp;
@@ -67,7 +68,7 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
                 continue;
             }
             var rows = tools.Select(t => $"{(config.DisabledTools.Contains(t.Name) ? "disabled" : "enabled"),-9} {t.Name,-28} {OneLine(t.Description)}").ToList();
-            string help = $"{name}: {State(status.State)}{(status.ToolsFromCache ? ", tools from the cache" : "")}. e enables · d disables (saved in mcp.json) · c reconnects · Esc goes back";
+            string help = $"{name}: {State(status.State)}{(status.ToolsFromCache ? ", tools from the cache" : "")}. Enter shows a tool in full · e enables · d disables (saved in mcp.json) · c reconnects · Esc goes back";
             var pick = Dialogs.Pick(app, $"Tools of {name}", help, rows, ToolKeys, selected);
             if (pick is not var (action, index)) return;
             selected = index;
@@ -75,10 +76,46 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
             {
                 case "enable": Change(() => _store.SetToolDisabled(name, tools[index].Name, false)); break;
                 case "disable": Change(() => _store.SetToolDisabled(name, tools[index].Name, true)); break;
+                case "open": ShowTool(tools[index]); break;
                 case "connect": Connect(name); break;
             }
         }
     }
+
+    /// <summary>One tool as its server reported it, read-only: the whole description, then each parameter. Esc goes back.</summary>
+    void ShowTool(McpReportedTool tool)
+    {
+        int width = Math.Max(20, Dialogs.ScreenSize(app).Width * 85 / 100 - 4);
+        Dialogs.Pick(app, tool.Name, "Esc goes back", ToolText(tool, width));
+    }
+
+    /// <summary>The lines of <see cref="ShowTool"/>, wrapped to <paramref name="width"/>: the description, then each parameter with its type, whether it is required and its description.</summary>
+    internal static List<string> ToolText(McpReportedTool tool, int width)
+    {
+        List<string> lines = [.. TranscriptView.Wrap(tool.Description is { Length: > 0 } d ? d : "(no description)", width), ""];
+        var schema = tool.InputSchema;
+        var required = schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array
+            ? names.EnumerateArray().Select(n => n.GetString()).ToHashSet() : [];
+        if (schema.ValueKind != JsonValueKind.Object || !schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object || !properties.EnumerateObject().Any())
+        {
+            lines.Add("No parameters.");
+            return lines;
+        }
+        lines.Add("Parameters:");
+        foreach (var parameter in properties.EnumerateObject())
+        {
+            lines.Add($"  {parameter.Name}  {TypeOf(parameter.Value)}  {(required.Contains(parameter.Name) ? "required" : "optional")}");
+            if (parameter.Value.ValueKind == JsonValueKind.Object && parameter.Value.TryGetProperty("description", out var text) && text.ValueKind == JsonValueKind.String && text.GetString() is { Length: > 0 } description)
+                lines.AddRange(TranscriptView.Wrap(description, width - 6).Select(l => "      " + l));
+        }
+        return lines;
+    }
+
+    /// <summary>A parameter's <c>type</c>: a name, or several joined with <c>|</c>; <c>any</c> when the schema names none.</summary>
+    static string TypeOf(JsonElement parameter) =>
+        parameter.ValueKind != JsonValueKind.Object || !parameter.TryGetProperty("type", out var type) ? "any"
+        : type.ValueKind == JsonValueKind.Array ? string.Join("|", type.EnumerateArray().Select(t => t.ToString()))
+        : type.ToString();
 
     static string OneLine(string? text) => (text ?? "").ReplaceLineEndings(" ").Trim();
 

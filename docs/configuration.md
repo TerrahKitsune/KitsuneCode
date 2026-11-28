@@ -136,8 +136,9 @@ does). A server that reports different tools is named in the transcript:
 ### `/mcp` in the window
 
 `/mcp` lists the servers with their state and number of tools (`(cached)` when the tools come from the cache). Enter
-opens a server's tools, where `e` and `d` enable and disable the picked one (saved as `disabledTools`). In the
-list, `c` connects or reconnects a server, `d` disconnects it for this session only, `a` adds a server (its name,
-`stdio` or `http`, then the command line or the URL) and `r` removes one. `env`, `headers` and `timeoutMs` are set
+opens a server's tools, where Enter shows the picked one in full (its description and parameters), and `e` and
+`d` enable and disable it (saved as `disabledTools`). In the list, `c` connects or reconnects a server, `d`
+disconnects it for this session only, `a` adds a server (its name, `stdio` or `http`, then the command line or the
+URL) and `r` removes one. `env`, `headers` and `timeoutMs` are set
 in the file by hand. `/mcp` can't be opened while a turn runs, and like `/providers` it refuses to change an
 `mcp.jsonc`, or an `mcp.json` with comments. `/mcp reconnect <name>` reconnects a server without the menu.
