@@ -142,7 +142,10 @@ public sealed partial class AgentSession : IDisposable
             Children = new Sessions.ChildSessions(info.Id, () => WorkingFolder, new Control.SessionControl(services.Config.Paths, services.Store), services.Store, launcher, services.Config.Paths);
         LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
         // The session waits in its subagent call while sub-agents run, so any elicitation then comes from one of theirs: nobody can answer it.
-        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, new SubAgentElicitation(services.Elicitation, () => Volatile.Read(ref _subAgentsRunning) > 0), Log);
+        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, new SubAgentElicitation(services.Elicitation, () => Volatile.Read(ref _subAgentsRunning) > 0), Log, services.Config.Paths.McpCacheDir)
+        {
+            Notice = Notify,
+        };
     }
 
     /// <summary>A sub-agent run of <paramref name="parent"/>: its own messages and loop on the parent's session row, files, MCP servers and permission answers. No lock, no claim; it ends with its run.</summary>

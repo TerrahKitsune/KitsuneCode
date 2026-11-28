@@ -26,7 +26,7 @@ public sealed class McpStore(KitsunePaths paths)
     }
 
     /// <summary>Where a server's last reported tool list is kept: <c>cache\mcp\&lt;alias&gt;.json</c>.</summary>
-    public static string CacheFile(KitsunePaths paths, string server) => Path.Combine(paths.McpCacheDir, McpServers.Sanitized(server) + ".json");
+    public static string CacheFile(KitsunePaths paths, string server) => McpServers.CacheFile(paths.McpCacheDir, server);
 
     public void AddServer(string name, McpServerConfig server)
     {

@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Logging;
 using KitsuneCode.Core.Processes;
@@ -9,10 +11,17 @@ using ModelContextProtocol.Protocol;
 
 namespace KitsuneCode.Core.Mcp;
 
-/// <summary><c>Stopped</c>: it was running and has ended (a stdio server exited); the next call to one of its tools starts it again.</summary>
-public enum McpServerState { NotStarted, Connecting, Connected, Failed, Stopped }
+/// <summary>
+/// <c>Stopped</c>: it was running and has ended (a stdio server exited); the next call to one of its tools starts it again.
+/// <c>Disconnected</c>: the user took it down; it stays down until reconnected, and its tools stay offered.
+/// </summary>
+public enum McpServerState { NotStarted, Connecting, Connected, Failed, Stopped, Disconnected }
 
-public sealed record McpServerStatus(string Name, McpTransport Transport, McpServerState State, int ToolCount, string? Error);
+/// <param name="ToolsFromCache">The tools are the ones the server reported last time (<c>cache\mcp\</c>); it has not reported them this session.</param>
+public sealed record McpServerStatus(string Name, McpTransport Transport, McpServerState State, int ToolCount, string? Error, bool ToolsFromCache = false);
+
+/// <summary>A tool as its server reports it: its own name, not the <c>mcp__</c> one.</summary>
+public sealed record McpReportedTool(string Name, string? Description, JsonElement InputSchema);
 
 /// <summary>Answers an MCP server's elicitation (a form for the user).</summary>
 public interface IElicitationHandler
@@ -30,25 +39,52 @@ public sealed class FixedElicitationAnswer(string action) : IElicitationHandler
 /// <summary>
 /// A session's MCP servers. A server is connected the first time an agent that lists its tools runs, and stays
 /// connected for the session; stdio servers are children of this process and so live in the session's job.
-/// Tools are named <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.
+/// Tools are named <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>. The tools a server reported last are kept in the cache folder,
+/// so they stay offered while it is down: what an agent offers never depends on whether a server is up.
 /// </summary>
-public sealed partial class McpServers(McpConfig config, Func<string> workingFolder, IElicitationHandler elicitation, FileLog log) : IAsyncDisposable
+public sealed partial class McpServers : IAsyncDisposable
 {
-    public McpServers(McpConfig config, string workingFolder, IElicitationHandler elicitation, FileLog log)
-        : this(config, () => workingFolder, elicitation, log) { }
+    readonly Func<string> workingFolder;
+    readonly IElicitationHandler elicitation;
+    readonly FileLog log;
+    readonly string? cacheDir;
+
+    /// <param name="cacheDir">Where each server's last reported tool list is kept (<c>cache\mcp</c>); null keeps none.</param>
+    public McpServers(McpConfig config, Func<string> workingFolder, IElicitationHandler elicitation, FileLog log, string? cacheDir = null)
+    {
+        this.workingFolder = workingFolder;
+        this.elicitation = elicitation;
+        this.log = log;
+        this.cacheDir = cacheDir;
+        foreach (var (name, server) in config.Servers) Add(new Server(name, server));
+    }
+
+    public McpServers(McpConfig config, string workingFolder, IElicitationHandler elicitation, FileLog log, string? cacheDir = null)
+        : this(config, () => workingFolder, elicitation, log, cacheDir) { }
 
     /// <summary>The start of every MCP tool's name: <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.</summary>
     public const string ToolPrefix = "mcp__";
 
-    readonly Dictionary<string, Server> _servers = config.Servers.ToDictionary(s => s.Key, s => new Server(s.Key, s.Value));
+    /// <summary>Replaced whole on every change, so a reader on another thread always sees a complete set.</summary>
+    volatile Dictionary<string, Server> _servers = [];
+
+    /// <summary>Where the session's notices go: a server whose tool definitions changed.</summary>
+    public Action<string>? Notice { get; set; }
 
     public IReadOnlyList<McpServerStatus> Status() =>
         [.. _servers.Values.Select(s => s.HasExited
-            ? new McpServerStatus(s.Name, s.Config.Type, McpServerState.Stopped, s.Tools.Count, s.Error ?? "the server process has exited; it starts again on the next call to one of its tools")
-            : new McpServerStatus(s.Name, s.Config.Type, s.State, s.Tools.Count, s.Error))];
+            ? new McpServerStatus(s.Name, s.Config.Type, McpServerState.Stopped, s.Tools.Count, s.Error ?? "the server process has exited; it starts again on the next call to one of its tools", s.ToolsFromCache)
+            : new McpServerStatus(s.Name, s.Config.Type, s.State, s.Tools.Count, s.Error, s.ToolsFromCache))];
 
-    /// <summary>The tools of every connected server (and of one that stopped or is starting, which a call starts again), as they stand now.</summary>
-    public IEnumerable<ITool> Tools => _servers.Values.Where(s => s.State is McpServerState.Connected or McpServerState.Stopped or McpServerState.Connecting).SelectMany(s => s.Tools.Values);
+    /// <summary>The tools a server reported (live, else cached), in its own order and with its own names; empty for an unknown server.</summary>
+    public IReadOnlyList<McpReportedTool> ReportedTools(string name) =>
+        _servers.TryGetValue(name, out var server) ? [.. server.Tools.Values.Select(t => t.Reported)] : [];
+
+    /// <summary>
+    /// The tools of every server, whatever its state: a server that is down offers the tools it reported last (live or cached), and a
+    /// call finds out what it can do. Only a server that has never reported any tools offers none.
+    /// </summary>
+    public IEnumerable<ITool> Tools => _servers.Values.SelectMany(s => s.Tools.Values);
 
     /// <summary>Connects the servers whose tools the agent's <c>tools</c> map could match. Failures are recorded, not thrown.</summary>
     public async Task EnsureConnectedAsync(AgentConfig agent, Action<string> notice, CancellationToken cancellationToken)
@@ -69,31 +105,31 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
     /// <summary>One connect at a time, so two callers can't start the same server twice.</summary>
     readonly SemaphoreSlim _connecting = new(1, 1);
 
+    static string Offline(string tool, Server server) => $"{tool} is offline: the user disconnected the {server.Name} server.";
+
     /// <summary>
     /// Starts or reconnects a server that is down, for a call that found it so, once: callers that wait on the same lock find it
     /// up and don't start it again. Null on success, else why not. A failure leaves the server <see cref="McpServerState.Stopped"/>
     /// with its tools offered, so the next call tries again. <paramref name="stale"/> is the client a failed call used: if another
-    /// caller has replaced it since, there is nothing left to do.
+    /// caller has replaced it since, there is nothing left to do. A server the user disconnected or removed meanwhile is not started.
     /// </summary>
-    async Task<string?> RestartAsync(Server server, CancellationToken cancellationToken, McpClient? stale = null)
+    async Task<string?> RestartAsync(Server server, string tool, CancellationToken cancellationToken, McpClient? stale = null)
     {
         await _connecting.WaitAsync(cancellationToken);
         try
         {
+            if (server.State == McpServerState.Disconnected) return Offline(tool, server);
+            if (!_servers.TryGetValue(server.Name, out var current) || current != server) return $"{tool} is gone: the MCP server {server.Name} was removed.";
             if (server.State == McpServerState.Connected && !server.HasExited && server.Client is not null && !ReferenceEquals(server.Client, stale)) return null;
-            var tools = server.Tools;
             await server.DisposeClientAsync();
-            server.Tools = tools; // still offered while it starts, so calls waiting on it find their tool
             try { await ConnectAsync(server, cancellationToken); }
             catch (OperationCanceledException)
             {
-                server.Tools = tools;
                 server.State = McpServerState.Stopped;
                 throw;
             }
             if (server.State == McpServerState.Connected) { log.Write($"mcp {server.Name}: started again for a call"); return null; }
             string why = $"MCP server {server.Name} could not be started again: {server.Error}";
-            server.Tools = tools;
             server.State = McpServerState.Stopped;
             server.Error = why;
             return why;
@@ -111,7 +147,7 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
 
     public async Task<McpServerStatus> ReconnectAsync(string name, AgentConfig agent, CancellationToken cancellationToken)
     {
-        var server = _servers.TryGetValue(name, out var s) ? s : throw new ArgumentException($"No MCP server named {name}.");
+        var server = Named(name);
         await _connecting.WaitAsync(cancellationToken);
         try
         {
@@ -121,6 +157,70 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         }
         finally { _connecting.Release(); }
         return Status().Single(st => st.Name == name);
+    }
+
+    /// <summary>Takes a server down for this session: its client goes, its tools stay offered, and a call to one is refused until it is reconnected.</summary>
+    public async Task DisconnectAsync(string name, CancellationToken cancellationToken)
+    {
+        var server = Named(name);
+        await _connecting.WaitAsync(cancellationToken);
+        try
+        {
+            await server.DisposeClientAsync();
+            server.State = McpServerState.Disconnected;
+            server.Error = null;
+            log.Write($"mcp {server.Name}: disconnected by the user");
+        }
+        finally { _connecting.Release(); }
+    }
+
+    Server Named(string name) => _servers.TryGetValue(name, out var s) ? s : throw new ArgumentException($"No MCP server named {name}.");
+
+    /// <summary>
+    /// Brings the servers in line with a changed <c>mcp.json</c>: a new server is added, not started; a removed one is closed and its tools
+    /// go; a server whose connection settings changed is connected again if it was up or had failed. A change to <c>disabledTools</c> alone
+    /// applies at once and touches no connection.
+    /// </summary>
+    public async Task ApplyAsync(McpConfig config, CancellationToken cancellationToken)
+    {
+        await _connecting.WaitAsync(cancellationToken);
+        try
+        {
+            foreach (var gone in _servers.Values.Where(s => !config.Servers.ContainsKey(s.Name)).ToList())
+            {
+                _servers = _servers.Where(s => s.Key != gone.Name).ToDictionary();
+                await gone.DisposeClientAsync();
+                log.Write($"mcp {gone.Name}: removed");
+            }
+            foreach (var (name, settings) in config.Servers)
+            {
+                if (!_servers.TryGetValue(name, out var server))
+                {
+                    Add(new Server(name, settings));
+                    continue;
+                }
+                bool reconnect = ConnectionOf(server.Config) != ConnectionOf(settings) && server.State is not (McpServerState.NotStarted or McpServerState.Disconnected);
+                server.Config = settings;
+                if (!reconnect) continue;
+                await server.DisposeClientAsync();
+                await ConnectAsync(server, cancellationToken);
+            }
+        }
+        finally { _connecting.Release(); }
+    }
+
+    /// <summary>A server's settings without <c>disabledTools</c>, which needs no new connection.</summary>
+    static string ConnectionOf(McpServerConfig settings)
+    {
+        var node = (JsonObject)JsonSerializer.SerializeToNode(settings, ConfigLoader.JsonOptions)!;
+        node.Remove("disabledTools");
+        return node.ToJsonString();
+    }
+
+    void Add(Server server)
+    {
+        _servers = new Dictionary<string, Server>(_servers) { [server.Name] = server };
+        LoadCache(server);
     }
 
     /// <summary>A server is wanted when the agent offers some of its tools, or a command wraps one of them (the tool itself may be <c>deny</c>).</summary>
@@ -254,20 +354,92 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         }
     }
 
+    /// <summary>Asks a connected server for its tools (on connect, and when it says they changed), adopts them and keeps them in the cache.</summary>
     async Task RefreshToolsAsync(Server server, CancellationToken cancellationToken)
     {
         if (server.Client is not { } client) return;
         var tools = await client.ListToolsAsync(cancellationToken: cancellationToken);
-        // The names go to the model API, which takes letters, digits, _ and - up to 64 characters; two tools may not end up with one name.
+        List<McpReportedTool> reported = [.. tools.Select(t => new McpReportedTool(t.Name, t.Description, t.JsonSchema.Clone()))];
+        Adopt(server, reported, fromCache: false);
+        WriteCache(server, reported);
+    }
+
+    /// <summary>
+    /// Takes a server's reported tools on offer. Definitions whose canonical form is unchanged keep the tools already on offer, so the
+    /// same bytes go out and the prompt cache holds even when a server reorders its keys; a real change replaces them, with a notice.
+    /// </summary>
+    void Adopt(Server server, IReadOnlyList<McpReportedTool> reported, bool fromCache)
+    {
+        string hash = DefinitionHash(reported);
+        if (hash != server.DefinitionHash)
+        {
+            bool changed = server.DefinitionHash is not null;
+            server.Tools = Name(server, reported);
+            server.DefinitionHash = hash;
+            if (changed) Notice?.Invoke($"{server.Name}: tool definitions changed; the prompt cache starts over");
+        }
+        server.ToolsFromCache = fromCache;
+    }
+
+    /// <summary>The names go to the model API, which takes letters, digits, _ and - up to 64 characters; two tools may not end up with one name.</summary>
+    Dictionary<string, McpTool> Name(Server server, IReadOnlyList<McpReportedTool> reported)
+    {
         var taken = _servers.Values.Where(s => s != server).SelectMany(s => s.Tools.Keys).ToHashSet();
         var named = new Dictionary<string, McpTool>();
-        foreach (var t in tools)
+        foreach (var t in reported)
         {
             string name = UniqueName($"{ToolPrefix}{server.Alias}__{Sanitized(t.Name)}", taken, named);
             named[name] = new McpTool(this, server, t, name);
         }
-        server.Tools = named;
+        return named;
     }
+
+    /// <summary>A hash of the tools in canonical form: sorted by name, with every object's keys sorted. Array order is meaning, so it stays.</summary>
+    internal static string DefinitionHash(IEnumerable<McpReportedTool> tools)
+    {
+        var canonical = new JsonArray([.. tools.OrderBy(t => t.Name, StringComparer.Ordinal).Select(t => (JsonNode)new JsonObject
+        {
+            ["name"] = t.Name,
+            ["description"] = t.Description,
+            ["inputSchema"] = Canonical(JsonSerializer.SerializeToNode(t.InputSchema)),
+        })]);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToJsonString())));
+    }
+
+    static JsonNode? Canonical(JsonNode? node) => node switch
+    {
+        JsonObject o => new JsonObject(o.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => KeyValuePair.Create(p.Key, Canonical(p.Value)))),
+        JsonArray a => new JsonArray([.. a.Select(Canonical)]),
+        _ => node?.DeepClone(),
+    };
+
+    /// <summary>Where a server's last reported tools are kept: <c>&lt;alias&gt;.json</c> in the cache folder.</summary>
+    internal static string CacheFile(string cacheDir, string server) => Path.Combine(cacheDir, Sanitized(server) + ".json");
+
+    void WriteCache(Server server, IReadOnlyList<McpReportedTool> reported)
+    {
+        if (cacheDir is null) return;
+        try
+        {
+            Directory.CreateDirectory(cacheDir);
+            AtomicFile.WriteAllText(CacheFile(cacheDir, server.Name), JsonSerializer.Serialize(reported, CacheJson));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"mcp {server.Name}: the tool cache could not be written", e); }
+    }
+
+    /// <summary>A server that is not up offers the tools it reported last; a cache that can't be read is left alone (the next connect replaces it).</summary>
+    void LoadCache(Server server)
+    {
+        if (cacheDir is null || !File.Exists(CacheFile(cacheDir, server.Name))) return;
+        try
+        {
+            var reported = JsonSerializer.Deserialize<List<McpReportedTool>>(File.ReadAllText(CacheFile(cacheDir, server.Name)), CacheJson);
+            if (reported is { Count: > 0 }) Adopt(server, reported, fromCache: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { log.Write($"mcp {server.Name}: the tool cache could not be read", e); }
+    }
+
+    static readonly JsonSerializerOptions CacheJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     volatile bool _disposed;
 
@@ -308,7 +480,8 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
         public string Name { get; } = name;
         /// <summary>The name in tool names: <see cref="Name"/> with what a model API does not take replaced by <c>_</c>.</summary>
         public string Alias { get; } = Sanitized(name);
-        public McpServerConfig Config { get; } = config;
+        /// <summary>Replaced when <c>mcp.json</c> changes; <c>disabledTools</c> is read from it at every call.</summary>
+        public McpServerConfig Config { get; set; } = config;
         public McpServerState State { get; set; }
         public string? Error { get; set; }
         public McpClient? Client { get; set; }
@@ -318,11 +491,14 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
 
         /// <summary>A stdio server whose process has ended. (An http server is only known to be down by a failed call.)</summary>
         public bool HasExited => Config.Type == McpTransport.Stdio && State == McpServerState.Connected && Client is { } c && c.Completion.IsCompleted;
+        /// <summary>The tools it reported last, live or cached: kept whatever its state, so what is offered does not depend on it being up.</summary>
         public Dictionary<string, McpTool> Tools { get; set; } = [];
+        /// <summary>The canonical hash of <see cref="Tools"/>; null until it has reported any.</summary>
+        public string? DefinitionHash { get; set; }
+        public bool ToolsFromCache { get; set; }
 
         public async Task DisposeClientAsync()
         {
-            Tools = [];
             if (Client is { } client)
             {
                 Client = null;
@@ -332,11 +508,12 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
     }
 
     /// <summary>One MCP tool. Its result text is the concatenated text content; other content is named in brackets.</summary>
-    sealed class McpTool(McpServers owner, Server server, McpClientTool tool, string name) : ITool
+    sealed class McpTool(McpServers owner, Server server, McpReportedTool tool, string name) : ITool
     {
         public string Name { get; } = name;
         public string Description => tool.Description ?? "";
-        public JsonElement Parameters => tool.JsonSchema;
+        public JsonElement Parameters => tool.InputSchema;
+        public McpReportedTool Reported => tool;
 
         /// <summary>A stdio server whose process ended while a call was on it (the client's completion follows the failed call by a moment).</summary>
         static async Task<bool> EndedTheServerAsync(Server server) =>
@@ -353,12 +530,15 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
                 ? input.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone())
                 : [];
 
+            if (server.Config.DisabledTools.Contains(tool.Name)) return ToolResult.Error($"{Name} was disabled by the user; don't call it again this session.");
+            if (server.State == McpServerState.Disconnected) return ToolResult.Error(Offline(Name, server));
+
             // A server found down before the call is started again and the call runs on it. A call that is already
             // on its way is never repeated: it may have run.
             string? restarted = null;
             if (server.State != McpServerState.Connected || server.HasExited || server.Client is null)
             {
-                if (await owner.RestartAsync(server, cancellationToken) is { } why) return ToolResult.Error(why);
+                if (await owner.RestartAsync(server, Name, cancellationToken) is { } why) return ToolResult.Error(why);
                 restarted = $"(MCP server {server.Name} had stopped and was started again for this call.)\n";
             }
 
@@ -388,7 +568,7 @@ public sealed partial class McpServers(McpConfig config, Func<string> workingFol
                     // An http server that refuses the connection or has lost the session never saw the call: reconnect and send it once more.
                     if (attempt == 1 && server.Config.Type == McpTransport.Http && NeverReachedTheServer(e))
                     {
-                        if (await owner.RestartAsync(server, cancellationToken, used) is { } why) return ToolResult.Error(why);
+                        if (await owner.RestartAsync(server, Name, cancellationToken, used) is { } why) return ToolResult.Error(why);
                         restarted = $"(MCP server {server.Name} had lost its connection and was reconnected for this call.)\n";
                         continue;
                     }
