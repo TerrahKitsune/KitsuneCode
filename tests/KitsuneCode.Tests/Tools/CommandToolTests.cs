@@ -378,9 +378,9 @@ public class CommandToolTests
         }
     }
 
-    internal static async Task<(GatedToolBox Box, McpServers Servers, SayingServer Fake, TempDir Dir, ToolContext Context, List<string> Notices)> McpBox(string commands, IElicitationHandler? elicitation = null, SayingServer? server = null)
+    internal static async Task<(GatedToolBox Box, McpServers Servers, SayingServer Fake, TempDir Dir, ToolContext Context, List<string> Notices)> McpBox(string commands, IElicitationHandler? elicitation = null, SayingServer? server = null, string agentTools = """{ "mcp__other__*": "deny" }""")
     {
-        var agent = Agent($$"""{ "name": "t", "tools": { "mcp__other__*": "deny" }, "commands": { {{commands}} } }""");
+        var agent = Agent($$"""{ "name": "t", "tools": {{agentTools}}, "commands": { {{commands}} } }""");
         var dir = new TempDir();
         var fake = server ?? new SayingServer();
         var config = new McpConfig { Servers = { ["fake"] = new McpServerConfig { Type = McpTransport.Stdio, Command = "unused", TimeoutMs = 10000 } } };
@@ -412,6 +412,26 @@ public class CommandToolTests
             Assert.Equal("said <\"hi \\\"there\\\"\">", result.Output);
             Assert.Empty(notices);
             await fake.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_server_that_is_off_is_not_started_even_for_a_command_and_the_command_and_its_tool_get_the_off_error()
+    {
+        var (box, servers, fake, dir, context, _) = await McpBox(Say, agentTools: """{ "mcp__fake__*": "off", "mcp__fake__say": "allow" }""");
+        using (dir)
+        await using (servers)
+        await using (fake)
+        {
+            await box.PrepareAsync(CancellationToken.None);
+
+            Assert.Equal(McpServerState.NotStarted, servers.Status().Single().State);
+            Assert.Empty(box.Definitions);
+            var command = await box.RunAsync("speak", JsonSerializer.SerializeToElement(new { words = "hi" }), context, CancellationToken.None);
+            var direct = await box.RunAsync("mcp__fake__say", JsonSerializer.SerializeToElement(new { text = "hi" }), context, CancellationToken.None);
+            Assert.Equal(("speak is offline: the fake server is off for this agent.", true), (command.Output, command.IsError));
+            Assert.Equal(("mcp__fake__say is offline: the fake server is off for this agent.", true), (direct.Output, direct.IsError));
+            Assert.Equal(McpServerState.NotStarted, servers.Status().Single().State);
         }
     }
 

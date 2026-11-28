@@ -142,7 +142,7 @@ public static class PermissionDecision
     /// </summary>
     public static CallDecision Decide(Permission rule, bool toolGranted, Permission externalPaths, IReadOnlyList<string> outsideFolders, bool inGit)
     {
-        if (rule == Permission.Deny || (outsideFolders.Count > 0 && externalPaths == Permission.Deny))
+        if (rule is Permission.Deny or Permission.Off || (outsideFolders.Count > 0 && externalPaths == Permission.Deny))
             return new CallDecision(Permission.Deny, false, false, outsideFolders);
         bool toolAsks = rule == Permission.Ask && !toolGranted;
         bool folderAsks = outsideFolders.Count > 0 && externalPaths == Permission.Ask;
@@ -157,12 +157,27 @@ public static class PermissionDecision
 /// <summary>How an agent's <c>tools</c> map applies to tool names.</summary>
 public static class PermissionRules
 {
-    /// <summary>The entry for a tool: its exact name, else the most specific wildcard. Null means not listed.</summary>
+    /// <summary>The entry for a tool: <c>off</c> when its server's wildcard is, else its exact name, else the most specific wildcard. Null means not listed.</summary>
     public static Permission? For(IReadOnlyDictionary<string, Permission> tools, string tool)
     {
+        if (OffServer(tools, tool) is not null) return Permission.Off;
         if (tools.TryGetValue(tool, out var exact)) return exact;
         return tools.Where(t => t.Key.Contains('*') && Wildcard(t.Key).IsMatch(tool))
             .OrderByDescending(t => t.Key.Length).Select(t => (Permission?)t.Value).FirstOrDefault();
+    }
+
+    /// <summary>The server whose <c>mcp__&lt;server&gt;__*</c> entry is <c>off</c> and covers the tool, or null.</summary>
+    public static string? OffServer(IReadOnlyDictionary<string, Permission> tools, string tool) =>
+        tools.Where(t => t.Value == Permission.Off && ServerOfWildcard(t.Key) is not null && tool.StartsWith(t.Key[..^1], StringComparison.Ordinal))
+            .Select(t => ServerOfWildcard(t.Key)).FirstOrDefault();
+
+    /// <summary>The server a <c>mcp__&lt;server&gt;__*</c> key covers (the only kind of key that may be <c>off</c>); null for any other key.</summary>
+    public static string? ServerOfWildcard(string key)
+    {
+        const string Prefix = Mcp.McpServers.ToolPrefix, End = "__*";
+        if (!key.StartsWith(Prefix, StringComparison.Ordinal) || !key.EndsWith(End, StringComparison.Ordinal) || key.Length <= Prefix.Length + End.Length) return null;
+        string server = key[Prefix.Length..^End.Length];
+        return server.Contains('*') ? null : server;
     }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Regex> WildcardCache = new();

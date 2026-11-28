@@ -237,10 +237,14 @@ public sealed partial class McpServers : IAsyncDisposable
         LoadCache(server);
     }
 
-    /// <summary>A server is wanted when the agent offers some of its tools, or a command wraps one of them (the tool itself may be <c>deny</c>).</summary>
+    /// <summary>
+    /// A server is wanted when the agent offers some of its tools, or a command wraps one of them (the tool itself may be <c>deny</c>),
+    /// unless the agent has the server <c>off</c>.
+    /// </summary>
     static bool Wanted(AgentConfig agent, string server) =>
-        agent.Tools.Where(t => t.Value != Permission.Deny).Any(t => KeyCouldMatchServer(t.Key, server))
-        || agent.Commands.Values.Any(c => c.Tool.StartsWith(ToolNamePrefix(server), StringComparison.Ordinal));
+        !(agent.Tools.TryGetValue(ToolNamePrefix(server) + "*", out var whole) && whole == Permission.Off)
+        && (agent.Tools.Where(t => t.Value is not (Permission.Deny or Permission.Off)).Any(t => KeyCouldMatchServer(t.Key, server))
+            || agent.Commands.Values.Any(c => c.Tool.StartsWith(ToolNamePrefix(server), StringComparison.Ordinal)));
 
     /// <summary>Whether a tools key can match a tool of <paramref name="server"/>: the server segment of <c>mcp__server__tool</c> may itself be a wildcard, as in <c>mcp__*__get_*</c>.</summary>
     static bool KeyCouldMatchServer(string key, string server)

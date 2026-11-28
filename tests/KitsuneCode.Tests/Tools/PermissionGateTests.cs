@@ -193,6 +193,24 @@ public class PermissionGateTests
         }
     }
 
+    [Theory]
+    [InlineData("""{ "mcp__srv__*": "off", "mcp__srv__open": "allow" }""")]
+    [InlineData("""{ "mcp__srv__*": "off", "mcp__srv__o*": "ask", "mcp__*": "allow" }""")]
+    public async Task A_server_that_is_off_beats_every_other_entry_its_tools_are_not_offered_and_a_call_gets_the_off_error_without_asking(string tools)
+    {
+        var s = Start(tools);
+        using (s.Dir)
+        {
+            Assert.Equal(Permission.Off, PermissionRules.For(JsonSerializer.Deserialize<Dictionary<string, Permission>>(tools, ConfigLoader.JsonOptions)!, "mcp__srv__open"));
+            Assert.DoesNotContain("mcp__srv__open", s.Box.Definitions.Select(d => d.Name));
+
+            var result = await Run(s, "mcp__srv__open", new { path = "x" });
+
+            Assert.Equal(("mcp__srv__open is offline: the srv server is off for this agent.", true), (result.Output, result.IsError));
+            Assert.Empty(s.Prompt.Asked);
+        }
+    }
+
     [Fact]
     public async Task A_bash_workdir_outside_asks_and_always_allow_grants_that_folder()
     {

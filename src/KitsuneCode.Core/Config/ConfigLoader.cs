@@ -1,4 +1,5 @@
 using KitsuneCode.Core.Mcp;
+using KitsuneCode.Core.Tools;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -41,6 +42,8 @@ public static class ConfigLoader
 {
     public static readonly string[] HookEvents =
         ["SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "PostCompact", "Stop"];
+
+    const string OffOnlyOnAServer = "\"off\" is only for a whole MCP server, on a key such as \"mcp__<server>__*\"; use \"allow\", \"ask\" or \"deny\"";
 
     public static JsonSerializerOptions JsonOptions { get; } = new()
     {
@@ -265,6 +268,14 @@ public static class ConfigLoader
         foreach (var key in agent.Tools.Keys)
             if (key.StartsWith(McpServers.ToolPrefix, StringComparison.Ordinal) && !McpServers.IsMatchableKey(key))
                 throw new ConfigException(file, $"tools.{key}", "MCP tool names use only letters, digits, _ and -; write any other character as _, as the model sees the name");
+        foreach (var (key, value) in agent.Tools)
+            if (value == Permission.Off && PermissionRules.ServerOfWildcard(key) is null)
+                throw new ConfigException(file, $"tools.{key}", OffOnlyOnAServer);
+        foreach (var (key, value) in agent.ChildPermissions)
+            if (value == Permission.Off)
+                throw new ConfigException(file, $"childPermissions.{key}", OffOnlyOnAServer);
+        if (agent.ExternalPaths == Permission.Off)
+            throw new ConfigException(file, "externalPaths", OffOnlyOnAServer);
         if (agent.Compaction.At is <= 0 or > 1)
             throw new ConfigException(file, "compaction.at", "must be a share of the context window, above 0 and at most 1");
         if (agent.Compaction.KeepSteps < 1)

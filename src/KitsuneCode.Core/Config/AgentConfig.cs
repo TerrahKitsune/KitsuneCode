@@ -52,9 +52,11 @@ public enum Permission
     Allow,
     Ask,
     Deny,
+    /// <summary>Only on a <c>mcp__&lt;server&gt;__*</c> key in <c>tools</c>: none of the server's tools are offered and the server is not started for the agent, whatever its other entries say.</summary>
+    Off,
 }
 
-/// <summary>A permission is the string <c>"allow"</c>, <c>"ask"</c> or <c>"deny"</c>; the old object form with command patterns is refused, never read as its default.</summary>
+/// <summary>A permission is the string <c>"allow"</c>, <c>"ask"</c>, <c>"deny"</c> or <c>"off"</c> (the loader checks where <c>off</c> may appear); the old object form with command patterns is refused, never read as its default.</summary>
 sealed class PermissionJsonConverter : JsonConverter<Permission>
 {
     public override Permission Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
@@ -65,6 +67,7 @@ sealed class PermissionJsonConverter : JsonConverter<Permission>
                 "allow" => Permission.Allow,
                 "ask" => Permission.Ask,
                 "deny" => Permission.Deny,
+                "off" => Permission.Off,
                 _ => throw new JsonException("must be \"allow\", \"ask\" or \"deny\""),
             };
         if (reader.TokenType == JsonTokenType.StartObject)
@@ -73,7 +76,7 @@ sealed class PermissionJsonConverter : JsonConverter<Permission>
     }
 
     public override void Write(Utf8JsonWriter writer, Permission value, JsonSerializerOptions options) =>
-        writer.WriteStringValue(value switch { Permission.Allow => "allow", Permission.Ask => "ask", _ => "deny" });
+        writer.WriteStringValue(value switch { Permission.Allow => "allow", Permission.Ask => "ask", Permission.Off => "off", _ => "deny" });
 }
 
 public sealed class RunLimits

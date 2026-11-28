@@ -29,6 +29,7 @@ public class McpServerSelectionTests
     [InlineData("""{ "read": "allow", "mcp__gamma__x": "allow" }""", new string[0])]
     [InlineData("""{ "mcp__*__get_*": "deny" }""", new string[0])]
     [InlineData("""{ "mcp__alpha__*": "deny", "mcp__beta__*": "ask" }""", new[] { "beta" })]
+    [InlineData("""{ "mcp__alpha__*": "off", "mcp__alpha__get": "allow", "mcp__*": "allow" }""", new[] { "beta" })]
     public async Task A_tools_key_connects_the_servers_it_can_match(string tools, string[] expected)
     {
         using var dir = new TempDir();

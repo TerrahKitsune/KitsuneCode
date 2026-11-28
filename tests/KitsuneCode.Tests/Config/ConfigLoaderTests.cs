@@ -199,6 +199,34 @@ public class ConfigLoaderTests
     }
 
     [Fact]
+    public void Off_loads_on_a_server_wildcard()
+    {
+        using var dir = new TempDir();
+        dir.File("agents/a.json", """{ "name": "a", "tools": { "mcp__files__*": "off", "mcp__files__read": "allow" } }""");
+
+        Assert.Equal(Permission.Off, ConfigLoader.Load(new KitsunePaths(dir.Path)).Agent("a").Tools["mcp__files__*"]);
+    }
+
+    [Theory]
+    [InlineData("""{ "name": "a", "tools": { "bash": "off" } }""", "tools.bash")]
+    [InlineData("""{ "name": "a", "tools": { "mcp__files__read": "off" } }""", "tools.mcp__files__read")]
+    [InlineData("""{ "name": "a", "tools": { "mcp__*": "off" } }""", "tools.mcp__*")]
+    [InlineData("""{ "name": "a", "tools": { "mcp__files__read_*": "off" } }""", "tools.mcp__files__read_*")]
+    [InlineData("""{ "name": "a", "tools": { "mcp__*__*": "off" } }""", "tools.mcp__*__*")]
+    [InlineData("""{ "name": "a", "childPermissions": { "mcp__files__*": "off" } }""", "childPermissions.mcp__files__*")]
+    [InlineData("""{ "name": "a", "externalPaths": "off" }""", "externalPaths")]
+    public void Off_anywhere_but_a_server_wildcard_fails_to_load_naming_the_file_and_key(string json, string key)
+    {
+        using var dir = new TempDir();
+        string file = dir.File("agents/a.json", json);
+
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+
+        Assert.Equal(file, error.File);
+        Assert.Equal($"{file}: {key}: \"off\" is only for a whole MCP server, on a key such as \"mcp__<server>__*\"; use \"allow\", \"ask\" or \"deny\"", error.Message);
+    }
+
+    [Fact]
     public void Another_word_is_not_a_permission()
     {
         using var dir = new TempDir();

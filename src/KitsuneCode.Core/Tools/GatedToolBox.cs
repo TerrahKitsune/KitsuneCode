@@ -35,7 +35,8 @@ public sealed class GatedToolBox(
     /// <summary>The tool a command wraps, whatever the agent's <c>tools</c> say about it: a command is how a tool that is not offered still runs.</summary>
     ITool? Wrapped(string name) => base.Offered.FirstOrDefault(t => t.Name == name);
 
-    bool IsUsable(CommandTool command) => !_leftOut.Contains(command.Name) && Wrapped(command.Wraps) is not null;
+    bool IsUsable(CommandTool command) =>
+        !_leftOut.Contains(command.Name) && Wrapped(command.Wraps) is not null && PermissionRules.OffServer(_agent.Tools, command.Wraps) is null;
 
     public override async Task PrepareAsync(CancellationToken cancellationToken)
     {
@@ -62,6 +63,9 @@ public sealed class GatedToolBox(
 
     public override async Task<ToolResult> RunAsync(string tool, JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
+        // An off tool is not offered, but a call from earlier in the conversation still names it.
+        if (PermissionRules.OffServer(_agent.Tools, Commands.TryGetValue(tool, out var command) ? command.Wraps : tool) is { } offServer)
+            return ToolResult.Error($"{tool} is offline: the {offServer} server is off for this agent.");
         if (Find(tool) is not { } implementation)
             return await base.RunAsync(tool, input, context, cancellationToken);
 
