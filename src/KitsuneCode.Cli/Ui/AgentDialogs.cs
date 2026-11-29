@@ -13,7 +13,8 @@ internal enum ToolRowKind { Heading, BuiltIn, Server, McpTool, Pattern }
 internal sealed record ToolRow(ToolRowKind Kind, string Name, string Value = "", string Key = "");
 
 /// <summary>
-/// <c>/agent</c>: the agents, where Enter switches and <c>t</c> opens an agent's tools: every built-in tool and every tool of the servers in
+/// <c>/agent</c>: the agents, where Enter switches, <c>c</c> copies an agent to a new one (a name, a colour, then its tools screen), and
+/// <c>t</c> opens an agent's tools: every built-in tool and every tool of the servers in
 /// <c>mcp.json</c>, each with its effective value. A change is written to the agent's file at once through <see cref="AgentStore"/>
 /// (so a <c>.jsonc</c> file is refused); for the open session's agent, it is applied on leaving the tools screen.
 /// </summary>
@@ -21,7 +22,7 @@ internal sealed record ToolRow(ToolRowKind Kind, string Name, string Value = "",
 /// <param name="applyToSession">Brings the open session in line with its agent's changed file, and tells the user.</param>
 sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSession session, Action<string> say, Action changed, Action applyToSession)
 {
-    static readonly Dictionary<char, string> AgentKeys = new() { ['t'] = "tools" };
+    static readonly Dictionary<char, string> AgentKeys = new() { ['t'] = "tools", ['c'] = "copy" };
     static readonly Dictionary<char, string> ToolKeys = new() { ['a'] = "allow", ['k'] = "ask", ['d'] = "deny", ['o'] = "off", ['i'] = "inherit" };
     const string PatternsHeading = "Hand-written patterns (edit the file to change them)";
 
@@ -29,17 +30,79 @@ sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSess
     public string? Menu()
     {
         int selected = -1;
+        string? highlight = null;
         while (true)
         {
             var agents = config().Agents.Values.OrderBy(a => a.Name).ToList(); // the order Tab uses
+            if (highlight is not null) selected = agents.FindIndex(a => a.Name.Equals(highlight, StringComparison.OrdinalIgnoreCase));
             if (selected < 0) selected = agents.FindIndex(a => a.Name == session.Agent.Name);
-            var pick = Dialogs.Pick(app, "Agent", "Enter switches · t edits the agent's tools · Esc closes", [.. agents.Select(a => $"{a.Name,-16} {a.Description}")], AgentKeys, selected);
+            highlight = null;
+            var pick = Dialogs.Pick(app, "Agent", "Enter switches · t edits the agent's tools · c copies it to a new agent · Esc closes",
+                [.. agents.Select(a => $"{a.Name,-16} {a.Description}")], AgentKeys, selected);
             if (pick is not var (action, index)) return null;
             selected = index;
             if (action == "open") return agents[index].Name;
-            Tools(agents[index].Name);
+            if (action == "tools") Tools(agents[index].Name);
+            else if (Copy(agents[index]) is { } created)
+            {
+                Tools(created);
+                highlight = created;
+            }
         }
     }
+
+    /// <summary>A name, then a colour, then the copy is written; returns the new agent's name, or null when nothing was written.</summary>
+    string? Copy(AgentConfig source)
+    {
+        if (source.File is not { } file) { say($"The agent {source.Name} has no file to copy."); return null; }
+        string prompt = $"Name of the new agent, a copy of {source.Name} (letters, digits, - and _):"
+            + (AgentStore.CopyLosesComments(file) ? $" {Path.GetFileName(file)} has comments; the copy is a .json file without them." : "");
+        string name = source.Name + "-copy";
+        while (true)
+        {
+            if (Dialogs.Ask(app, "New agent", prompt, name) is not { } typed) return null;
+            name = typed;
+            if (AgentStore.NameRefusal(config(), name) is not { } refusal) break;
+            say(refusal);
+        }
+        if (!PickColor(name, out var color)) return null;
+        try
+        {
+            AgentStore.Copy(config(), source.Name, name, color);
+            changed();
+            return name;
+        }
+        catch (Exception e) when (e is AgentStoreException or ConfigException or IOException or UnauthorizedAccessException) { say(e.Message); return null; }
+    }
+
+    const string TypeHex = "Type a hex…";
+
+    /// <summary>The new agent's colour, or null for none; false when cancelled. Random is chosen when the list opens, so its row shows it.</summary>
+    bool PickColor(string agentName, out string? color)
+    {
+        string random = AgentColors.Pick(config().Agents.Values.Select(a => a.Color), Random.Shared);
+        List<(string Text, string? Hex)> rows = [($"Random ({random})", random), .. AgentColors.Palette.Select(c => (c, (string?)c)), (TypeHex, null), ("None (no colour)", null)];
+        color = null;
+        var pick = Dialogs.Pick(app, $"Colour of {agentName}", "Enter picks · Esc cancels (nothing is written)", [.. rows.Select(r => r.Text)],
+            colors: [.. rows.Select(r => Ink(r.Hex))]);
+        if (pick is not var (_, index)) return false;
+        if (rows[index].Text != TypeHex)
+        {
+            color = rows[index].Hex;
+            return true;
+        }
+        string typed = "#";
+        while (true)
+        {
+            if (Dialogs.Ask(app, $"Colour of {agentName}", "A colour as #rrggbb:", typed) is not { } text) return false;
+            typed = text;
+            if (AgentColor.TryParse(text, out _)) { color = text; return true; }
+            say($"'{text}' is not a colour: it must be hex, like \"#5fafff\".");
+        }
+    }
+
+    static Terminal.Gui.Drawing.Color? Ink(string? hex) =>
+        AgentColor.TryParse(hex, out var rgb) ? new Terminal.Gui.Drawing.Color(rgb.R, rgb.G, rgb.B) : null;
 
     void Tools(string agentName)
     {

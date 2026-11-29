@@ -1,5 +1,6 @@
 using System.Text.Json;
 using KitsuneCode.Cli.Ui;
+using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
@@ -208,4 +209,132 @@ public class AgentDialogsTests
         Assert.Null(picked);
         Assert.Contains("\"glob\": \"ask\"", File.ReadAllText(file));
     }
+    static TextField? Field(IApplication app) => Top(app)?.SubViews.OfType<TextField>().FirstOrDefault();
+
+    static int SelectedRow(IApplication app) => Top(app)?.SubViews.OfType<ListView>().FirstOrDefault()?.SelectedItem ?? -1;
+
+    /// <summary>Types over the open text field's prefilled text and presses Enter, once the field has the focus (and <paramref name="after"/> holds).</summary>
+    static (Func<bool>, Action) Enter(IApplication app, string title, string text, Action<string>? check = null, Func<bool>? after = null) =>
+        (() => Top(app)?.Title == title && Field(app) is { HasFocus: true } && (after?.Invoke() ?? true), () =>
+        {
+            check?.Invoke(Field(app)!.Text);
+            Field(app)!.Text = text;
+            Press(app, Key.Enter);
+        });
+
+    static (AgentDialogs Dialogs, IApplication App, List<string> Said, Func<LoadedConfig> Config) Menu(SessionHarness h, AgentSession session)
+    {
+        var config = h.Services().Config;
+        var said = new List<string>();
+        IApplication app = Application.Create();
+        app.Init(null);
+        var dialogs = new AgentDialogs(app, () => config, session, said.Add, () => config = ConfigLoader.Load(h.Paths), () => { });
+        return (dialogs, app, said, () => config);
+    }
+
+    static (Func<bool>, Action) OpenMenu(IApplication app, AgentDialogs dialogs) =>
+        (() => true, () => app.AddTimeout(TimeSpan.FromMilliseconds(1), () => { dialogs.Menu(); return false; }));
+
+    static (Func<bool>, Action) CopyRow(IApplication app, string agent) =>
+        (() => Top(app)?.Title == "Agent" && Rows(app).Count > 0, () =>
+        {
+            int row = Rows(app).ToList().FindIndex(r => r.StartsWith(agent + " "));
+            Press(app, [.. Enumerable.Repeat(Key.CursorUp, Rows(app).Count), .. Enumerable.Repeat(Key.CursorDown, row), new Key('c')]);
+        });
+
+    [Fact]
+    public void C_copies_the_agent_with_a_name_and_a_random_colour_then_opens_its_tools_and_returns_to_the_list_on_it()
+    {
+        OnlyOn.Terminal();
+        using var h = new SessionHarness();
+        using var session = h.NewSession();
+        var (dialogs, app, said, config) = Menu(h, session);
+        using var _ = app;
+        var used = config().Agents.Values.Select(a => a.Color).OfType<string>().ToList();
+        RunSteps(app,
+        [
+            OpenMenu(app, dialogs),
+            CopyRow(app, "plan"),
+            Enter(app, "New agent", "review", prefilled => Assert.Equal("plan-copy", prefilled)),
+            (() => Top(app)?.Title == "Colour of review", () =>
+            {
+                var rows = Rows(app);
+                Assert.Equal(0, SelectedRow(app));
+                Assert.StartsWith("Random (#", rows[0]);
+                Assert.Equal([.. AgentColors.Palette, "Type a hex…", "None (no colour)"], rows.Skip(1));
+                Press(app, Key.Enter);
+            }),
+            (() => Top(app)?.Title == "Tools of review", () => Press(app, Key.Esc)),
+            (() => Top(app)?.Title == "Agent", () =>
+            {
+                Assert.StartsWith("review ", Rows(app)[SelectedRow(app)]);
+                Press(app, Key.Esc);
+            }),
+        ]);
+
+        Assert.Empty(said);
+        Assert.True(File.Exists(Path.Combine(h.Paths.AgentsDir, "review.json")));
+        var review = config().Agent("review");
+        Assert.Contains(review.Color, AgentColors.Palette);
+        Assert.DoesNotContain(review.Color, used, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(config().Agent("plan").Description, review.Description);
+    }
+
+    [Fact]
+    public void A_taken_name_and_a_bad_hex_are_refused_and_asked_again_with_what_was_typed()
+    {
+        OnlyOn.Terminal();
+        using var h = new SessionHarness();
+        using var session = h.NewSession();
+        var (dialogs, app, said, config) = Menu(h, session);
+        using var _ = app;
+        RunSteps(app,
+        [
+            OpenMenu(app, dialogs),
+            CopyRow(app, "build"),
+            Enter(app, "New agent", "Plan"),
+            Enter(app, "New agent", "mine", typed =>
+            {
+                Assert.Equal("Plan", typed);
+                Assert.Equal(["There is an agent named 'plan' already."], said);
+            }, after: () => said.Count == 1),
+            (() => Top(app)?.Title == "Colour of mine", () =>
+                Press(app, [.. Enumerable.Repeat(Key.CursorDown, Rows(app).ToList().IndexOf("Type a hex…")), Key.Enter])),
+            Enter(app, "Colour of mine", "#12345", prefilled => Assert.Equal("#", prefilled)),
+            Enter(app, "Colour of mine", "#123456", typed =>
+            {
+                Assert.Equal("#12345", typed);
+                Assert.Equal("'#12345' is not a colour: it must be hex, like \"#5fafff\".", said[^1]);
+            }, after: () => said.Count == 2),
+            (() => Top(app)?.Title == "Tools of mine", () => Press(app, Key.Esc)),
+            (() => Top(app)?.Title == "Agent", () => Press(app, Key.Esc)),
+        ]);
+
+        Assert.Equal("#123456", config().Agent("mine").Color);
+    }
+
+    [Fact]
+    public void Esc_at_the_name_or_at_the_colour_writes_nothing()
+    {
+        OnlyOn.Terminal();
+        using var h = new SessionHarness();
+        using var session = h.NewSession();
+        var (dialogs, app, said, _) = Menu(h, session);
+        using var __ = app;
+        var before = Directory.GetFiles(h.Paths.AgentsDir).Order().ToList();
+        RunSteps(app,
+        [
+            OpenMenu(app, dialogs),
+            CopyRow(app, "build"),
+            (() => Top(app)?.Title == "New agent" && Field(app) is { HasFocus: true }, () => Press(app, Key.Esc)),
+            CopyRow(app, "build"),
+            Enter(app, "New agent", "later"),
+            (() => Top(app)?.Title == "Colour of later", () => Press(app, Key.Esc)),
+            (() => Top(app)?.Title == "Agent", () => Press(app, Key.Esc)),
+        ]);
+
+        Assert.Empty(said);
+        Assert.Equal(before, Directory.GetFiles(h.Paths.AgentsDir).Order());
+    }
+
 }

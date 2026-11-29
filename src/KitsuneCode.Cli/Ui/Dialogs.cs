@@ -1,8 +1,10 @@
 using System.Collections.ObjectModel;
 using Terminal.Gui.App;
+using Terminal.Gui.Drawing;
 using Terminal.Gui.Input;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
+using Attribute = Terminal.Gui.Drawing.Attribute;
 
 namespace KitsuneCode.Cli.Ui;
 
@@ -76,14 +78,22 @@ static class Dialogs
         dialog.Add(new Label { Text = "]", X = Pos.Right(field), Y = Pos.Top(field), HotKeySpecifier = NoHotKey.Specifier });
     }
 
+    /// <param name="colors">A colour for each row, drawn as its text (the selected row inverted); a null row, or no list, is drawn plain.</param>
     public static (string Action, int Index)? Pick(IApplication app, string title, string help, IReadOnlyList<string> items,
-        IReadOnlyDictionary<char, string>? actionKeys = null, int selected = 0)
+        IReadOnlyDictionary<char, string>? actionKeys = null, int selected = 0, IReadOnlyList<Color?>? colors = null)
     {
         if (items.Count == 0) return null;
         (string, int)? result = null;
         using var dialog = new Dialog { Title = title, Width = Dim.Percent(85), Height = Dim.Percent(70) };
         var label = new Label { Text = help, X = 0, Y = 0, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier };
         var list = new PickList { X = 0, Y = 2, Width = Dim.Fill(), Height = Dim.Fill(1) };
+        if (colors is not null)
+            list.RowRender += (_, e) =>
+            {
+                if (e.Row >= colors.Count || colors[e.Row] is not { } color) return;
+                var background = list.GetAttributeForRole(VisualRole.Normal).Background;
+                e.RowAttribute = e.Row == list.SelectedItem ? new Attribute(background, color) : new Attribute(color, background);
+            };
         list.SetSource(new ObservableCollection<string>(items));
         list.SelectedItem = Math.Clamp(selected, 0, items.Count - 1);
         list.Intercept = key =>
