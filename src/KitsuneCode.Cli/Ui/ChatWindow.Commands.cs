@@ -54,7 +54,7 @@ sealed partial class ChatWindow
         return true;
     }
 
-    const string Keys = "Keys: Enter sends · Shift+Enter new line · Ctrl+V or terminal paste · Tab / Shift+Tab next / previous agent · Ctrl+T moves into the transcript (Esc or Ctrl+T back) · " +
+    const string Keys = "Keys: Enter sends · Shift+Enter new line · Ctrl+V or terminal paste · drop an image file to attach it · Tab / Shift+Tab next / previous agent · Ctrl+T moves into the transcript (Esc or Ctrl+T back) · " +
         "in the transcript ↑↓ pick a block, Enter/Space toggles; a click on a tool or thinking row toggles it · drag selects and copies, Ctrl+C copies · PgUp/PgDn/wheel/Ctrl+Home/Ctrl+End scroll · Esc Esc cancels · " +
         "a leading space sends text that starts with /";
 

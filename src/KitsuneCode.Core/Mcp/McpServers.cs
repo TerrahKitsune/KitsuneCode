@@ -602,27 +602,7 @@ public sealed partial class McpServers : IAsyncDisposable
                     return ToolResult.Error($"{Name} failed: {e.Message}");
                 }
             }
-            var text = new StringBuilder();
-            var images = new List<ToolImage>();
-            foreach (var block in result.Content)
-            {
-                if (text.Length > 0) text.Append('\n');
-                if (block is ImageContentBlock image)
-                {
-                    var saved = ToolImage.Save(image.DecodedData.ToArray(), image.MimeType, context.SessionLogDir, context.CallId, images.Count + 1);
-                    images.Add(saved);
-                    text.Append(saved.Placeholder);
-                    continue;
-                }
-                text.Append(block switch
-                {
-                    TextContentBlock t => t.Text,
-                    AudioContentBlock a => $"[audio {a.MimeType}]",
-                    EmbeddedResourceBlock r => $"[resource {r.Resource.Uri}]",
-                    ResourceLinkBlock l => $"[resource link {l.Uri}]",
-                    _ => $"[{block.Type}]",
-                });
-            }
+            var (text, images) = McpToolContent.Read(result.Content, context);
             return new ToolResult(restarted + text, result.IsError == true) { Images = images };
         }
     }

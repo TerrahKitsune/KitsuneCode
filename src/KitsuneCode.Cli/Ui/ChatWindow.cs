@@ -110,9 +110,7 @@ sealed partial class ChatWindow : Window
         {
             if (Dialogs.HandlePaste(e.Text)) { e.Handled = true; return; } // a dialog is open: the paste is its own
             if (!_input.HasFocus) return;
-            // A paste with no text may be an image on the clipboard.
-            if (string.IsNullOrEmpty(e.Text)) _ = PasteImageAsync();
-            else Insert(e.Text);
+            TerminalPaste(e.Text);
             e.Handled = true;
         };
         _transcript.Copied = text =>

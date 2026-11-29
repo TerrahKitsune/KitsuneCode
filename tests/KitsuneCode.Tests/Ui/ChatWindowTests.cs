@@ -602,6 +602,58 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void Dropped_image_files_are_attached_with_a_marker_each()
+    {
+        using var h = VisionHarness();
+        h.Provider.Text("ok");
+        string plain = Path.Combine(h.Folder, "pic.png"), spaced = Path.Combine(h.Folder, "my pic.png");
+        File.WriteAllBytes(plain, Png);
+        File.WriteAllBytes(spaced, Png);
+        Drive(h, async (app, window) =>
+        {
+            await OnUi(app, () => window.TerminalPaste($"{plain} \"{spaced}\""));
+            await Until(app, () => window.Input.Text == "[image 1] [image 2] ", "the markers");
+            await Type(app, "compare");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
+        });
+        var message = h.Store.Messages(h.Store.ListSessions(h.Folder).Single().Id).First(m => m.Role == Role.User);
+        Assert.Equal(2, message.Parts.OfType<ImagePart>().Count());
+    }
+
+    [Fact]
+    public void A_paste_that_is_not_only_image_files_stays_text()
+    {
+        using var h = VisionHarness();
+        string pic = Path.Combine(h.Folder, "pic.png");
+        File.WriteAllBytes(pic, Png);
+        File.WriteAllText(Path.Combine(h.Folder, "notes.txt"), "x");
+        string mixed = $"{pic} {Path.Combine(h.Folder, "notes.txt")}", missing = Path.Combine(h.Folder, "gone.png");
+        Drive(h, async (app, window) =>
+        {
+            await OnUi(app, () => window.TerminalPaste(mixed));
+            await Until(app, () => window.Input.Text == mixed, "the mixed paste as text");
+            await OnUi(app, () => { window.Input.Text = ""; window.TerminalPaste(missing); });
+            await Until(app, () => window.Input.Text == missing, "the missing file as text");
+            await OnUi(app, () => { window.Input.Text = ""; window.TerminalPaste("look at pic.png"); });
+            await Until(app, () => window.Input.Text == "look at pic.png", "the sentence as text");
+        });
+    }
+
+    [Fact]
+    public void A_model_without_vision_gets_a_dropped_image_as_its_path()
+    {
+        using var h = new SessionHarness();
+        string pic = Path.Combine(h.Folder, "pic.png");
+        File.WriteAllBytes(pic, Png);
+        Drive(h, async (app, window) =>
+        {
+            await OnUi(app, () => window.TerminalPaste(pic));
+            await Until(app, () => window.Input.Text == pic, "the path as text");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("can't see images")), "the notice");
+        });
+    }
+
+    [Fact]
     public void A_model_without_vision_refuses_pasted_images_and_does_not_attach_at_path()
     {
         using var h = new SessionHarness();

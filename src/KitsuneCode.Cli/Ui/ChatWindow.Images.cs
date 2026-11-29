@@ -6,12 +6,13 @@ using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Cli.Ui;
 
-/// <summary>Images attached to the next message: pasted from the clipboard (Ctrl+V or Alt+V) or named with <c>@path</c>.</summary>
+/// <summary>Images attached to the next message: pasted from the clipboard (Ctrl+V or Alt+V), dropped on the terminal, or named with <c>@path</c>.</summary>
 sealed partial class ChatWindow
 {
     static readonly Regex Marker = new(@"\[image (\d+)\]", RegexOptions.Compiled);
     static readonly Regex MarkerBeforeCaret = new(@"\[image \d+\] ?$", RegexOptions.Compiled);
     static readonly Regex AtPath = new(@"(?<![\w@])@(?:""([^""]+)""|(\S+))", RegexOptions.Compiled);
+    static readonly Regex PastedPath = new(@"""([^""]+)""|'([^']+)'|(\S+)", RegexOptions.Compiled);
 
     /// <summary>Where the clipboard's image comes from; tests replace it.</summary>
     public IClipboardImageSource ClipboardImages { get; set; } = new WindowsClipboardImages();
@@ -45,6 +46,47 @@ sealed partial class ChatWindow
             var image = ToolImage.Save(png, "image/png", _host.Session!.LogDir, "paste-" + Ids.New(), 1);
             _pendingImages.Add(image);
             Insert($"[image {_pendingImages.Count}] ");
+        });
+    }
+
+    /// <summary>
+    /// A paste from the terminal. One with no text may be an image on the clipboard; one that is only image file paths is what
+    /// the terminal pastes for image files dropped on it, and attaches them.
+    /// </summary>
+    public void TerminalPaste(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) _ = PasteImageAsync();
+        else if (DroppedImages(text) is { } files) _ = AttachDroppedImagesAsync(text, files);
+        else Insert(text);
+    }
+
+    /// <summary>The image files a paste names, each a full path, quoted (either quote) when it has spaces; null when the paste is anything else.</summary>
+    static List<(string Path, string Mime)>? DroppedImages(string text)
+    {
+        var files = new List<(string Path, string Mime)>();
+        foreach (Match m in PastedPath.Matches(text))
+        {
+            string path = m.Groups.Values.Skip(1).First(g => g.Success).Value;
+            if (!Path.IsPathFullyQualified(path) || ReadTool.ImageMimeType(path) is not { } mime || !File.Exists(path)) return null;
+            files.Add((path, mime));
+        }
+        return files.Count > 0 ? files : null;
+    }
+
+    /// <summary>Attaches dropped image files with a marker each; for a model that can't see images the paths go in as text.</summary>
+    async Task AttachDroppedImagesAsync(string text, List<(string Path, string Mime)> files)
+    {
+        await _host.Session!.LoadedModelLookup;
+        _app.Invoke(() =>
+        {
+            var session = _host.Session!;
+            if (!session.Vision) { Insert(text); Notice(NoVision); return; }
+            foreach (var (path, mime) in files)
+            {
+                try { _pendingImages.Add(ToolImage.Save(File.ReadAllBytes(path), mime, session.LogDir, "file-" + Ids.New(), 1)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Notice($"Can't read {path}: {e.Message}", error: true); continue; }
+                Insert($"[image {_pendingImages.Count}] ");
+            }
         });
     }
 
