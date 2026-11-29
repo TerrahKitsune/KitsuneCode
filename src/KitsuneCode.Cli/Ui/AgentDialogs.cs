@@ -17,9 +17,9 @@ internal sealed record ToolRow(ToolRowKind Kind, string Name, string Value = "",
 /// <c>mcp.json</c>, each with its effective value. A change is written to the agent's file at once through <see cref="AgentStore"/>
 /// (so a <c>.jsonc</c> file is refused); for the open session's agent, it is applied on leaving the tools screen.
 /// </summary>
-/// <param name="reload">Reads the config again after a write.</param>
+/// <param name="changed">Reads the config again after a write.</param>
 /// <param name="applyToSession">Brings the open session in line with its agent's changed file, and tells the user.</param>
-sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSession session, Action<string> say, Action reload, Action applyToSession)
+sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSession session, Action<string> say, Action changed, Action applyToSession)
 {
     static readonly Dictionary<char, string> AgentKeys = new() { ['t'] = "tools" };
     static readonly Dictionary<char, string> ToolKeys = new() { ['a'] = "allow", ['k'] = "ask", ['d'] = "deny", ['o'] = "off", ['i'] = "inherit" };
@@ -46,7 +46,7 @@ sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSess
         var agent = config().Agent(agentName);
         if (agent.File is not { } file) { say($"The agent {agentName} has no file to write."); return; }
         if (AgentStore.Refusal(file) is { } refusal) { say(refusal); return; }
-        bool open = agentName.Equals(session.Agent.Name, StringComparison.OrdinalIgnoreCase), changed = false;
+        bool open = agentName.Equals(session.Agent.Name, StringComparison.OrdinalIgnoreCase), edited = false;
         string help = $"a allow · k ask · d deny · o off (a server) · i inherit (an MCP tool) · saved in {Path.GetFileName(file)} at once · Esc goes back"
             + (open ? "\nThe open session's agent: changes apply from the next request, and the prompt cache starts over." : "");
         int selected = 0;
@@ -60,12 +60,12 @@ sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSess
             try
             {
                 AgentStore.SetTool(file, key, value);
-                changed = true;
-                reload();
+                edited = true;
+                changed();
             }
             catch (Exception e) when (e is AgentStoreException or ConfigException or IOException or UnauthorizedAccessException) { say(e.Message); }
         }
-        if (changed && open) applyToSession();
+        if (edited && open) applyToSession();
     }
 
     /// <summary>The built-in tools this session has, in its order: neither MCP tools nor the ones every agent has without asking (skills).</summary>
@@ -89,7 +89,7 @@ sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSess
         {
             string key = ServerKey(name);
             serverKeys.Add(key);
-            rows.Add(new ToolRow(ToolRowKind.Server, name, Word(tools.TryGetValue(key, out var value) ? value : Permission.Deny), key));
+            rows.Add(new ToolRow(ToolRowKind.Server, name, ServerValue(tools, key), key));
             rows.AddRange(serverTools.Select(tool => new ToolRow(ToolRowKind.McpTool, tool, McpToolValue(tools, tool), tool)));
         }
         var patterns = tools.Where(t => t.Key.Contains('*') && !serverKeys.Contains(t.Key)).ToList();
@@ -103,11 +103,18 @@ sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSess
 
     static string ServerKey(string server) => McpServers.ToolNamePrefix(server) + "*";
 
+    /// <summary>The server's own entry, else what a broader wildcard (such as <c>mcp__*</c>) gives its key, else deny.</summary>
+    static string ServerValue(IReadOnlyDictionary<string, Permission> tools, string key) =>
+        tools.TryGetValue(key, out var own) ? Word(own) : Inherited(tools, key) ?? Word(Permission.Deny);
+
+    static string? Inherited(IReadOnlyDictionary<string, Permission> tools, string key) =>
+        PermissionRules.Source(tools, key) is { } source ? $"inherit ({Word(tools[source])}, {source})" : null;
+
     static string McpToolValue(IReadOnlyDictionary<string, Permission> tools, string tool)
     {
         if (PermissionRules.For(tools, tool) == Permission.Off) return Word(Permission.Off);
         if (tools.TryGetValue(tool, out var exact)) return Word(exact);
-        return PermissionRules.Source(tools, tool) is { } source ? $"inherit ({Word(tools[source])}, {source})" : "inherit (deny, unlisted)";
+        return Inherited(tools, tool) ?? "inherit (deny, unlisted)";
     }
 
     static string Word(Permission value) => value.ToString().ToLowerInvariant();

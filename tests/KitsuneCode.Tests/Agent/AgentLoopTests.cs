@@ -1,5 +1,6 @@
 using System.Text.Json;
 using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Providers;
@@ -206,6 +207,29 @@ public class AgentLoopTests
         Assert.Equal(["llama/local", "llama/local", "llama/other", "llama/other"], stored.Select(m => m.Model.Name));
         Assert.Equal(2, h.Store.AgentSnapshots(session.Id).Count);
         Assert.Equal(("plan", "llama/other"), (h.Store.GetSession(session.Id)!.LastAgent, h.Store.GetSession(session.Id)!.LastModel));
+    }
+
+    [Fact]
+    public void Reloading_the_agent_takes_its_changed_file_and_keeps_the_model_and_effort_even_a_model_disabled_since()
+    {
+        using var h = new SessionHarness(paths => SessionHarness.AddModel(paths, "other", """{ "id": "other-id" }"""));
+        var services = h.Services();
+        using var session = AgentSession.Create(services, h.Sink, h.Folder, "build", null);
+        session.SetReasoningEffort("high");
+        string file = session.Agent.Config.File!;
+
+        AgentStore.SetTool(file, "mcp__files__*", Permission.Off);
+        services.Config = ConfigLoader.Load(h.Paths);
+        session.ReloadAgent();
+        Assert.Equal(Permission.Off, session.Agent.Config.Tools["mcp__files__*"]);
+        Assert.Equal(("llama/local", "high"), (session.Model.Name, session.ReasoningEffort));
+
+        session.SwitchModel("llama/other");
+        SessionHarness.EditLlama(h.Paths, text => text.Replace("""{ "id": "other-id" }""", """{ "id": "other-id", "disabled": true }"""));
+        AgentStore.SetTool(file, "mcp__files__*", null);
+        services.Config = ConfigLoader.Load(h.Paths);
+        session.ReloadAgent();
+        Assert.False(session.Agent.Config.Tools.ContainsKey("mcp__files__*"));
     }
 
     [Fact]

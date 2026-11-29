@@ -131,7 +131,8 @@ wildcard you wrote by hand, which is shown but not changed here. Each row shows 
 | `i` | On a server's tool: `inherit`, which removes the tool's own entry so it follows the server row (or the wildcard named in brackets, as in `inherit (ask, mcp__files__*)`) |
 | Esc | Back to the agent list |
 
-A server row writes `mcp__<server>__*`; a server without one shows `deny`. A tool's own `deny` is written, so it stays
+A server row writes `mcp__<server>__*`; a server without one shows what a wildcard you wrote gives it, as
+`inherit (allow, mcp__*)`, or `deny` when none matches. A tool's own `deny` is written, so it stays
 denied whatever the server row says later. Each change is saved in the agent's file at once, and only its `tools` change.
 A `.jsonc` agent file, or a `.json` one with comments, is not changed: edit it by hand. Everything else about an agent
 is edited in its file. The menu can't be opened while a turn runs.

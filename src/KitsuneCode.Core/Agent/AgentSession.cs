@@ -266,6 +266,9 @@ public sealed partial class AgentSession : IDisposable
 
     public void SwitchAgent(string name) => Select(name, null, ReasoningEffort);
 
+    /// <summary>Reads the agent again from the config (after its file changed), keeping the session's model and reasoning effort.</summary>
+    public void ReloadAgent() => Select(Agent.Name, Model.Name, ReasoningEffort);
+
     /// <summary>Switches to an enabled model; a missing or disabled one is refused (unlike a stored reference, which falls back to the default).</summary>
     public void SwitchModel(string name)
     {

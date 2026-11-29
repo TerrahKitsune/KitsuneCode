@@ -39,9 +39,9 @@ public class AgentDialogsTests
             new(ToolRowKind.McpTool, "mcp__files__read", "inherit (ask, mcp__files__*)", "mcp__files__read"),
             new(ToolRowKind.McpTool, "mcp__files__write", "deny", "mcp__files__write"),
             new(ToolRowKind.McpTool, "mcp__files__list_dir", "inherit (allow, mcp__files__list_*)", "mcp__files__list_dir"),
-            new(ToolRowKind.Server, "web", "deny", "mcp__web__*"),
+            new(ToolRowKind.Server, "web", "inherit (deny, mcp__*)", "mcp__web__*"),
             new(ToolRowKind.McpTool, "mcp__web__fetch", "inherit (deny, mcp__*)", "mcp__web__fetch"),
-            new(ToolRowKind.Server, "idle", "deny", "mcp__idle__*"),
+            new(ToolRowKind.Server, "idle", "inherit (deny, mcp__*)", "mcp__idle__*"),
             new(ToolRowKind.Heading, "Hand-written patterns (edit the file to change them)"),
             new(ToolRowKind.Pattern, "mcp__files__list_*", "allow", "mcp__files__list_*"),
             new(ToolRowKind.Pattern, "mcp__*", "deny", "mcp__*"),
@@ -59,6 +59,14 @@ public class AgentDialogsTests
         Assert.Equal(["deny", "deny", "inherit (deny, unlisted)"], none.Where(r => r.Name is "read" or "files" or "mcp__files__read").Select(r => r.Value));
         Assert.DoesNotContain(none, r => r.Kind == ToolRowKind.Heading && r.Name.StartsWith("Hand-written"));
     }
+
+    [Theory]
+    [InlineData("""{ "mcp__*": "allow" }""", "inherit (allow, mcp__*)")]
+    [InlineData("""{ "*": "ask" }""", "inherit (ask, *)")]
+    [InlineData("""{ "mcp__*": "allow", "mcp__files__*": "deny" }""", "deny")]
+    [InlineData("""{ "mcp__files__r*": "allow" }""", "deny")]
+    public void A_server_without_an_entry_of_its_own_shows_what_a_broader_wildcard_gives_it(string tools, string value) =>
+        Assert.Equal(value, AgentDialogs.Rows(Tools(tools), [], FilesServer).Single(r => r.Kind == ToolRowKind.Server).Value);
 
     [Theory]
     // built-in tools: allow, ask, deny (removes the entry); off and inherit do nothing

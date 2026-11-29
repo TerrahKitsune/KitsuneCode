@@ -11,6 +11,9 @@ public sealed record SwitchAgent(string Name) : SessionCommand;
 
 public sealed record SwitchModel(string Name) : SessionCommand;
 
+/// <summary>Reads the session's agent again after its file changed; the model and effort stay.</summary>
+public sealed record ReloadAgent : SessionCommand;
+
 public sealed record SetEffort(string? Level) : SessionCommand;
 
 public sealed record ChangeFolder(string Folder) : SessionCommand;
@@ -68,6 +71,9 @@ public sealed class SessionController(AgentSession session)
                 return;
             case SwitchModel model:
                 Session.SwitchModel(model.Name);
+                return;
+            case ReloadAgent:
+                Session.ReloadAgent();
                 return;
             case SetEffort effort:
                 Session.SetReasoningEffort(effort.Level);

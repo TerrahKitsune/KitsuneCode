@@ -154,7 +154,7 @@ sealed partial class ChatWindow
                 _host.ReloadConfig,
                 () =>
                 {
-                    _host.Controller!.Execute(new SwitchModel(session.Model.Name));
+                    _host.Controller!.Execute(new ReloadAgent());
                     Notice($"The tools of agent {session.Agent.Name} changed: they apply from the next request, and the prompt cache starts over.");
                     UpdateInfo();
                 });
