@@ -10,6 +10,9 @@ namespace KitsuneCode.Core.Control;
 /// <summary>The session is known but no <c>kc</c> has it open.</summary>
 public sealed class SessionNotLiveException(string sessionId) : SessionException($"Session {sessionId} is not live.");
 
+/// <summary>No session has this id.</summary>
+public sealed class UnknownSessionException(string sessionId) : SessionException($"No session {sessionId}.");
+
 /// <summary>
 /// Sees and works the running sessions: the one API behind <c>kc sessions --live</c>, <c>status</c>, <c>read</c>,
 /// <c>send</c>, <c>cancel</c> and <c>events</c>, and meant to be called by agent tools as well. Which sessions are live
@@ -22,7 +25,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
 
     bool IsLive(string sessionId) => SessionLock.IsHeld(paths.SessionLogDir(sessionId));
 
-    SessionInfo Known(string sessionId) => store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
+    SessionInfo Known(string sessionId) => store.GetSession(sessionId) ?? throw new UnknownSessionException(sessionId);
 
     void RequireLive(string sessionId)
     {

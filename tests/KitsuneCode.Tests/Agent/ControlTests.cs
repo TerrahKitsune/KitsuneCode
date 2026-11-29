@@ -227,7 +227,7 @@ public class ControlTests
         await Assert.ThrowsAsync<SessionNotLiveException>(() => control.SendAsync(id, "hi", Timeout));
         await Assert.ThrowsAsync<SessionNotLiveException>(() => control.CancelAsync(id, Timeout));
         Assert.Throws<SessionNotLiveException>(() => control.EventsAsync(id, Timeout));
-        var missing = await Assert.ThrowsAsync<SessionException>(() => control.StatusAsync("ses_nope", Timeout));
+        var missing = await Assert.ThrowsAsync<UnknownSessionException>(() => control.StatusAsync("ses_nope", Timeout));
         Assert.Equal("No session ses_nope.", missing.Message);
         Assert.Equal($"Session {id} is not live.", (await Assert.ThrowsAsync<SessionNotLiveException>(() => control.SendAsync(id, "hi", Timeout))).Message);
     }

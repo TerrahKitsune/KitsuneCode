@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>kc-server</AssemblyName>
+    <RootNamespace>KitsuneCode.Server</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\KitsuneCode.Core\KitsuneCode.Core.csproj" />
+    <ProjectReference Include="..\KitsuneCode.Storage.Sqlite\KitsuneCode.Storage.Sqlite.csproj" />
+  </ItemGroup>
+</Project>
