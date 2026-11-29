@@ -120,7 +120,8 @@ Permissions are a safety net against a model's mistakes. They are not a sandbox.
 
 ### Editing tools in the window
 
-`/agent` without a name lists the agents. Enter switches to the picked one; `t` opens its tools: every built-in tool
+`/agent` without a name lists the agents. Enter switches to the picked one; `c` copies it to a new agent (see
+[Creating an agent in the window](#creating-an-agent-in-the-window)); `t` opens its tools: every built-in tool
 of the session, then each server in `mcp.json` with the tools it reported (live or from the cache), then any other
 wildcard you wrote by hand, which is shown but not changed here. Each row shows the value the agent really gets.
 
@@ -146,6 +147,28 @@ they load the agent.
 or disabled; it never changes an agent's tool definitions. `/agent` decides which tools an agent has. A call is checked
 in this order: the agent's server `off` (offline), the agent's permission (`deny` or unlisted: not offered), then a tool
 disabled in `/mcp` and a disconnected server.
+
+### Creating an agent in the window
+
+In the `/agent` list, `c` copies the highlighted agent to a new one. kc asks for:
+
+1. **A name**, filled in as `<agent>-copy`. A name is ASCII letters, digits, `-` and `_`, and no agent may have it already
+   (in any case), nor may `agents\<name>.json` or `.jsonc` exist. A name that can't be used is said, and the prompt comes
+   back with what you typed.
+2. **A colour**, from a list with each row drawn in its colour: `Random` (first and preselected: a colour from the list
+   that no other agent uses, shown in the row), a dozen colours that read well on a dark terminal, `Type a hex…` (a
+   `#rrggbb` colour, checked as the loader checks `color`), or `None` (no colour).
+
+Esc at either step cancels, and nothing is written. Then kc writes `agents\<name>.json`, reads the config again and
+opens the new agent's tools screen; leaving it returns to the list with the new agent highlighted. The session stays on
+its agent: switch with Enter.
+
+The copy is the original file as written, every key in its place, with only `name` and `color` changed (`color` left out
+for `None`). A `.jsonc` agent, or a `.json` one with comments, can be copied; the copy is a `.json` file, so the
+comments are lost, as the name prompt says. A copy of an agent loaded with `--agent` from another folder has its
+relative paths made absolute, as kc resolves them when it loads that file (`systemPromptFile`, `compaction.promptFile`,
+`skills` folders and script paths in hook commands), so the copy in `agents\` works as the original does. Everything
+else about the new agent, its system prompt included, is edited in its file.
 
 ## Commands
 
