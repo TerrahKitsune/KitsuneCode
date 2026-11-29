@@ -24,7 +24,7 @@ sealed class SessionHost(SessionServices services, IRunEventSink sink) : IDispos
         AccountReaderFor is { } readerFor ? readerFor(provider, config) : AccountReaders.For(provider, config, Http);
 
     /// <summary>
-    /// Reads the config again (after <c>/providers</c> changed something), with the agents that were loaded by path read again from their
+    /// Reads the config again (after <c>/providers</c> changed something, or before <c>/model</c>), with the agents that were loaded by path read again from their
     /// files. Open sessions carry on; they see it the next time they look.
     /// </summary>
     public void ReloadConfig()

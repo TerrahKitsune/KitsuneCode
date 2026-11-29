@@ -212,6 +212,8 @@ sealed partial class ChatWindow
     void SwitchModel(string name)
     {
         if (RefuseWhileRunning()) return;
+        // Provider files may have been edited by hand since they were read.
+        _host.ReloadConfig();
         bool picked = name.Length == 0;
         if (picked)
         {

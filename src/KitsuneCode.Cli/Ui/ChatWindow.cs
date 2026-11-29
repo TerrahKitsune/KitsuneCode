@@ -93,13 +93,15 @@ sealed partial class ChatWindow : Window
 
         _spinner.X = 0; _spinner.Y = Pos.AnchorEnd(1);
         _spinner.Style = new SpinnerStyle.Dots();
-        _state.X = 2; _state.Y = Pos.AnchorEnd(1);
+        _state.X = StateColumn; _state.Y = Pos.AnchorEnd(1);
         _balance.X = Pos.AnchorEnd(); _balance.Y = Pos.AnchorEnd(1);
         _info.X = Pos.Left(_balance) - Pos.Func(_ => _info.Text.Length); _info.Y = Pos.AnchorEnd(1);
         _modelName.X = Pos.Left(_info) - Pos.Func(_ => _modelName.Text.Length); _modelName.Y = Pos.AnchorEnd(1);
         _agentName.X = Pos.Left(_modelName) - Pos.Func(_ => _agentName.Text.Length); _agentName.Y = Pos.AnchorEnd(1);
         _children.X = 2; _children.Y = Pos.AnchorEnd(1);
         Add(_transcript, _inputFrame, _completions, _spinner, _state, _agentName, _modelName, _info, _balance, _children);
+        foreach (var label in new View[] { _state, _agentName, _modelName, _info, _balance }) label.TextChanged += (_, _) => FitStatusLine();
+        ViewportChanged += (_, _) => FitStatusLine();
         StartChildrenLine();
 
         _input.KeyDown += OnInputKey;
@@ -462,21 +464,37 @@ sealed partial class ChatWindow : Window
         return _input.Text.Replace("\r", "").Split('\n').Sum(l => Math.Max(1, (l.Length + width - 1) / width));
     }
 
+    /// <summary>Rows of the status bar: one while the state and the agent, model and usage fit side by side, else two.</summary>
+    int _statusRows = 1;
+
+    /// <summary>When the state would run into the agent, model and usage, the state moves to a row of its own above them.</summary>
+    void FitStatusLine()
+    {
+        int right = _agentName.Text.Length + _modelName.Text.Length + _info.Text.Length + _balance.Text.Length;
+        int rows = StateColumn + _state.Text.Length + 1 + right > Viewport.Width ? 2 : 1;
+        if (rows == _statusRows) return;
+        _statusRows = rows;
+        ResizeInput();
+    }
+
+    const int StateColumn = 2;
+
     void ResizeInput()
     {
         int lines = Math.Clamp(InputLines(), 1, MaxInputLines);
         // The children line, when there is one, takes the bottom row and everything else moves up by it.
         int below = _childrenRow;
-        _spinner.Y = Pos.AnchorEnd(1 + below);
-        _state.Y = Pos.AnchorEnd(1 + below);
+        int status = _statusRows + below;
+        _spinner.Y = Pos.AnchorEnd(status);
+        _state.Y = Pos.AnchorEnd(status);
         _info.Y = Pos.AnchorEnd(1 + below);
         _balance.Y = Pos.AnchorEnd(1 + below);
         _agentName.Y = Pos.AnchorEnd(1 + below);
         _modelName.Y = Pos.AnchorEnd(1 + below);
-        _inputFrame.Y = Pos.AnchorEnd(lines + 2 + below);
+        _inputFrame.Y = Pos.AnchorEnd(lines + 1 + status);
         _inputFrame.Height = lines + 1;
-        _transcript.Height = Dim.Fill(lines + 2 + below);
-        _completions.Y = Pos.AnchorEnd(lines + 2 + below + Math.Min(_completionItems.Count, 8));
+        _transcript.Height = Dim.Fill(lines + 1 + status);
+        _completions.Y = Pos.AnchorEnd(lines + 1 + status + Math.Min(_completionItems.Count, 8));
         _transcript.Changed();
     }
 

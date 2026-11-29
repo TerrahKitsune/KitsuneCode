@@ -502,6 +502,20 @@ public class ChatWindowTests
         });
     }
 
+    [Fact]
+    public void A_state_that_does_not_fit_beside_the_model_takes_a_row_of_its_own_above_it()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            await Until(app, () => window.StatusRows is var r && r.State == r.Info, "one status row");
+            await OnUi(app, () => window.Width = 30);
+            await Until(app, () => window.StatusRows is var r && r.State == r.Info - 1, "the state above the model");
+            await OnUi(app, () => window.Width = Terminal.Gui.ViewBase.Dim.Fill());
+            await Until(app, () => window.StatusRows is var r && r.State == r.Info, "one status row again");
+        });
+    }
+
     sealed class NoLauncher : KitsuneCode.Core.Sessions.IChildLauncher
     {
         public Task<string> StartAsync(KitsuneCode.Core.Sessions.ChildStart start, CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -614,6 +628,18 @@ public class ChatWindowTests
         {
             await Type(app, "/model llama/local");
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Model: llama/local. Sees images: yes (server)."), "the model line");
+        });
+    }
+
+    [Fact]
+    public void Model_reads_the_provider_files_again_so_a_hand_edit_applies()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            SessionHarness.AddModel(h.Paths, "added", """{ "id": "added" }""");
+            await Type(app, "/model llama/added");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Model: llama/added.")), "the model line");
         });
     }
 
