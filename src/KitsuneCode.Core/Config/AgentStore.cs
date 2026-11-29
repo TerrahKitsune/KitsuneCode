@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
+using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Core.Config;
 
@@ -12,7 +12,7 @@ public sealed class AgentStoreException(string message) : Exception(message);
 /// from an existing one. kc writes only a <c>.json</c> file (indented); a <c>.jsonc</c> file, or a <c>.json</c> with comments, is the
 /// user's and every change to it is refused (a copy of one is a new <c>.json</c>, without the comments).
 /// </summary>
-public static partial class AgentStore
+public static class AgentStore
 {
     /// <summary>Why kc won't write the file, or null when it will.</summary>
     public static string? Refusal(string agentFile)
@@ -45,13 +45,15 @@ public static partial class AgentStore
     {
         if (name.Length == 0) return "A new agent needs a name.";
         // This also keeps out anything AgentFile.IsPath would take for a path.
-        if (!NamePattern().IsMatch(name)) return "An agent's name is letters, digits, - and _.";
+        if (!ProviderStore.IsValidName(name)) return $"An agent's name is {ProviderStore.NameRule}.";
         if (config.Agents.Keys.FirstOrDefault(k => k.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } taken)
             return $"There is an agent named '{taken}' already.";
         // The loader refuses two files with one stem, which would stop the whole config loading.
-        if (new[] { ".json", ".jsonc" }.Select(e => Path.Combine(config.Paths.AgentsDir, name + e)).FirstOrDefault(File.Exists) is { } file)
-            return $"{Path.GetFileName(file)} exists already in the agents folder.";
-        return null;
+        try
+        {
+            return KitsunePaths.Existing(config.Paths.AgentsDir, name) is { } file ? $"{Path.GetFileName(file)} exists already in the agents folder." : null;
+        }
+        catch (ConfigException e) { return e.Message; }
     }
 
     /// <summary>
@@ -69,8 +71,7 @@ public static partial class AgentStore
         root["name"] = newName;
         if (color is null) root.Remove("color");
         else root["color"] = color;
-        string sourceFolder = Path.GetDirectoryName(Path.GetFullPath(sourceFile))!;
-        if (!SameFolder(sourceFolder, config.Paths.AgentsDir)) AgentFile.Rebase(root, sourceFolder);
+        if (!ToolPaths.IsInside(sourceFile, config.Paths.AgentsDir)) AgentFile.Rebase(root, Path.GetDirectoryName(Path.GetFullPath(sourceFile))!);
 
         Directory.CreateDirectory(config.Paths.AgentsDir);
         string file = Path.Combine(config.Paths.AgentsDir, newName + ".json");
@@ -80,11 +81,5 @@ public static partial class AgentStore
 
     /// <summary>Whether copying the agent loses comments: its file is <c>.jsonc</c> or a <c>.json</c> with comments.</summary>
     public static bool CopyLosesComments(string agentFile) =>
-        agentFile.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) || ProviderStore.HasComments(File.ReadAllText(agentFile));
-
-    static bool SameFolder(string a, string b) =>
-        Path.GetFullPath(a).TrimEnd('\\', '/').Equals(Path.GetFullPath(b).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
-
-    [GeneratedRegex("^[A-Za-z0-9_-]+$")]
-    private static partial Regex NamePattern();
+        agentFile.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) || (File.Exists(agentFile) && ProviderStore.HasComments(File.ReadAllText(agentFile)));
 }

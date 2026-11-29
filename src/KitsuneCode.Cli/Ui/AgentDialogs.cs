@@ -80,8 +80,8 @@ sealed class AgentDialogs(IApplication app, Func<LoadedConfig> config, AgentSess
     /// <summary>The new agent's colour, or null for none; false when cancelled. Random is chosen when the list opens, so its row shows it.</summary>
     bool PickColor(string agentName, out string? color)
     {
-        string random = AgentColors.Pick(config().Agents.Values.Select(a => a.Color), Random.Shared);
-        List<(string Text, string? Hex)> rows = [($"Random ({random})", random), .. AgentColors.Palette.Select(c => (c, (string?)c)), (TypeHex, null), ("None (no colour)", null)];
+        string random = AgentColor.Pick(config().Agents.Values.Select(a => a.Color), Random.Shared);
+        List<(string Text, string? Hex)> rows = [($"Random ({random})", random), .. AgentColor.Palette.Select(c => (c, (string?)c)), (TypeHex, null), ("None (no colour)", null)];
         color = null;
         var pick = Dialogs.Pick(app, $"Colour of {agentName}", "Enter picks · Esc cancels (nothing is written)", [.. rows.Select(r => r.Text)],
             colors: [.. rows.Select(r => Ink(r.Hex))]);

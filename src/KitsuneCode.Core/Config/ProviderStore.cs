@@ -51,7 +51,7 @@ public sealed partial class ProviderStore(KitsunePaths paths)
 
     public void AddProvider(string name, ProviderType type, string baseUrl, string? keyReference, string? pastedKey)
     {
-        if (!NamePattern().IsMatch(name)) throw new ProviderStoreException("A provider's name is letters, digits, - and _.");
+        if (!IsValidName(name)) throw new ProviderStoreException($"A provider's name is {NameRule}.");
         if (KitsunePaths.Existing(paths.ProvidersDir, name) is { } existing) throw new ProviderStoreException($"{Path.GetFileName(existing)} exists already.");
         if (type == ProviderType.DeepSeek && !string.IsNullOrWhiteSpace(baseUrl)) throw new ProviderStoreException($"A deepseek provider has a fixed address ({ProviderConfig.DeepSeekAddress}); it takes no base URL.");
         if (type == ProviderType.DeepSeek && string.IsNullOrWhiteSpace(keyReference) && string.IsNullOrWhiteSpace(pastedKey)) throw new ProviderStoreException("A deepseek provider needs an API key.");
@@ -172,6 +172,11 @@ public sealed partial class ProviderStore(KitsunePaths paths)
     static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     internal static void Write(string file, JsonObject root) => AtomicFile.WriteAllText(file, root.ToJsonString(Indented) + "\n");
+
+    /// <summary>What a provider's or a new agent's name may hold; it also keeps out anything that could be read as a path.</summary>
+    internal const string NameRule = "letters, digits, - and _";
+
+    internal static bool IsValidName(string name) => NamePattern().IsMatch(name);
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]+$")]
     private static partial Regex NamePattern();

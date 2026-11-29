@@ -209,6 +209,7 @@ public class AgentDialogsTests
         Assert.Null(picked);
         Assert.Contains("\"glob\": \"ask\"", File.ReadAllText(file));
     }
+
     static TextField? Field(IApplication app) => Top(app)?.SubViews.OfType<TextField>().FirstOrDefault();
 
     static int SelectedRow(IApplication app) => Top(app)?.SubViews.OfType<ListView>().FirstOrDefault()?.SelectedItem ?? -1;
@@ -261,7 +262,7 @@ public class AgentDialogsTests
                 var rows = Rows(app);
                 Assert.Equal(0, SelectedRow(app));
                 Assert.StartsWith("Random (#", rows[0]);
-                Assert.Equal([.. AgentColors.Palette, "Type a hex…", "None (no colour)"], rows.Skip(1));
+                Assert.Equal([.. AgentColor.Palette, "Type a hex…", "None (no colour)"], rows.Skip(1));
                 Press(app, Key.Enter);
             }),
             (() => Top(app)?.Title == "Tools of review", () => Press(app, Key.Esc)),
@@ -275,7 +276,7 @@ public class AgentDialogsTests
         Assert.Empty(said);
         Assert.True(File.Exists(Path.Combine(h.Paths.AgentsDir, "review.json")));
         var review = config().Agent("review");
-        Assert.Contains(review.Color, AgentColors.Palette);
+        Assert.Contains(review.Color, AgentColor.Palette);
         Assert.DoesNotContain(review.Color, used, StringComparer.OrdinalIgnoreCase);
         Assert.Equal(config().Agent("plan").Description, review.Description);
     }
@@ -336,5 +337,4 @@ public class AgentDialogsTests
         Assert.Empty(said);
         Assert.Equal(before, Directory.GetFiles(h.Paths.AgentsDir).Order());
     }
-
 }

@@ -15,7 +15,9 @@ public class AgentStoreTests
         }
         """;
 
-    static AgentConfig Load(TempDir dir) => ConfigLoader.Load(new KitsunePaths(dir.Path)).Agent("build");
+    static LoadedConfig Config(TempDir dir) => ConfigLoader.Load(new KitsunePaths(dir.Path));
+
+    static AgentConfig Load(TempDir dir) => Config(dir).Agent("build");
 
     [Fact]
     public void Setting_changing_and_removing_entries_loads_back()
@@ -97,7 +99,6 @@ public class AgentStoreTests
             Assert.Equal(content, File.ReadAllText(file));
         }
     }
-    static LoadedConfig Config(TempDir dir) => ConfigLoader.Load(new KitsunePaths(dir.Path));
 
     [Fact]
     public void A_copy_keeps_every_key_as_written_and_changes_only_the_name_and_colour()
@@ -233,5 +234,17 @@ public class AgentStoreTests
         config.Agent("build").File = null;
 
         Assert.Equal("The agent build has no file to copy.", Assert.Throws<AgentStoreException>(() => AgentStore.Copy(config, "build", "copy", null)).Message);
+    }
+
+    [Fact]
+    public void An_agent_whose_file_was_deleted_since_loading_loses_no_comments_and_its_copy_fails_as_a_file_error()
+    {
+        using var dir = new TempDir();
+        string file = dir.File("agents/build.json", """{ "name": "build" }""");
+        var config = Config(dir);
+        File.Delete(file);
+
+        Assert.False(AgentStore.CopyLosesComments(file));
+        Assert.Throws<FileNotFoundException>(() => AgentStore.Copy(config, "build", "copy", null));
     }
 }
