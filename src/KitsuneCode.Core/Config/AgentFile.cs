@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace KitsuneCode.Core.Config;
@@ -29,6 +31,7 @@ public static partial class AgentFile
     }
 
     /// <summary>Makes the agent's relative file paths absolute: prompt files, skills folders, and script paths in hook commands that name an existing file.</summary>
+    /// <remarks>The JSON overload below follows the same keys; a path added here is added there.</remarks>
     static void Rebase(AgentConfig agent, string folder)
     {
         agent.SystemPromptFile = Rooted(agent.SystemPromptFile, folder);
@@ -36,6 +39,31 @@ public static partial class AgentFile
         foreach (var skills in agent.Skills) skills.Folder = Rooted(skills.Folder, folder)!;
         foreach (var hooks in agent.Hooks.Values)
             foreach (var hook in hooks) hook.Command = RebaseCommand(hook.Command, folder);
+    }
+
+    /// <summary>
+    /// The same as <see cref="Rebase(AgentConfig, string)"/>, on the file's JSON: a copy of an agent file written to another folder then
+    /// finds what the original found. Every other key is left as it was.
+    /// </summary>
+    internal static void Rebase(JsonObject agent, string folder)
+    {
+        RebaseString(agent, "systemPromptFile", path => Rooted(path, folder)!);
+        if (agent["compaction"] is JsonObject compaction) RebaseString(compaction, "promptFile", path => Rooted(path, folder)!);
+        if (agent["skills"] is JsonArray skills)
+            for (int i = 0; i < skills.Count; i++)
+            {
+                if (skills[i] is JsonObject source) RebaseString(source, "folder", path => Rooted(path, folder)!);
+                else if (skills[i]?.GetValueKind() == JsonValueKind.String) skills[i] = Rooted(skills[i]!.GetValue<string>(), folder);
+            }
+        if (agent["hooks"] is JsonObject hooks)
+            foreach (var (_, list) in hooks)
+                foreach (var hook in (list as JsonArray ?? []).OfType<JsonObject>())
+                    RebaseString(hook, "command", command => RebaseCommand(command, folder));
+    }
+
+    static void RebaseString(JsonObject parent, string key, Func<string, string> rebase)
+    {
+        if (parent[key]?.GetValueKind() == JsonValueKind.String) parent[key] = rebase(parent[key]!.GetValue<string>());
     }
 
     static string? Rooted(string? path, string folder)
