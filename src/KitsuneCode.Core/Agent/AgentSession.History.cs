@@ -7,6 +7,9 @@ namespace KitsuneCode.Core.Agent;
 /// <summary>A turn taken back by <c>/undo</c>: the prompt to put back in the input box, and the files its tools changed.</summary>
 public sealed record UndoneTurn(string Prompt, IReadOnlyList<string> ChangedFiles);
 
+/// <summary>The turn <c>/undo</c> would take back, for its confirmation: the prompt, and the messages that go with it, the prompt included (0 for a prompt that was never stored).</summary>
+public sealed record TurnToUndo(string Prompt, int MessageCount);
+
 public sealed partial class AgentSession
 {
     static readonly string[] FileChangingTools = ["write", "edit"];
@@ -44,6 +47,7 @@ public sealed partial class AgentSession
     {
         _services.Store.DeleteMessagesFrom(Id, 0);
         lock (_messagesLock) _messages.Clear();
+        _unstoredPrompt = null;
         LastUsage = null;
         HookContext = null;
         _titleAttempted = true;
@@ -53,12 +57,35 @@ public sealed partial class AgentSession
     }
 
     /// <summary>
+    /// The prompt of the last run when that run ended before storing it (the provider was offline, the run failed or was
+    /// cancelled early). The user saw it sent, so <c>/undo</c> takes it back before any stored turn.
+    /// </summary>
+    string? _unstoredPrompt;
+
+    /// <summary>What <see cref="UndoLastTurn"/> would take back, without taking it: the prompt and how many messages go, the prompt included. Null when there is no turn.</summary>
+    public TurnToUndo? LastTurn()
+    {
+        if (_unstoredPrompt is { } unstored) return new TurnToUndo(unstored, 0);
+        var prompt = LastPrompt();
+        return prompt is null ? null : new TurnToUndo(prompt.Text, _messages.Count - _messages.IndexOf(prompt));
+    }
+
+    Message? LastPrompt() => _messages.LastOrDefault(m => m.Role == Role.User && !m.Synthetic);
+
+    /// <summary>
     /// Deletes the last user message and everything after it (<c>/undo</c>). Null when there is no turn to take back.
-    /// Files the turn changed are not reverted; their paths are returned so the user can check them.
+    /// Files the turn changed are not reverted; their paths are returned so the user can check them. A prompt the last
+    /// run never stored is taken back first, and deletes nothing.
     /// </summary>
     public UndoneTurn? UndoLastTurn()
     {
-        var prompt = _messages.LastOrDefault(m => m.Role == Role.User && !m.Synthetic);
+        if (_unstoredPrompt is { } unstored)
+        {
+            _unstoredPrompt = null;
+            Log.Write("undid a prompt that was never stored");
+            return new UndoneTurn(unstored, []);
+        }
+        var prompt = LastPrompt();
         if (prompt is null) return null;
         int index = _messages.IndexOf(prompt);
         var removed = _messages.Skip(index).ToList();

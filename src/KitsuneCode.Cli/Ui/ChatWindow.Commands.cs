@@ -24,6 +24,7 @@ sealed partial class ChatWindow
         new("/new", "new session in this folder"),
         new("/clear", "empty this session (asks first), keeping its id and title"),
         new("/undo", "take back the last prompt and its turn; the prompt returns to the input box"),
+        new("/continue", "carry on a turn that stopped (a dropped connection, a crash) without sending a message"),
         new("/cd", "change the session's working folder: /cd <folder>; alone shows the current one"),
         new("/sessions", "this folder's sessions: open, delete, move"),
         new("/projects", "all folders with sessions, missing ones marked"),
@@ -74,6 +75,7 @@ sealed partial class ChatWindow
                 case "/new": NewSession(); break;
                 case "/clear": ClearSession(); break;
                 case "/undo": Undo(); break;
+                case "/continue": Continue(); break;
                 case "/cd": ChangeFolder(arg); break;
                 case "/sessions": ShowSessions(_host.Session!.WorkingFolder); break;
                 case "/projects": ShowProjects(); break;
@@ -111,12 +113,46 @@ sealed partial class ChatWindow
     void Undo()
     {
         if (RefuseWhileRunning()) return;
-        if (_host.Session!.UndoLastTurn() is not { } undone) { Notice("Nothing to undo."); return; }
+        var session = _host.Session!;
+        if (session.LastTurn() is not { } turn) { Notice("Nothing to undo."); return; }
+        string question = turn.MessageCount switch
+        {
+            0 => "Go back to this prompt? It was never stored, so no messages are removed.",
+            1 => "Go back to this prompt, removing 1 message?",
+            _ => $"Go back to this prompt, removing {turn.MessageCount} messages?",
+        };
+        if (!Dialogs.Confirm(_app, "Undo", $"{question}\n\n{PromptExcerpt(turn.Prompt)}", "Undo")) return;
+        var undone = session.UndoLastTurn()!;
         ShowSession();
         _input.Text = undone.Prompt;
         _input.CaretOffset = _input.Text.Length;
         string files = undone.ChangedFiles.Count == 0 ? "" : $" Files it changed with write/edit: {string.Join(", ", undone.ChangedFiles)}.";
         Notice($"Undid the last turn; its prompt is back in the input box. File changes are not reverted.{files}");
+    }
+
+    void Continue()
+    {
+        if (RefuseWhileRunning()) return;
+        var session = _host.Session!;
+        if (session.FolderMissing)
+        {
+            _refused = true;
+            OfferMove(session);
+            return;
+        }
+        _host.Controller!.Execute(new ContinueRun());
+        SetWorking(true, "Working…");
+        Watch(_host.Controller.CurrentRun!);
+    }
+
+    /// <summary>Enough of a prompt to recognise it: its first lines, clipped.</summary>
+    static string PromptExcerpt(string prompt)
+    {
+        const int MaxLines = 5, MaxChars = 400;
+        string text = prompt.Replace("\r\n", "\n").Trim();
+        string excerpt = string.Join('\n', text.Split('\n').Take(MaxLines));
+        if (excerpt.Length > MaxChars) excerpt = excerpt[..MaxChars];
+        return excerpt.Length < text.Length ? excerpt + " …" : excerpt;
     }
 
     bool RefuseWhileRunning()

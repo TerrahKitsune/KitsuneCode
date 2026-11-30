@@ -377,7 +377,7 @@ public class ChatWindowTests
     }
 
     [Fact]
-    public void Undo_takes_back_the_last_turn_and_returns_its_prompt_to_the_input_box()
+    public void Undo_asks_first_naming_the_prompt_and_the_messages_then_returns_the_prompt_to_the_input_box()
     {
         using var h = new SessionHarness();
         h.Provider.Text("first answer").Text("second answer");
@@ -388,18 +388,47 @@ public class ChatWindowTests
             await Type(app, "second prompt");
             await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer) == 2, "the second answer");
 
-            await Type(app, "/undo");
-            await Until(app, () => window.Input.Text == "second prompt", "the prompt back in the input box");
-            Assert.Equal(1, window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer));
-            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "second prompt");
-            Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString().StartsWith("Undid the last turn") && b.Body.ToString().Contains("not reverted"));
+            int Answers() => window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer);
+            void Retype(string text) { window.Input.Text = text; Press(app, Key.Enter); }
+            await RunSteps(app,
+                On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/undo"))),
+                // Declined: nothing is taken back.
+                On(() => DialogTitled(app, "Undo"), () =>
+                {
+                    Expect(DialogShows(app, "second prompt") && DialogShows(app, "removing 2 messages"), "the prompt and the count in the confirmation");
+                    Press(app, Key.Esc);
+                }),
+                On(() => app.TopRunnableView is not Dialog, () => { Expect(Answers() == 2, "nothing undone"); Press(app, Typed("/undo")); }),
+                // The confirmation's focus starts on Cancel, so the answer is moved to Undo first.
+                On(() => DialogTitled(app, "Undo"), () => Press(app, Key.CursorLeft, Key.Enter)),
+                On(() => app.TopRunnableView is not Dialog && window.Input.Text == "second prompt", () =>
+                {
+                    Expect(Answers() == 1, "one answer left");
+                    Expect(!window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Body.ToString() == "second prompt"), "the prompt gone from the transcript");
+                    Expect(window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Undid the last turn") && b.Body.ToString().Contains("not reverted")), "the notice");
+                    Retype("/undo");
+                }),
+                On(() => DialogTitled(app, "Undo"), () => { Expect(DialogShows(app, "first prompt"), "the first prompt in the confirmation"); Press(app, Key.CursorLeft, Key.Enter); }),
+                On(() => app.TopRunnableView is not Dialog && window.Input.Text == "first prompt", () => Retype("/undo")),
+                On(() => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Nothing to undo."), () => Expect(app.TopRunnableView is not Dialog, "no confirmation with nothing to undo")));
+        });
+    }
 
-            await OnUi(app, () => window.Input.Text = "/undo");
-            await OnUi(app, () => app.InjectKey(Key.Enter));
-            await Until(app, () => window.Input.Text == "first prompt", "the first prompt back");
-            await OnUi(app, () => window.Input.Text = "/undo");
-            await OnUi(app, () => app.InjectKey(Key.Enter));
-            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Nothing to undo."), "the nothing-to-undo notice");
+    [Fact]
+    public void Continue_carries_on_a_failed_turn_without_a_new_prompt_and_refuses_once_it_is_answered()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Fail(new ProviderException(ProviderErrorKind.Auth, "dropped")).Text("the answer");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "question");
+            await Until(app, () => window.State == "Failed", "the failed turn");
+            await Type(app, "/continue");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer && b.Body.ToString() == "the answer"), "the answer");
+            Assert.Equal(["question"], window.Transcript.Blocks.Where(b => b.Kind == BlockKind.User).Select(b => b.Body.ToString()));
+
+            await Type(app, "/continue");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Nothing to continue")), "the refusal");
         });
     }
 
@@ -743,6 +772,9 @@ public class ChatWindowTests
 
     static bool DialogTitled(IApplication app, string title) => app.TopRunnableView is Dialog dialog && dialog.Title.StartsWith(title);
 
+    static bool DialogShows(IApplication app, string text) =>
+        app.TopRunnableView is Dialog dialog && (dialog.Text.Contains(text) || dialog.SubViews.Any(v => v.Text.Contains(text)));
+
     [Fact]
     public void Switching_models_waits_for_the_servers_levels_before_it_asks_for_one()
     {
@@ -905,7 +937,7 @@ public class ChatWindowTests
         {
             await Type(app, "/co", enter: false);
             await OnUi(app, () => app.InjectKey(Key.Tab));
-            await Until(app, () => window.Input.Text is "/compact " or "/collapse " or "/copy ", "tab completion");
+            await Until(app, () => window.Input.Text is "/continue " or "/compact " or "/collapse " or "/copy ", "tab completion");
         });
     }
 

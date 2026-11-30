@@ -1,4 +1,5 @@
 using System.Text.Json;
+using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Tools;
 
 namespace KitsuneCode.Tests.Agent;
@@ -68,6 +69,8 @@ public class HistoryTests
         var before = h.Provider.Requests[^1].Messages.Select(m => m.Id).ToList();
         int messagesBefore = session.Messages.Count;
 
+        Assert.Equal(new TurnToUndo("two", messagesBefore - 2), session.LastTurn());
+        Assert.Equal(messagesBefore, session.Messages.Count);
         var undone = session.UndoLastTurn();
 
         Assert.Equal("two", undone!.Prompt);
@@ -95,8 +98,35 @@ public class HistoryTests
         Assert.Equal("second", session.UndoLastTurn()!.Prompt);
         Assert.Equal("first", session.UndoLastTurn()!.Prompt);
         Assert.Empty(session.Messages);
+        Assert.Null(session.LastTurn());
         Assert.Null(session.UndoLastTurn());
         Assert.True(h.Store.GetSession(session.Id)!.Started);
+    }
+
+    [Fact]
+    public async Task Undo_takes_back_a_prompt_the_last_run_never_stored_before_the_stored_turn()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("a").Text("c");
+        using var session = h.NewSession();
+        await session.RunAsync("first", CancellationToken.None);
+        string away = h.Folder + "-away";
+        Directory.Move(h.Folder, away);
+        try { await session.RunAsync("second", CancellationToken.None); }
+        finally { Directory.Move(away, h.Folder); }
+
+        Assert.Equal(new TurnToUndo("second", 0), session.LastTurn());
+        var undone = session.UndoLastTurn();
+        Assert.Equal("second", undone!.Prompt);
+        Assert.Empty(undone.ChangedFiles);
+        Assert.Equal(["first", "a"], session.Messages.Select(m => m.Text));
+        Assert.Equal(new TurnToUndo("first", 2), session.LastTurn());
+
+        Directory.Move(h.Folder, away);
+        try { await session.RunAsync("lost", CancellationToken.None); }
+        finally { Directory.Move(away, h.Folder); }
+        await session.RunAsync("third", CancellationToken.None);
+        Assert.Equal(new TurnToUndo("third", 2), session.LastTurn());
     }
 
     [Fact]

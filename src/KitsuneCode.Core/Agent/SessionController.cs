@@ -5,6 +5,9 @@ public abstract record SessionCommand;
 
 public sealed record SendMessage(string Text, IReadOnlyList<Tools.ToolImage>? Images = null) : SessionCommand;
 
+/// <summary>Runs on the history as it is, adding no message (<c>/continue</c>), when the model still owes a reply.</summary>
+public sealed record ContinueRun : SessionCommand;
+
 public sealed record CancelRun : SessionCommand;
 
 public sealed record SwitchAgent(string Name) : SessionCommand;
@@ -41,7 +44,7 @@ public sealed class SessionController(AgentSession session)
         CurrentRun = Task.Run(() => work(token));
     }
 
-    /// <summary>Applies a command. <see cref="SendMessage"/> starts a run, which is then <see cref="CurrentRun"/>.</summary>
+    /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="ContinueRun"/> and <see cref="CompactNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
     public void Execute(SessionCommand command)
     {
         switch (command)
@@ -49,6 +52,13 @@ public sealed class SessionController(AgentSession session)
             case SendMessage send:
                 // Off the caller's thread: a run starts with hooks and MCP connections that would block a UI.
                 Start(token => Session.RunAsync(send.Text, token, images: send.Images));
+                return;
+            case ContinueRun:
+                if (!Session.CanContinue)
+                    throw new SessionException(Session.Context().LastOrDefault()?.Finish == "length"
+                        ? "The last reply stopped at the output limit, so the model owes nothing more: send a prompt to have it go on."
+                        : "Nothing to continue: the model has answered. Send a prompt.");
+                Start(Session.ContinueAsync);
                 return;
             case CompactNow:
                 Start(async token =>

@@ -444,10 +444,25 @@ public sealed partial class AgentSession : IDisposable
         finally { _runInProgress = false; _runTotals = null; _runLimits = null; }
     }
 
-    /// <summary>True while <see cref="RunAsync"/> is running: a compaction then is mid-turn and the model is told to carry on.</summary>
+    /// <summary>
+    /// Runs the loop on the history as it is, adding no message (<c>/continue</c>): for a turn that stopped (a dropped
+    /// connection, a crash) while the model still owed a reply. See <see cref="CanContinue"/>.
+    /// </summary>
+    public async Task<RunResult> ContinueAsync(CancellationToken cancellationToken)
+    {
+        _runInProgress = true;
+        try { return await RunCoreAsync(null, cancellationToken, false, null, null, null); }
+        finally { _runInProgress = false; _runTotals = null; _runLimits = null; }
+    }
+
+    /// <summary>Whether the model owes a reply: what it sees ends with a user message or with tool results, not with an answer.</summary>
+    public bool CanContinue => Context().LastOrDefault() is { } last && (last.Role == Role.User || last.ToolCalls.Any());
+
+    /// <summary>True while a run is going (a prompt, a continue or a sub-agent task): a compaction then is mid-turn and the model is told to carry on.</summary>
     bool _runInProgress;
 
-    async Task<RunResult> RunCoreAsync(string prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images, Totals? parentTotals)
+    /// <summary>A null <paramref name="prompt"/> continues the history as it is (<see cref="ContinueAsync"/>).</summary>
+    async Task<RunResult> RunCoreAsync(string? prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images, Totals? parentTotals)
     {
         await LoadedModelLookup;
         if (IsSingle) await FollowServerAsync();
@@ -461,6 +476,7 @@ public sealed partial class AgentSession : IDisposable
         var token = wallClock.Token;
         string finish = "stop";
         int stopContinues = 0;
+        bool promptStored = false;
         if (FolderMissing)
         {
             _sink.Emit(new RunError($"The session's folder {WorkingFolder} no longer exists. Move the session to another folder before running it (kc sessions move {Id} <folder>).", false));
@@ -491,7 +507,11 @@ public sealed partial class AgentSession : IDisposable
             if (_starting is { } starting) await starting.WaitAsync(token);
             await _tools.PrepareAsync(token);
             if (!synthetic) _outputLimitRetries = 0;
-            AddUserMessage(prompt, synthetic, images);
+            if (prompt is not null)
+            {
+                AddUserMessage(prompt, synthetic, images);
+                promptStored = true;
+            }
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -587,6 +607,7 @@ public sealed partial class AgentSession : IDisposable
         {
             ReportProgress(totals, done: true);
             CloseQueue();
+            if (prompt is not null && !promptStored && !synthetic) _unstoredPrompt = prompt;
             if (reason == "cancelled") _dropQueuedAtNextRun = true;
             var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
             _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
@@ -711,6 +732,7 @@ public sealed partial class AgentSession : IDisposable
         _services.Store.AppendMessage(message);
         lock (_messagesLock) _messages.Add(message);
         _pendingChars += text.Length;
+        if (!synthetic) _unstoredPrompt = null;
     }
 
     static string TitleFrom(string prompt)

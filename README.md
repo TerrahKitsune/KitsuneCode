@@ -107,6 +107,7 @@ Type a prompt and press Enter. Typing `/` lists the commands; the ones you will 
 | `/providers` | Manage providers and models |
 | `/mcp` | Manage MCP servers: connect, disconnect, enable or disable tools, add, remove |
 | `/compact`, `/clear`, `/undo` | Shrink, empty or step back the session |
+| `/continue` | Carry on a turn that stopped (a dropped connection, a crash) without typing "continue" |
 | `/cd` | Change the session's working folder |
 | `/exit` | Quit |
 
