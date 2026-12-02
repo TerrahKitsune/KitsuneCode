@@ -63,6 +63,37 @@ public sealed partial class AgentSession
     /// </summary>
     public Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken) => CompactAsync(trigger, cancellationToken, null);
 
+    /// <summary>
+    /// Compacts now as a run of its own (<c>/compact</c>): it ends with a done event, as a turn does, so whoever waits for the
+    /// session sees it end. It finishes as <c>compacted</c>, <c>nothing</c> (the history is left as it is), <c>cancelled</c> or <c>error</c>.
+    /// </summary>
+    public async Task<RunResult> CompactRunAsync(CancellationToken cancellationToken)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            bool compacted = await CompactAsync("manual", cancellationToken);
+            return Done(compacted ? "compacted" : "nothing", ExitCode.Ok, compacted ? 1 : 0);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return Done("cancelled", ExitCode.Cancelled, 0);
+        }
+        catch (ProviderException e)
+        {
+            Log.Write($"provider error ({e.Kind})", e);
+            _sink.Emit(new RunError(e.Message, false));
+            return Done("error", ExitCode.Failure, 1);
+        }
+
+        RunResult Done(string finish, int exit, int steps)
+        {
+            var result = new RunResult(finish, exit, new RunTotals(steps, 0, 0, 0, 0, null, watch.ElapsedMilliseconds));
+            _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
+            return result;
+        }
+    }
+
     private static bool IsCompaction(Message m) => m.Parts.Any(p => p is CompactionPart);
 
     /// <summary>

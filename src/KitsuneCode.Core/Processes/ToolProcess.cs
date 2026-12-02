@@ -1,7 +1,7 @@
 namespace KitsuneCode.Core.Processes;
 
 /// <summary>
-/// The environment of a process a tool, hook or MCP server starts: the variables the agent removes are gone, and the process is marked, so a <c>kc</c> it runs knows it is not the user and refuses to answer prompts or switch the session.
+/// The environment of a process a tool, hook or MCP server starts: the variables the agent removes are gone, and the process is marked, so a <c>kc</c> it runs knows it is not the user and refuses to answer prompts or change the session.
 /// </summary>
 public static class ToolProcess
 {

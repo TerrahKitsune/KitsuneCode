@@ -754,10 +754,10 @@ internal sealed partial class ChatWindow : Window
     }
 
     /// <summary>
-    /// Clears the working state when a run ends without its own done event (a compaction, a fault), and disarms Esc so
+    /// Clears the working state when a run ends without its own done event (a fault), and disarms Esc so
     /// a warning never carries into the next run.
     /// </summary>
-    private void Watch(Task<RunResult> run, bool needsState = false)
+    private void Watch(Task<RunResult> run)
     {
         _ = run.ContinueWith(
             finished => _app.Invoke(() =>
@@ -767,10 +767,6 @@ internal sealed partial class ChatWindow : Window
                 {
                     SetWorking(false, "Failed");
                     Notice($"The run failed: {finished.Exception!.GetBaseException().Message}", error: true);
-                }
-                else if (needsState)
-                {
-                    SetWorking(false, finished.Result.Finish == "cancelled" ? "Cancelled" : "Ready");
                 }
                 ContinueQueued(finished);
                 UpdateInfo();

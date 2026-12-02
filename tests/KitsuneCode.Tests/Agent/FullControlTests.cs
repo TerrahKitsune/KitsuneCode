@@ -5,6 +5,7 @@ using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.BuiltIn;
 using ModelContextProtocol.Protocol;
@@ -277,7 +278,7 @@ public class FullControlTests
         f.Controller.Execute(new SendMessage("go"));
         await gate.Entered.Task.WaitAsync(Patience, Token);
         var refused = await Assert.ThrowsAsync<SessionException>(() => f.Control.SwitchAsync(f.Id, ControlTarget.SwitchAgent, "build", Token));
-        Assert.Equal(ControlTarget.Switching, refused.Message);
+        Assert.Equal(ConsoleCommands.RunInProgress, refused.Message);
         Assert.Equal("plan", f.Session.Agent.Name);
         gate.Release.SetResult();
         await f.FinishRunAsync();
@@ -350,6 +351,88 @@ public class FullControlTests
     }
 
     [Fact]
+    public async Task An_interactive_run_carries_out_console_commands_itself_and_starts_a_continue_as_its_own_turn()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Fail(new ProviderException(ProviderErrorKind.Auth, "offline")).Text("carried on");
+        var events = new EventBroadcaster(h.Sink);
+        using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        var run = new InteractiveRun(session, events, new PendingInput(), new RunLimits(), null);
+        var running = run.RunAsync(string.Empty, "startup");
+        var control = new SessionControl(h.Paths, h.Store);
+        await Wait.UntilAsync(async () => await ReachableAsync(control, session.Id), Token);
+
+        var titled = await control.CommandAsync(session.Id, "title", "Headless", Token);
+        Assert.Equal(("Headless", "Renamed the session to \"Headless\"."), (titled.Status.Title, titled.Result.Text));
+        var nothing = await Assert.ThrowsAsync<SessionException>(() => control.CommandAsync(session.Id, "continue", string.Empty, Token));
+        Assert.StartsWith("Nothing to continue", nothing.Message);
+
+        var failed = await control.SendAndWaitAsync(session.Id, "one", null, Token);
+        Assert.Equal("error", failed.Done!["finish"]!.GetValue<string>());
+        await control.CommandAsync(session.Id, "continue", string.Empty, Token);
+        var carried = await control.WaitAsync(session.Id, null, Token);
+        Assert.Equal(("carried on", 0), (carried.Answer, carried.ExitCode));
+
+        await control.EndAsync(session.Id, Token);
+        Assert.Equal(0, await running.WaitAsync(Patience, Token));
+    }
+
+    [Fact]
+    public async Task A_compact_command_ends_with_a_done_event_so_a_wait_returns_its_outcome()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("one").Text("two").Fail(new ProviderException(ProviderErrorKind.Auth, "offline")).Text("THE SUMMARY");
+        var events = new EventBroadcaster(h.Sink);
+        using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        var run = new InteractiveRun(session, events, new PendingInput(), new RunLimits(), null);
+        var running = run.RunAsync(string.Empty, "startup");
+        var control = new SessionControl(h.Paths, h.Store);
+        await Wait.UntilAsync(async () => await ReachableAsync(control, session.Id), Token);
+        await control.SendAndWaitAsync(session.Id, "first", null, Token);
+        await control.SendAndWaitAsync(session.Id, "second", null, Token);
+
+        await control.CommandAsync(session.Id, "compact", string.Empty, Token);
+        var failed = await control.WaitAsync(session.Id, null, Token);
+        Assert.Equal(("error", ExitCode.Failure), (failed.Done!["finish"]!.GetValue<string>(), failed.ExitCode));
+
+        await control.CommandAsync(session.Id, "compact", string.Empty, Token);
+        var compacted = await control.WaitAsync(session.Id, null, Token);
+        Assert.Equal(("compacted", ExitCode.Ok), (compacted.Done!["finish"]!.GetValue<string>(), compacted.ExitCode));
+        Assert.Null(compacted.Answer);
+        Assert.Contains(h.Store.Messages(session.Id), m => m.Parts.OfType<Core.Conversation.CompactionPart>().Any());
+
+        await control.EndAsync(session.Id, Token);
+        Assert.Equal(0, await running.WaitAsync(Patience, Token));
+    }
+
+    [Fact]
+    public async Task Console_commands_over_the_pipe_reply_with_status_and_result_and_refuse_during_a_turn()
+    {
+        using var f = new Fixture();
+        var gate = new GateTool();
+        f.Harness.Tools.Add(gate);
+        f.Harness.Provider.Text("first").ToolCall("gate", "{}").Text("done");
+        f.Start();
+        await f.Control.SendAndWaitAsync(f.Id, "one", null, Token);
+
+        var undone = await f.Control.CommandAsync(f.Id, "undo", string.Empty, Token);
+        Assert.Equal("one", undone.Result.Undone!.Prompt);
+        Assert.Empty(undone.Result.Undone.ChangedFiles);
+        Assert.StartsWith("Undid the last turn.", undone.Result.Text);
+        Assert.Equal(0, undone.Status.Messages);
+        var unknown = await Assert.ThrowsAsync<SessionException>(() => f.Control.CommandAsync(f.Id, "nosuch", string.Empty, Token));
+        Assert.Equal("Unknown command nosuch.", unknown.Message);
+
+        f.Controller.Execute(new SendMessage("go"));
+        await gate.Entered.Task.WaitAsync(Patience, Token);
+        var refused = await Assert.ThrowsAsync<SessionException>(() => f.Control.CommandAsync(f.Id, "clear", string.Empty, Token));
+        Assert.Equal(ConsoleCommands.RunInProgress, refused.Message);
+        Assert.Equal("Mid-turn", (await f.Control.CommandAsync(f.Id, "title", "Mid-turn", Token)).Status.Title);
+        gate.Release.SetResult();
+        await f.FinishRunAsync();
+    }
+
+    [Fact]
     public async Task An_interactive_run_ends_by_itself_after_the_idle_timeout()
     {
         using var h = new SessionHarness();
@@ -383,6 +466,55 @@ public class FullControlTests
         Assert.DoesNotContain("\"live\":true", await status.StandardOutput.ReadToEndAsync(Token));
         await kc.WaitForExitAsync(Token).WaitAsync(Patience, Token);
         Assert.Equal(0, kc.ExitCode);
+    }
+
+    [Fact]
+    public async Task Kc_command_runs_a_console_command_of_a_live_session_and_prints_its_result_or_json()
+    {
+        using var dir = new TempDir();
+        using var kc = StartKc(dir.Path, "run", "--cli-interactive");
+        kc.StandardInput.Close();
+        string id = await SessionIdAsync(kc);
+
+        var titled = await RunKcAsync(dir.Path, "command", id, "title", "pipe", "test");
+        Assert.Equal((0, "Renamed the session to \"pipe test\".\n"), (titled.Exit, titled.Output.ReplaceLineEndings("\n")));
+
+        var json = await RunKcAsync(dir.Path, "command", id, "title", "again", "--json");
+        var parsed = JsonNode.Parse(json.Output)!;
+        Assert.Equal(0, json.Exit);
+        Assert.Equal((1, id, "again", "Renamed the session to \"again\"."), (parsed["formatVersion"]!.GetValue<int>(), parsed["id"]!.GetValue<string>(), parsed["status"]!["title"]!.GetValue<string>(), parsed["result"]!.GetValue<string>()));
+        Assert.Null(parsed["undone"]);
+
+        var status = await RunKcAsync(dir.Path, "status", id, "--json");
+        Assert.Equal("again", JsonNode.Parse(status.Output)!["title"]!.GetValue<string>());
+
+        var unknown = await RunKcAsync(dir.Path, "command", id, "nosuch");
+        Assert.Equal(1, unknown.Exit);
+        Assert.Contains("Unknown command nosuch.", unknown.Error);
+
+        var noCommand = await RunKcAsync(dir.Path, "command", id);
+        Assert.Equal(2, noCommand.Exit);
+        Assert.Contains("a command is needed", noCommand.Error);
+
+        var end = await RunKcAsync(dir.Path, "end", id);
+        Assert.Equal(0, end.Exit);
+        await kc.WaitForExitAsync(Token).WaitAsync(Patience, Token);
+
+        var gone = await RunKcAsync(dir.Path, "command", id, "title", "late");
+        Assert.Equal(1, gone.Exit);
+    }
+
+    [Fact]
+    public async Task Kc_command_is_refused_from_a_process_a_tool_started()
+    {
+        using var dir = new TempDir();
+        using var kc = StartKc(dir.Path, ["command", "ses_none", "title", "x"], (KitsuneCode.Core.Processes.ToolProcess.Variable, "1"));
+        kc.StandardInput.Close();
+        string error = await kc.StandardError.ReadToEndAsync(Token);
+        await kc.WaitForExitAsync(Token).WaitAsync(Patience, Token);
+
+        Assert.Equal(1, kc.ExitCode);
+        Assert.Contains("kc command is the user's", error);
     }
 
     [Fact]
@@ -470,7 +602,19 @@ public class FullControlTests
     }
 
     // ---- the real process
-    private static Process StartKc(string home, params string[] args)
+    private static async Task<(int Exit, string Output, string Error)> RunKcAsync(string home, params string[] args)
+    {
+        using var kc = StartKc(home, args);
+        kc.StandardInput.Close();
+        var error = kc.StandardError.ReadToEndAsync(Token);
+        string output = await kc.StandardOutput.ReadToEndAsync(Token).WaitAsync(Patience, Token);
+        await kc.WaitForExitAsync(Token).WaitAsync(Patience, Token);
+        return (kc.ExitCode, output, await error);
+    }
+
+    private static Process StartKc(string home, params string[] args) => StartKc(home, args, environment: null);
+
+    private static Process StartKc(string home, string[] args, (string Name, string Value)? environment)
     {
         var paths = new Core.Config.KitsunePaths(Path.Combine(home, ".config", "kitsunecode"));
         if (!Directory.Exists(paths.ProvidersDir))
@@ -484,6 +628,11 @@ public class FullControlTests
             WorkingDirectory = home,
         };
         KitsuneCode.Tests.KcProcess.Isolate(start, home);
+        if (environment is { } variable)
+        {
+            start.Environment[variable.Name] = variable.Value;
+        }
+
         return Process.Start(start)!;
     }
 

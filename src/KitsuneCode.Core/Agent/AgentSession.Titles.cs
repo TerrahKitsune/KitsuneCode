@@ -20,6 +20,13 @@ public sealed partial class AgentSession
     /// <summary>The title call in flight, or a completed task; for tests and for waiting before exit.</summary>
     public Task TitleTask { get; private set; } = Task.CompletedTask;
 
+    /// <summary>Sets the title the user chose (<c>/title</c>) and stores it. A title call still in flight leaves it alone.</summary>
+    public void Rename(string title)
+    {
+        Info.Title = title;
+        _services.Store.UpdateSession(Info);
+    }
+
     private static string Clip(string text) => text.Length <= TitleClip ? text : text[..TitleClip];
 
     /// <summary>The first line of the model's answer without quotes, markdown marks or a closing full stop, at most 60 characters.</summary>

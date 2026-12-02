@@ -30,6 +30,7 @@ internal static class ControlCommands
           kc answer <id> <pending id> decline | cancel | '{"field":"value"}'     (elicitation; JSON may come from stdin)
           kc answer <id> <pending id> <value per question> | decline            (question: option label, other:<text>, a|b for several)
           kc agent <id> <name> | kc model <id> <provider/key> | kc effort <id> <level>   (between turns)
+          kc command <id> <command> [argument] [--json]                           (a console command of the session: title, undo, compact, ...)
           kc cancel <id> [--json]
           kc end <id> [--json]                                                   (a kc run --cli-interactive session)
           kc events <id>
@@ -49,9 +50,9 @@ internal static class ControlCommands
         try
         {
             var parsed = Parse(args);
-            if (parsed.Command is "answer" or "agent" or "model" or "effort" && ToolProcess.IsToolProcess)
+            if (parsed.Command is "answer" or "agent" or "model" or "effort" or "command" && ToolProcess.IsToolProcess)
             {
-                throw new SessionException($"kc {parsed.Command} is the user's: a process a tool started can't answer prompts or switch the session.");
+                throw new SessionException($"kc {parsed.Command} is the user's: a process a tool started can't answer prompts or change the session.");
             }
 
             using var store = new SqliteSessionStore(paths.Database);
@@ -68,6 +69,7 @@ internal static class ControlCommands
                 "pending" => await PendingAsync(control, Id(parsed), parsed, stdout, token),
                 "answer" => await AnswerAsync(control, Id(parsed), parsed, stdout, token),
                 "agent" or "model" or "effort" => await SwitchAsync(control, Id(parsed), parsed, stdout, token),
+                "command" => await CommandAsync(control, Id(parsed), parsed, stdout, token),
                 "cancel" => await CancelAsync(control, Id(parsed), parsed, stdout, token),
                 "end" => await EndAsync(control, Id(parsed), parsed, stdout, token),
                 "events" => await EventsAsync(control, Id(parsed), stdout, token),
@@ -491,6 +493,34 @@ internal static class ControlCommands
         else
         {
             stdout.WriteLine($"Session {id}: {status.Agent} · {status.Model}{(status.Effort is { } effort ? $" ({effort})" : string.Empty)}.");
+        }
+
+        return ExitCode.Ok;
+    }
+
+    private static async Task<int> CommandAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    {
+        if (parsed.Positionals.Count < 2)
+        {
+            throw new UsageException("a command is needed (kc command --help lists them).");
+        }
+
+        // The argument is everything after the command name, so a title or a skill's text needs no quoting.
+        string argument = string.Join(' ', parsed.Positionals.Skip(2));
+        var (status, result) = await control.CommandAsync(id, parsed.Positionals[1], argument, cancellationToken);
+        if (parsed.Json)
+        {
+            var json = new JsonObject { ["id"] = id, ["status"] = status.ToJson(), ["result"] = result.Text };
+            if (result.Undone is { } undone)
+            {
+                json["undone"] = new JsonObject { ["prompt"] = undone.Prompt, ["changedFiles"] = new JsonArray([.. undone.ChangedFiles.Select(f => (JsonNode)JsonValue.Create(f)!)]) };
+            }
+
+            WriteJson(stdout, json);
+        }
+        else
+        {
+            stdout.WriteLine(TerminalText.Clean(result.Text));
         }
 
         return ExitCode.Ok;

@@ -1,0 +1,218 @@
+using KitsuneCode.Core.Control;
+
+namespace KitsuneCode.Core.Agent;
+
+/// <summary>
+/// The console commands of one session (<c>/title</c>, <c>/undo</c>, <c>/compact</c> and the like), the logic once: the window's
+/// slash commands and the control pipe both call it, and a front end only carries a command out (confirms, shows, redraws).
+/// A command never asks; the rules for a turn in progress are enforced here.
+/// </summary>
+/// <param name="session">The session the commands act on.</param>
+/// <param name="running">Whether a turn is running.</param>
+/// <param name="send">Delivers a user message (steering a running turn, else starting one); returns <see cref="ControlTarget.Queued"/> or <see cref="ControlTarget.Started"/>.</param>
+/// <param name="startRun">Starts the run of <see cref="CompactNow"/> or <see cref="ContinueRun"/> on the front end's turn owner; null for a front end that can't.</param>
+public sealed class ConsoleCommands(
+    AgentSession session,
+    Func<bool> running,
+    Func<string, CancellationToken, Task<string>> send,
+    Action<SessionCommand>? startRun)
+{
+    public const string RunInProgress = "A run is in progress; wait for it (kc wait) or stop it (kc cancel), then try again.";
+
+    /// <summary>The model in use and whether it sees images, with where that answer came from (config, server, Anthropic or default).</summary>
+    public static string ModelSummary(AgentSession session)
+    {
+        string source = session.LoadedModelLookup.IsCompleted ? session.VisionSource : "still asking the server";
+        return $"Model: {session.Model.Name}. Sees images: {(session.Vision ? "yes" : "no")} ({source}).";
+    }
+
+    /// <summary>The name a command is looked up by: without a leading slash, in lower case.</summary>
+    public static string Canonical(string name) => name.Trim().TrimStart('/').ToLowerInvariant();
+
+    /// <summary>
+    /// Runs a command by name: a built-in one, else the agent's skill of that name. A refusal (an unknown name, a missing argument, a turn in
+    /// progress) is a <see cref="SessionException"/>.
+    /// </summary>
+    public async Task<CommandResult> RunAsync(string name, string argument, CancellationToken cancellationToken)
+    {
+        argument = argument.Trim();
+        switch (Canonical(name))
+        {
+            case "title":
+                return Title(argument);
+            case "undo":
+                return Undo();
+            case "continue":
+                return Continue();
+            case "clear":
+                return Clear();
+            case "compact":
+                return Compact();
+            case "cd":
+                return ChangeFolder(argument);
+            case "agent":
+                return SwitchAgent(Required("agent", argument, "a name"));
+            case "model":
+                return SwitchModel(Required("model", argument, "a model"));
+            case "effort":
+                return SetEffort(Required("effort", argument, "a level"));
+            case "mcp":
+                string[] words = argument.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                return await Mcp(words.FirstOrDefault() ?? string.Empty, words.Length > 1 ? words[1] : string.Empty, cancellationToken);
+            default:
+                return await Skill(name, argument, cancellationToken);
+        }
+    }
+
+    public CommandResult Title(string title)
+    {
+        title = Required("title", title, "the new title");
+        session.Rename(title);
+        return new CommandResult($"Renamed the session to \"{title}\".");
+    }
+
+    public CommandResult Undo()
+    {
+        RefuseWhileRunning();
+        if (session.UndoLastTurn() is not { } undone)
+        {
+            return new CommandResult("Nothing to undo.");
+        }
+
+        return new CommandResult($"Undid the last turn. File changes are not reverted.{undone.ChangedFilesNote}", undone);
+    }
+
+    public CommandResult Clear()
+    {
+        RefuseWhileRunning();
+        session.Clear();
+
+        // The hooks start before anyone can start a run, so that run finds them pending and waits for them.
+        _ = session.StartAsync("clear", CancellationToken.None).ContinueWith(
+            hooks => session.Notify($"SessionStart hooks failed: {hooks.Exception!.GetBaseException().Message}"),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
+        return new CommandResult("Cleared the session.");
+    }
+
+    /// <summary>Moves the session to <paramref name="folder"/>; without one, tells the current folder (which works during a turn).</summary>
+    public CommandResult ChangeFolder(string folder)
+    {
+        if (folder.Length == 0)
+        {
+            return new CommandResult($"Working folder: {session.WorkingFolder}");
+        }
+
+        RefuseWhileRunning();
+        string old = session.WorkingFolder;
+        session.ChangeFolder(folder);
+        return session.WorkingFolder == old
+            ? new CommandResult($"Already in {old}.")
+            : new CommandResult($"Working folder: {session.WorkingFolder} (was {old}). The session moved with it; the model is told.");
+    }
+
+    public CommandResult SwitchAgent(string name)
+    {
+        RefuseWhileRunning();
+        session.SwitchAgent(name);
+        return new CommandResult($"Agent: {session.Agent.Name}. From the next call on, its system prompt and tools apply.");
+    }
+
+    public CommandResult SwitchModel(string name)
+    {
+        RefuseWhileRunning();
+        session.SwitchModel(name);
+        return new CommandResult(ModelSummary(session));
+    }
+
+    public CommandResult SetEffort(string level)
+    {
+        RefuseWhileRunning();
+        session.SetReasoningEffort(level);
+        return new CommandResult($"Reasoning effort: {level}.");
+    }
+
+    public CommandResult Compact()
+    {
+        RefuseWhileRunning();
+        StartRun(new CompactNow());
+        return new CommandResult("Compacting the session. kc wait gives the outcome.");
+    }
+
+    public CommandResult Continue()
+    {
+        RefuseWhileRunning();
+        RequireFolder();
+        SessionController.EnsureCanContinue(session);
+        StartRun(new ContinueRun());
+        return new CommandResult("Continuing the turn that stopped. kc wait gives the outcome.");
+    }
+
+    /// <summary>
+    /// <c>connect</c> and <c>reconnect</c> (the same thing: the server's client is made again) and <c>disconnect</c>, for this session only. Replies once the
+    /// server has answered; a server that did not connect is a result, not a refusal.
+    /// </summary>
+    public async Task<CommandResult> Mcp(string action, string server, CancellationToken cancellationToken)
+    {
+        const string Usage = "Usage: mcp connect|disconnect|reconnect <server>";
+        if (server.Length == 0 || action is not ("connect" or "reconnect" or "disconnect"))
+        {
+            throw new SessionException(Usage);
+        }
+
+        RefuseWhileRunning();
+        if (action == "disconnect")
+        {
+            await session.Mcp.DisconnectAsync(server, cancellationToken);
+            return new CommandResult($"{server} is disconnected for this session: its tools stay offered, and a call to one says it is offline.");
+        }
+
+        var status = await session.Mcp.ReconnectAsync(server, session.Agent.Config, cancellationToken);
+        return new CommandResult($"{status.Name}: {status.State}{(status.Error is null ? $", {status.ToolCount} tools" : $" ({status.Error})")}");
+    }
+
+    /// <summary>A skill is a message: its instructions, then <paramref name="argument"/>, steering a running turn as a sent message does.</summary>
+    public async Task<CommandResult> Skill(string name, string argument, CancellationToken cancellationToken)
+    {
+        if (session.Agent.Skills.Find(name.Trim().TrimStart('/')) is not { } skill)
+        {
+            throw new SessionException($"Unknown command {name.Trim().TrimStart('/')}.");
+        }
+
+        RequireFolder();
+        string sent = await send(argument.Length == 0 ? skill.Body : skill.Body + "\n\n" + argument, cancellationToken);
+        return new CommandResult(sent == ControlTarget.Queued
+            ? $"Queued skill {skill.Name}: it joins the running turn at the next step."
+            : $"Started a turn with skill {skill.Name}. kc wait gives the outcome.");
+    }
+
+    private static string Required(string command, string value, string what) =>
+        value.Length > 0 ? value : throw new SessionException($"{command} needs {what}.");
+
+    private void RefuseWhileRunning()
+    {
+        if (running())
+        {
+            throw new SessionException(RunInProgress);
+        }
+    }
+
+    private void RequireFolder()
+    {
+        if (session.FolderMissing)
+        {
+            throw new SessionException($"The session's folder {session.WorkingFolder} no longer exists.");
+        }
+    }
+
+    private void StartRun(SessionCommand run)
+    {
+        if (startRun is null)
+        {
+            throw new SessionException("This session can't start a run from a command.");
+        }
+
+        startRun(run);
+    }
+}

@@ -18,6 +18,9 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
 
     private static readonly TimeSpan GonePoll = TimeSpan.FromMilliseconds(50);
 
+    // A command may wait for an MCP server to answer.
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(2);
+
     /// <summary>The live sessions of a folder (every folder when <paramref name="folder"/> is null), newest first.</summary>
     public async Task<IReadOnlyList<SessionStatus>> ListLiveAsync(string? folder, CancellationToken cancellationToken)
     {
@@ -182,11 +185,21 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
     }
 
     /// <summary>Switches agent, model or effort (<see cref="ControlTarget.SwitchAgent"/> and so on) between turns; returns the new status.</summary>
-    public async Task<SessionStatus> SwitchAsync(string sessionId, string what, string value, CancellationToken cancellationToken)
+    public async Task<SessionStatus> SwitchAsync(string sessionId, string what, string value, CancellationToken cancellationToken) =>
+        (await CommandAsync(sessionId, what, value, cancellationToken)).Status;
+
+    /// <summary>
+    /// Runs a console command of the session (<c>title</c>, <c>undo</c>, <c>compact</c> and the rest of <see cref="ConsoleCommands"/>) and returns its status after it, with what it did.
+    /// A refusal (an unknown command, a turn in progress, a dialog open in the window) is a <see cref="SessionException"/>.
+    /// </summary>
+    public async Task<(SessionStatus Status, CommandResult Result)> CommandAsync(string sessionId, string name, string argument, CancellationToken cancellationToken)
     {
         RequireLive(sessionId);
-        var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = what, ["value"] = value }, cancellationToken);
-        return SessionStatus.FromJson(reply["status"]!.AsObject());
+        var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "command", ["name"] = name, ["argument"] = argument }, cancellationToken, CommandTimeout);
+        UndoneTurn? undone = reply["undone"] is JsonObject taken
+            ? new UndoneTurn(taken["prompt"]!.GetValue<string>(), [.. taken["changedFiles"]!.AsArray().Select(f => f!.GetValue<string>())])
+            : null;
+        return (SessionStatus.FromJson(reply["status"]!.AsObject()), new CommandResult(reply["result"]!.GetValue<string>(), undone));
     }
 
     /// <summary>Ends a <c>kc run --cli-interactive</c> session.</summary>

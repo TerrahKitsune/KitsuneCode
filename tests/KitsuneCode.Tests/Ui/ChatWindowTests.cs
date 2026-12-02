@@ -196,6 +196,89 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void A_console_command_over_the_control_pipe_runs_in_the_window_and_redraws_it()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("first answer");
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
+                await control.SendAsync(id, "hello", token);
+                await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the first answer");
+
+                var renamed = await control.CommandAsync(id, "title", "from outside", token);
+                Assert.Equal(("from outside", "Renamed the session to \"from outside\"."), (renamed.Status.Title, renamed.Result.Text));
+                await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Notice && b.Body.ToString() == "Renamed the session to \"from outside\"."), "the notice");
+
+                var undone = await control.CommandAsync(id, "undo", string.Empty, token);
+                Assert.Equal("hello", undone.Result.Undone!.Prompt);
+                await Until(app, () => window.Input.Text == "hello" && window.Transcript.Blocks.All(b => b.Kind != BlockKind.Answer), "the transcript redrawn without the turn, and the prompt in the input box");
+
+                var unknown = await Assert.ThrowsAsync<SessionException>(() => control.CommandAsync(id, "nosuch", string.Empty, token));
+                Assert.Equal("Unknown command nosuch.", unknown.Message);
+            },
+            control: true);
+    }
+
+    [Fact]
+    public void A_console_command_is_refused_while_a_turn_runs_except_the_title()
+    {
+        using var h = new SessionHarness();
+        var gate = new GateTool();
+        h.Tools.Add(gate);
+        h.Provider.ToolCall("gate", "{}").Text("done");
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
+                await control.SendAsync(id, "use the gate", token);
+                await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+
+                var refused = await Assert.ThrowsAsync<SessionException>(() => control.CommandAsync(id, "undo", string.Empty, token));
+                Assert.Equal(ConsoleCommands.RunInProgress, refused.Message);
+                Assert.Equal("During", (await control.CommandAsync(id, "title", "During", token)).Status.Title);
+                gate.Release.SetResult();
+                await Until(app, () => window.State == "Ready", "the turn to end");
+            },
+            control: true);
+    }
+
+    [Fact]
+    public void A_console_command_is_refused_while_a_dialog_is_open_in_the_window()
+    {
+        using var h = new SessionHarness();
+        h.Provider.ToolCall("ask", "{}").Text("never");
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
+                await control.SendAndWaitAsync(id, "go", null, token);
+                await PollAsync(() => app.TopRunnableView is Dialog, "the permission dialog to show");
+
+                var refused = await Assert.ThrowsAsync<SessionException>(() => control.CommandAsync(id, "title", "x", token).WaitAsync(TimeSpan.FromSeconds(10), token));
+                Assert.Contains("A dialog is open in the window", refused.Message);
+                await control.CancelAsync(id, token);
+                await PollAsync(() => app.TopRunnableView is not Dialog, "the dialog to close");
+            },
+            control: true,
+            setup: (app, pending) =>
+            {
+                var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
+                h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+            });
+    }
+
+    [Fact]
     public void Kc_answer_closes_the_permission_dialog_and_the_turn_goes_on()
     {
         using var h = new SessionHarness();

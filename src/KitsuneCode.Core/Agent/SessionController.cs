@@ -12,6 +12,17 @@ public sealed class SessionController(AgentSession session) : IDisposable
     public AgentSession Session { get; } = session;
     public bool Running => CurrentRun is { IsCompleted: false };
 
+    /// <summary>Refuses <see cref="ContinueRun"/> when the model owes no reply.</summary>
+    public static void EnsureCanContinue(AgentSession session)
+    {
+        if (!session.CanContinue)
+        {
+            throw new SessionException(session.Context().LastOrDefault()?.Finish == "length"
+                ? "The last reply stopped at the output limit, so the model owes nothing more: send a prompt to have it go on."
+                : "Nothing to continue: the model has answered. Send a prompt.");
+        }
+    }
+
     /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="ContinueRun"/> and <see cref="CompactNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
     public void Execute(SessionCommand command)
     {
@@ -22,30 +33,11 @@ public sealed class SessionController(AgentSession session) : IDisposable
                 Start(token => Session.RunAsync(send.Text, token, images: send.Images));
                 return;
             case ContinueRun:
-                if (!Session.CanContinue)
-                {
-                    throw new SessionException(Session.Context().LastOrDefault()?.Finish == "length"
-                        ? "The last reply stopped at the output limit, so the model owes nothing more: send a prompt to have it go on."
-                        : "Nothing to continue: the model has answered. Send a prompt.");
-                }
-
+                EnsureCanContinue(Session);
                 Start(Session.ContinueAsync);
                 return;
             case CompactNow:
-                Start(async token =>
-                {
-                    var watch = System.Diagnostics.Stopwatch.StartNew();
-                    bool compacted;
-                    try
-                    {
-                        compacted = await Session.CompactAsync("manual", token);
-                    }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested)
-                    {
-                        return new RunResult("cancelled", ExitCode.Cancelled, new Events.RunTotals(0, 0, 0, 0, 0, null, watch.ElapsedMilliseconds));
-                    }
-                    return new RunResult(compacted ? "compacted" : "nothing", ExitCode.Ok, new Events.RunTotals(compacted ? 1 : 0, 0, 0, 0, 0, null, watch.ElapsedMilliseconds));
-                });
+                Start(Session.CompactRunAsync);
                 return;
             case CancelRun:
                 _run?.Cancel();

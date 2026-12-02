@@ -318,7 +318,21 @@ public sealed class ControlServer : IDisposable
                     return ControlProtocol.Error($"{command} needs a value.");
                 }
 
-                return ControlProtocol.Ok(new JsonObject { ["status"] = (await _target.SwitchAsync(command, value, _stopping)).ToJson() });
+                return ControlProtocol.Ok(new JsonObject { ["status"] = (await _target.CommandAsync(command, value, _stopping)).Status.ToJson() });
+            case "command":
+                if (request["name"]?.GetValue<string>() is not { Length: > 0 } name)
+                {
+                    return ControlProtocol.Error("command needs a name.");
+                }
+
+                var (status, result) = await _target.CommandAsync(name, request["argument"]?.GetValue<string>() ?? string.Empty, _stopping);
+                var reply = new JsonObject { ["status"] = status.ToJson(), ["result"] = result.Text };
+                if (result.Undone is { } undone)
+                {
+                    reply["undone"] = new JsonObject { ["prompt"] = undone.Prompt, ["changedFiles"] = new JsonArray([.. undone.ChangedFiles.Select(f => (JsonNode)JsonValue.Create(f)!)]) };
+                }
+
+                return ControlProtocol.Ok(reply);
             default:
                 return ControlProtocol.Error($"Unknown command {command}.");
         }

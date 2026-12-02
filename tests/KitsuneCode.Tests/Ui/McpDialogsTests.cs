@@ -1,5 +1,6 @@
 using System.Text.Json;
 using KitsuneCode.Cli.Ui;
+using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Tests.Agent;
 using Terminal.Gui.App;
@@ -73,7 +74,7 @@ public class McpDialogsTests
 
         using IApplication app = Application.Create();
         app.Init(null);
-        var dialogs = new McpDialogs(app, h.Paths, session, said.Add, () => { });
+        var dialogs = new McpDialogs(app, h.Paths, session, new ConsoleCommands(session, () => false, (_, _) => Task.FromResult(string.Empty), null), said.Add, () => { });
         (Func<bool> When, Action Then)[] steps =
         [
             (() => session.Mcp.Status().Single().State == McpServerState.Connecting, () => app.AddTimeout(TimeSpan.FromMilliseconds(1), () =>

@@ -12,7 +12,7 @@ internal sealed partial class ChatWindow
         pending,
         (text, ct) => pending.Waiting is null ? OnUi(() => RemoteSend(session, text), ct) : Task.FromResult(QueueWhileAsking(session, text)),
         ct => pending.Waiting is null ? OnUi(() => RemoteCancel(session), ct) : Task.FromResult(CancelWhileAsking()),
-        (what, value, ct) => OnUi(() => RemoteSwitch(session, what, value), ct));
+        (name, argument, ct) => RemoteCommand(session, pending, name, argument, ct));
 
     private Task<string> OnUi(Func<string> action, CancellationToken cancellationToken)
     {
@@ -48,7 +48,7 @@ internal sealed partial class ChatWindow
     }
 
     /// <summary>A message from outside: steering while a run is going, else a new turn, drawn like a typed one.</summary>
-    private string RemoteSend(AgentSession session, string text)
+    private string RemoteSend(AgentSession session, string text, bool fromInputBox = false)
     {
         EnsureOpen(session);
         if (session.FolderMissing)
@@ -57,7 +57,7 @@ internal sealed partial class ChatWindow
         }
 
         bool steering = _host.Running;
-        if (!Send(text, fromInputBox: false))
+        if (!Send(text, fromInputBox))
         {
             throw new SessionException("The session did not take the message.");
         }
@@ -65,29 +65,71 @@ internal sealed partial class ChatWindow
         return steering ? ControlTarget.Queued : ControlTarget.Started;
     }
 
-    /// <summary>/agent, /model and /effort with a name: the same command, the same notice.</summary>
-    private string RemoteSwitch(AgentSession session, string what, string value)
+    /// <summary>
+    /// A console command from outside: the table runs on the UI thread as the slash command would (without its confirmation), then the window shows what it
+    /// did. While a dialog is open its own loop runs on the UI thread and serves no other call, so the command is refused instead of waiting for it.
+    /// </summary>
+    private Task<CommandResult> RemoteCommand(AgentSession session, PendingInput pending, string name, string argument, CancellationToken cancellationToken)
     {
-        EnsureOpen(session);
-        if (_host.Running)
+        if (pending.Waiting is not null || Dialogs.IsOpen)
         {
-            throw new SessionException(ControlTarget.Switching);
+            throw new SessionException("A dialog is open in the window (a prompt, a picker or a confirmation); answer or close it first.");
         }
 
-        switch (what)
+        var done = new TaskCompletionSource<CommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registration = cancellationToken.Register(() => done.TrySetCanceled(cancellationToken));
+        _ = done.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
+        _app.Invoke(async () =>
         {
-            case ControlTarget.SwitchAgent:
-                SwitchAgent(value);
-                break;
-            case ControlTarget.SwitchModel:
-                SwitchModel(value);
-                break;
-            case ControlTarget.SwitchEffort:
-                SetEffort(value);
-                break;
-            default: throw new SessionException($"Unknown switch {what}.");
+            try
+            {
+                EnsureOpen(session);
+
+                // Provider files may have been edited by hand since they were read.
+                if (ConsoleCommands.Canonical(name) == "model")
+                {
+                    _host.ReloadConfig();
+                }
+
+                var result = await TableFor(session, typed: false).RunAsync(name, argument, cancellationToken).ConfigureAwait(false);
+                _app.Invoke(() =>
+                {
+                    try
+                    {
+                        ShowRemote(ConsoleCommands.Canonical(name), result);
+                        done.TrySetResult(result);
+                    }
+                    catch (Exception e)
+                    {
+                        done.TrySetException(e);
+                    }
+                });
+            }
+            catch (Exception e)
+            {
+                done.TrySetException(e);
+            }
+        });
+        return done.Task;
+    }
+
+    /// <summary>Shows what a command from outside did. A prompt taken back by undo goes into the input box only when nothing is typed there.</summary>
+    private void ShowRemote(string name, CommandResult result)
+    {
+        if (name != "undo")
+        {
+            Present(name, result);
+            return;
         }
-        return string.Empty;
+
+        ShowSession();
+        if (result.Undone is { } undone && _input.Text.Length == 0)
+        {
+            _input.Text = undone.Prompt;
+            _input.CaretOffset = _input.Text.Length;
+        }
+
+        Notice(result.Text);
     }
 
     /// <summary>Like Esc-Esc.</summary>

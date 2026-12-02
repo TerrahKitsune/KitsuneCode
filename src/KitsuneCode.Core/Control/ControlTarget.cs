@@ -3,25 +3,34 @@ using KitsuneCode.Core.Agent;
 namespace KitsuneCode.Core.Control;
 
 /// <summary>
-/// What the control pipe of one live session acts on. The front end supplies how a message is delivered and how a
-/// run is cancelled, so the pipe takes the same paths as the keyboard (the full-screen view's run on its UI thread,
-/// headless mode's cancellation token).
+/// What the control pipe of one live session acts on. The front end supplies how a message is delivered, how a
+/// run is cancelled and how a console command is carried out, so the pipe takes the same paths as the keyboard (the
+/// full-screen view's run on its UI thread, headless mode's cancellation token).
 /// </summary>
+/// <param name="session">The session.</param>
+/// <param name="running">Whether a turn is running.</param>
+/// <param name="pending">The input the session waits for, or null for a front end that has none.</param>
+/// <param name="send">Delivers a user message.</param>
+/// <param name="cancel">Cancels the running turn.</param>
+/// <param name="command">Carries a console command out on the front end (name, argument); null calls <see cref="ConsoleCommands"/> directly, which a front end with nothing to redraw does.</param>
+/// <param name="end">What ends the session, for a front end that stays alive between turns.</param>
+/// <param name="exitsOnCancel">True when cancelling the run ends the process.</param>
+/// <param name="startRun">Starts the run of <see cref="CompactNow"/> or <see cref="ContinueRun"/> on the front end's own turn owner; used by the direct call of <paramref name="command"/>.</param>
 public sealed class ControlTarget(
     AgentSession session,
     Func<bool> running,
     PendingInput? pending,
     Func<string, CancellationToken, Task<string>> send,
     Func<CancellationToken, Task<string>> cancel,
-    Func<string, string, CancellationToken, Task>? switchTo = null,
+    Func<string, string, CancellationToken, Task<CommandResult>>? command = null,
     Action? end = null,
-    bool exitsOnCancel = false)
+    bool exitsOnCancel = false,
+    Action<SessionCommand>? startRun = null)
 {
     public const string Queued = "queued";
     public const string Started = "started";
     public const string Cancelled = "cancelled";
     public const string NothingRunning = "idle";
-    public const string Switching = "A run is in progress; agent, model and effort change between turns.";
 
     public const string SwitchAgent = "agent";
     public const string SwitchModel = "model";
@@ -29,25 +38,6 @@ public sealed class ControlTarget(
 
     /// <summary>True when cancelling the run ends the process (plain <c>kc run</c>), so a caller can wait for it to be gone.</summary>
     public bool ExitsOnCancel => exitsOnCancel;
-
-    /// <summary>Switches straight on the session (no window to keep in step).</summary>
-    public static Func<string, string, CancellationToken, Task> SwitchOn(AgentSession session) => (what, value, _) =>
-    {
-        switch (what)
-        {
-            case SwitchAgent:
-                session.SwitchAgent(value);
-                break;
-            case SwitchModel:
-                session.SwitchModel(value);
-                break;
-            case SwitchEffort:
-                session.SetReasoningEffort(value);
-                break;
-            default: throw new SessionException($"Unknown switch {what}.");
-        }
-        return Task.CompletedTask;
-    };
 
     /// <summary>The ordinary path: steering while the controller runs, else a new turn.</summary>
     public static ControlTarget ForController(SessionController controller, PendingInput? pending = null) => new(
@@ -78,7 +68,7 @@ public sealed class ControlTarget(
             controller.Execute(new CancelRun());
             return Task.FromResult(Cancelled);
         },
-        SwitchOn(controller.Session));
+        startRun: controller.Execute);
 
     public SessionStatus Status() => SessionStatus.Of(session, running(), pending?.Waiting, Environment.ProcessId);
 
@@ -101,21 +91,13 @@ public sealed class ControlTarget(
     /// <summary>Cancels the running turn like Esc-Esc: <see cref="Cancelled"/>, or <see cref="NothingRunning"/>.</summary>
     public Task<string> CancelAsync(CancellationToken cancellationToken) => cancel(cancellationToken);
 
-    /// <summary>Switches agent, model or effort between turns (<paramref name="what"/> is <see cref="SwitchAgent"/> and so on) and returns the new status.</summary>
-    public async Task<SessionStatus> SwitchAsync(string what, string value, CancellationToken cancellationToken)
+    /// <summary>Carries out a console command (see <see cref="ConsoleCommands"/>) and returns the status after it with what it did. A refusal is a <see cref="SessionException"/>.</summary>
+    public async Task<(SessionStatus Status, CommandResult Result)> CommandAsync(string name, string argument, CancellationToken cancellationToken)
     {
-        if (running())
-        {
-            throw new SessionException(Switching);
-        }
-
-        if (switchTo is null)
-        {
-            throw new SessionException("This session can't switch " + what + ".");
-        }
-
-        await switchTo(what, value, cancellationToken);
-        return Status();
+        var result = command is null
+            ? await new ConsoleCommands(session, running, send, startRun).RunAsync(name, argument, cancellationToken)
+            : await command(name, argument, cancellationToken);
+        return (Status(), result);
     }
 
     /// <summary>Checks that this session stays alive between turns (<c>kc run --cli-interactive</c>; others refuse) and returns what ends it, to be run once the reply has gone out.</summary>

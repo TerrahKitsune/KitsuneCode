@@ -12,7 +12,7 @@ namespace KitsuneCode.Cli.Ui;
 /// disconnect, add and remove. Changes to <c>mcp.json</c> go through <see cref="McpStore"/> (so a <c>.jsonc</c> file is refused) and reach
 /// the open session at once; connect and disconnect are this session's only and are never written.
 /// </summary>
-internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession session, Action<string> say, Action changed)
+internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession session, ConsoleCommands commands, Action<string> say, Action changed)
 {
     internal const string NotApplied = "The change is saved in mcp.json, but this session has not taken it yet: it was waiting for a server that is connecting. "
         + "A new session has it, and so does this one after your next change here.";
@@ -275,13 +275,13 @@ internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSess
 
     private void Connect(string name)
     {
-        var (finished, status) = Dialogs.Wait(app, name, $"Connecting {name}… (Esc cancels)", ct => Servers.ReconnectAsync(name, session.Agent.Config, ct));
-        if (!finished || status is null)
+        var (finished, result) = Dialogs.Wait(app, name, $"Connecting {name}… (Esc cancels)", ct => commands.Mcp("connect", name, ct));
+        if (!finished || result is null)
         {
             say($"Connecting {name} was cancelled.");
             return;
         }
-        if (status.State != McpServerState.Connected)
+        if (Servers.Status().FirstOrDefault(s => s.Name == name) is { State: not McpServerState.Connected } status)
         {
             say($"{name} did not connect: {status.Error}");
         }
@@ -289,14 +289,10 @@ internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSess
 
     private void Disconnect(string name)
     {
-        var (finished, _) = Dialogs.Wait(app, name, $"Disconnecting {name}…", async ct =>
+        var (finished, result) = Dialogs.Wait(app, name, $"Disconnecting {name}…", ct => commands.Mcp("disconnect", name, ct));
+        if (finished && result is not null)
         {
-            await Servers.DisconnectAsync(name, ct);
-            return true;
-        });
-        if (finished)
-        {
-            say($"{name} is disconnected for this session: its tools stay offered, and a call to one says it is offline. c connects it again.");
+            say($"{result.Text} c connects it again.");
         }
     }
 

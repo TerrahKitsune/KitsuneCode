@@ -25,6 +25,18 @@ public class KcCommandsTests
     }
 
     [Fact]
+    public void Kc_command_takes_everything_after_the_command_name_as_its_argument()
+    {
+        var parsed = ControlCommands.Parse(["command", "ses_1", "title", "Fix", "the", "bug", "--json"]);
+        var literal = ControlCommands.Parse(["command", "ses_1", "--", "title", "--json", "x"]);
+
+        Assert.True(parsed.Json);
+        Assert.Equal(["ses_1", "title", "Fix", "the", "bug"], parsed.Positionals);
+        Assert.False(literal.Json);
+        Assert.Equal(["ses_1", "title", "--json", "x"], literal.Positionals);
+    }
+
+    [Fact]
     public async Task The_stats_of_a_session_reach_the_terminal_with_their_line_ends()
     {
         using var h = new SessionHarness();

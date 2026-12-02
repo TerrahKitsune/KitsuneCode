@@ -65,8 +65,8 @@ internal sealed class InteractiveRun : IDisposable
             _pending,
             (text, _) => Task.FromResult(Send(text)),
             _ => Task.FromResult(Cancel()),
-            ControlTarget.SwitchOn(_session),
-            End);
+            end: End,
+            startRun: StartRun);
         ConsoleCancelEventHandler onCtrlC = (_, e) =>
         {
             e.Cancel = true;
@@ -161,7 +161,38 @@ internal sealed class InteractiveRun : IDisposable
         }
     }
 
-    private void StartTurn(string text)
+    /// <summary>Starts the run of <c>compact</c> or <c>continue</c> as a turn of this run, under its lock.</summary>
+    private void StartRun(SessionCommand command)
+    {
+        lock (_gate)
+        {
+            if (_closing)
+            {
+                throw new SessionException("The session is ending.");
+            }
+
+            if (_turn is { IsCompleted: false })
+            {
+                throw new SessionException(ConsoleCommands.RunInProgress);
+            }
+
+            switch (command)
+            {
+                case CompactNow:
+                    StartTurn(_session.CompactRunAsync);
+                    break;
+                case ContinueRun:
+                    StartTurn(_session.ContinueAsync);
+                    break;
+                default:
+                    throw new SessionException($"This session does not start {command.GetType().Name} from a command.");
+            }
+        }
+    }
+
+    private void StartTurn(string text) => StartTurn(token => _session.RunAsync(text, token, limits: _limits));
+
+    private void StartTurn(Func<CancellationToken, Task<RunResult>> work)
     {
         _turnCancel?.Dispose();
         _turnCancel = new CancellationTokenSource();
@@ -169,7 +200,7 @@ internal sealed class InteractiveRun : IDisposable
         _idleSince = DateTime.UtcNow;
         _turn = Task.Run(async () =>
         {
-            var result = await _session.RunAsync(text, token, limits: _limits);
+            var result = await work(token);
             Finished(result);
         });
     }

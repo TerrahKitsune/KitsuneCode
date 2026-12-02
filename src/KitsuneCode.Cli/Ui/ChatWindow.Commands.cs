@@ -94,15 +94,79 @@ internal sealed partial class ChatWindow
             .Where(s => !Commands.Any(c => c.Name.Equals("/" + s.Name, StringComparison.OrdinalIgnoreCase)))
             .Select(s => new SlashCommand("/" + s.Name, "skill: " + Shorten(s.Description))));
 
+    /// <summary>The console commands of <paramref name="session"/>, carried out by this window; <paramref name="typed"/> when the text was typed in the input box (its image markers apply).</summary>
+    private ConsoleCommands TableFor(AgentSession session, bool typed) =>
+        new(session, () => _host.Running, (text, _) => Task.FromResult(RemoteSend(session, text, fromInputBox: typed)), StartRun);
+
+    /// <summary>The console commands as a slash command in the input box runs them.</summary>
+    private ConsoleCommands TypedTable() => TableFor(_host.Session!, typed: true);
+
+    /// <summary>Starts the run of <c>compact</c> or <c>continue</c> on this window's turn owner and shows that it works.</summary>
+    private void StartRun(SessionCommand command)
+    {
+        var controller = _host.Controller!;
+        switch (command)
+        {
+            case CompactNow:
+                SetWorking(true, "Compacting…");
+                controller.Execute(command);
+                Watch(controller.CurrentRun!);
+                break;
+            case ContinueRun:
+                controller.Execute(command);
+                SetWorking(true, "Working…");
+                Watch(controller.CurrentRun!);
+                break;
+            default:
+                throw new SessionException($"The window does not start {command.GetType().Name} from a command.");
+        }
+    }
+
+    /// <summary>Shows what a command did, as its slash command does (undo, which puts the prompt in the input box, is shown by its callers).</summary>
+    private void Present(string name, CommandResult result)
+    {
+        switch (name)
+        {
+            case "clear":
+                ShowSession();
+                break;
+            case "compact" or "continue":
+                break;
+            case "cd":
+                Notice(result.Text);
+                ShowFolder();
+                UpdateInfo();
+                break;
+            case "agent" or "model" or "effort":
+                Notice(result.Text);
+                UpdateInfo();
+                break;
+            case "title" or "mcp":
+                Notice(result.Text);
+                break;
+        }
+    }
+
     /// <summary>`/skill-name [text]` sends one user message: the skill's instructions, then the text.</summary>
     private bool RunSkill(string name, string arg)
     {
-        if (_host.Session?.Agent.Skills.Find(name.TrimStart('/')) is not { } skill)
+        if (_host.Session is not { } session || session.Agent.Skills.Find(name.TrimStart('/')) is null)
         {
             return false;
         }
 
-        Send(arg.Length == 0 ? skill.Body : skill.Body + "\n\n" + arg);
+        if (session.FolderMissing)
+        {
+            OfferMove(session);
+            return true;
+        }
+
+        // Delivering a message completes at once on this thread, so a refusal is already the task's exception.
+        if (TypedTable().Skill(name, arg, CancellationToken.None).Exception?.GetBaseException() is { } refusal)
+        {
+            throw refusal;
+        }
+
         return true;
     }
 
@@ -208,9 +272,7 @@ internal sealed partial class ChatWindow
             return;
         }
 
-        session.Clear();
-        ShowSession();
-        Start("clear");
+        Present("clear", TypedTable().Clear());
     }
 
     private void Undo()
@@ -237,12 +299,11 @@ internal sealed partial class ChatWindow
             return;
         }
 
-        var undone = session.UndoLastTurn()!;
+        var undone = TypedTable().Undo().Undone!;
         ShowSession();
         _input.Text = undone.Prompt;
         _input.CaretOffset = _input.Text.Length;
-        string files = undone.ChangedFiles.Count == 0 ? string.Empty : $" Files it changed with write/edit: {string.Join(", ", undone.ChangedFiles)}.";
-        Notice($"Undid the last turn; its prompt is back in the input box. File changes are not reverted.{files}");
+        Notice($"Undid the last turn; its prompt is back in the input box. File changes are not reverted.{undone.ChangedFilesNote}");
     }
 
     private void Continue()
@@ -259,9 +320,7 @@ internal sealed partial class ChatWindow
             OfferMove(session);
             return;
         }
-        _host.Controller!.Execute(new ContinueRun());
-        SetWorking(true, "Working…");
-        Watch(_host.Controller.CurrentRun!);
+        Present("continue", TypedTable().Continue());
     }
 
     private bool RefuseWhileRunning()
@@ -343,9 +402,7 @@ internal sealed partial class ChatWindow
 
             name = picked;
         }
-        _host.Controller!.Execute(new SwitchAgent(name));
-        Notice($"Agent: {_host.Session!.Agent.Name}. From the next call on, its system prompt and tools apply.");
-        UpdateInfo();
+        Present("agent", TypedTable().SwitchAgent(name));
     }
 
     /// <summary>What the server said about the model in use, for the picker's row of it.</summary>
@@ -398,12 +455,12 @@ internal sealed partial class ChatWindow
                 selected: models.FindIndex(m => _host.Config.App.SameModel(m, _host.Session!.Model.Name)));
             if (pick is null)
             {
-                Notice(ModelSummary());
+                Notice(ConsoleCommands.ModelSummary(_host.Session!));
                 return;
             }
             name = models[pick.Value.Index];
         }
-        _host.Controller!.Execute(new SwitchModel(name));
+        TypedTable().SwitchModel(name);
         if (picked)
         {
             AwaitLoadedModel();
@@ -413,10 +470,10 @@ internal sealed partial class ChatWindow
         if (picked && _host.Session!.ReasoningLevelNames?.ToList() is { Count: > 0 } levels
             && Dialogs.Pick(_app, "Reasoning effort", $"{name}: Enter sets the level. Esc keeps {_host.Session.EffectiveEffort ?? "its default"}.", levels, selected: Math.Max(0, levels.IndexOf(_host.Session.EffectiveEffort ?? string.Empty))) is { } level)
         {
-            _host.Controller!.Execute(new SetEffort(levels[level.Index]));
+            TypedTable().SetEffort(levels[level.Index]);
         }
 
-        Notice(ModelSummary());
+        Notice(ConsoleCommands.ModelSummary(_host.Session!));
         UpdateInfo();
     }
 
@@ -459,14 +516,6 @@ internal sealed partial class ChatWindow
             }).Menu();
     }
 
-    /// <summary>The current model and whether it sees images, with where that answer came from (config, server, Anthropic or default).</summary>
-    private string ModelSummary()
-    {
-        var session = _host.Session!;
-        string source = session.LoadedModelLookup.IsCompleted ? session.VisionSource : "still asking the server";
-        return $"Model: {session.Model.Name}. Sees images: {(session.Vision ? "yes" : "no")} ({source}).";
-    }
-
     private void SetEffort(string level)
     {
         if (RefuseWhileRunning())
@@ -498,34 +547,17 @@ internal sealed partial class ChatWindow
 
             level = levels[pick.Value.Index];
         }
-        _host.Controller!.Execute(new SetEffort(level));
-        Notice($"Reasoning effort: {level}.");
-        UpdateInfo();
+        Present("effort", TypedTable().SetEffort(level));
     }
 
     private void ChangeFolder(string folder)
     {
-        var session = _host.Session!;
-        if (folder.Length == 0)
-        {
-            Notice($"Working folder: {session.WorkingFolder}");
-            return;
-        }
-        if (RefuseWhileRunning())
+        if (folder.Length > 0 && RefuseWhileRunning())
         {
             return;
         }
 
-        string old = session.WorkingFolder;
-        _host.Controller!.Execute(new Core.Agent.ChangeFolder(folder));
-        if (session.WorkingFolder == old)
-        {
-            Notice($"Already in {old}.");
-            return;
-        }
-        Notice($"Working folder: {session.WorkingFolder} (was {old}). The session moved with it; the model is told.");
-        ShowFolder();
-        UpdateInfo();
+        Present("cd", TypedTable().ChangeFolder(folder));
     }
 
     private void NewSession()
@@ -801,10 +833,7 @@ internal sealed partial class ChatWindow
 
     private void Rename(string title)
     {
-        var info = _host.Session!.Info;
-        info.Title = title;
-        _host.Store.UpdateSession(info);
-        Notice($"Renamed the session to \"{title}\".");
+        Present("title", TypedTable().Title(title));
     }
 
     private void Compact()
@@ -814,9 +843,7 @@ internal sealed partial class ChatWindow
             return;
         }
 
-        SetWorking(true, "Compacting…");
-        _host.Controller!.Execute(new CompactNow());
-        Watch(_host.Controller.CurrentRun!, needsState: true);
+        Present("compact", TypedTable().Compact());
     }
 
     private void Export(string file)
@@ -852,13 +879,13 @@ internal sealed partial class ChatWindow
             }
 
             Notice($"Reconnecting {server}…");
+            var commands = TypedTable();
             _ = Task.Run(async () =>
             {
                 string message;
                 try
                 {
-                    var status = await session.Mcp.ReconnectAsync(server, session.Agent.Config, CancellationToken.None);
-                    message = $"{status.Name}: {status.State}{(status.Error is null ? $", {status.ToolCount} tools" : $" ({status.Error})")}";
+                    message = (await commands.Mcp("reconnect", server, CancellationToken.None)).Text;
                 }
                 catch (Exception e)
                 {
@@ -882,6 +909,7 @@ internal sealed partial class ChatWindow
             _app,
             _host.Config.Paths,
             session,
+            TypedTable(),
             text =>
             {
                 Notice(text);

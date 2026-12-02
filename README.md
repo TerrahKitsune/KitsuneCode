@@ -131,6 +131,12 @@ kc sessions --live
 kc send <id> "Also update the tests" --wait
 ```
 
+The console commands of the window work from there too, for example renaming a session or taking back its last turn:
+
+```powershell
+kc command <id> title "Fix the login bug"
+```
+
 `kc --help` lists every command and the exit codes, and `kc <command> --help` explains one. Most commands take
 `--json`. The full reference is [docs/cli.md](docs/cli.md).
 

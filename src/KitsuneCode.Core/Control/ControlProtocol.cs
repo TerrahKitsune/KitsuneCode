@@ -6,7 +6,7 @@ namespace KitsuneCode.Core.Control;
 
 /// <summary>
 /// The control pipe: <c>kitsunecode-&lt;session id&gt;</c>, current user only, JSON lines, one request per connection.
-/// A request is <c>{"cmd":…,…}</c>, one of status, send, wait, cancel, pending, answer, agent, model, effort, end and events; every reply starts with
+/// A request is <c>{"cmd":…,…}</c>, one of status, send, wait, cancel, pending, answer, agent, model, effort, command (a console command: <c>name</c> and <c>argument</c>; replies with the status, the result text and for undo the prompt and changed files), end and events; every reply starts with
 /// <c>{"ok":true|false,…}</c> (<c>"error"</c> when false). After the <c>events</c> reply the connection carries one
 /// <see cref="RunEventJson"/> line per event until either side closes it.
 /// </summary>

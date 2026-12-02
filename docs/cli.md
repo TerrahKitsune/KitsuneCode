@@ -17,13 +17,14 @@ and its options. `kc --version` prints the version.
 | [`kc send`](#kc-send), [`kc wait`](#kc-wait) | Talk to a live session and wait for it |
 | [`kc pending`](#kc-pending), [`kc answer`](#kc-answer) | See and answer what a session waits for |
 | [`kc agent`](#kc-agent-kc-model-kc-effort), `kc model`, `kc effort` | Switch a live session's agent, model or reasoning level |
+| [`kc command`](#kc-command) | Run a console command (`title`, `undo`, `compact` and more) of a live session |
 | [`kc cancel`](#kc-cancel), [`kc end`](#kc-end) | Stop a turn; end an interactive run |
 
 ## Conventions
 
 - **Session ids** look like `ses_01ab…`. `kc sessions` shows them, and `kc run` prints the id in its first event.
 - **Live** means the session is open in a `kc` process now: a window or a run. Commands that act on a session
-  (`send`, `wait`, `pending`, `answer`, `agent`, `model`, `effort`, `cancel`, `end`, `events`) need a live one.
+  (`send`, `wait`, `pending`, `answer`, `agent`, `model`, `effort`, `command`, `cancel`, `end`, `events`) need a live one.
   `status`, `read`, `stats`, `export` and `compact` work from the store.
 - **One process per session.** A session that is open in one `kc` cannot be opened by another.
 - **`--json`** is taken by every command that prints something. The output then has a `formatVersion`.
@@ -146,8 +147,8 @@ Writes one session as JSON, to standard output or to the file after `--out`. The
 kc compact <id>
 ```
 
-Compacts a stored session now and writes the same JSON-line events as `kc run`. For a session that is open in a
-window, use `/compact` there.
+Compacts a stored session now and writes the same JSON-line events as `kc run`. For a live session (a window or a
+`--cli-interactive` run), use [`kc command <id> compact`](#kc-command).
 
 ## kc providers
 
@@ -262,6 +263,49 @@ kc effort <id> <level>
 
 Switch a live session's agent, model or reasoning level, as `/agent`, `/model` and `/effort` do in the window. Only
 between turns: they are refused while a turn runs.
+
+## kc command
+
+```
+kc command <id> <command> [argument] [--json]
+```
+
+Runs a console command of a live session, as the slash command does in the window, with one difference: a command
+never asks. The window confirms `/undo` and `/clear` first; `kc command` carries them out. The argument is everything
+after the command name, so a title needs no quotes. After `--` everything is text, so an argument can start with `--`.
+
+| Command | Does |
+|---|---|
+| `title <text>` | Rename the session |
+| `cd [folder]` | Move the session's working folder; without a folder, print the current one |
+| `undo` | Take back the last prompt and its turn; file changes are not reverted |
+| `clear` | Delete all messages, keeping the id and title |
+| `continue` | Carry on a turn that stopped, without a message |
+| `compact` | Compact the context now |
+| `agent <name>`, `model <provider/key>`, `effort <level>` | Switch agent, model or reasoning level, as `kc agent` and the others do |
+| `mcp connect|reconnect|disconnect <server>` | Connect or disconnect an MCP server for this session only |
+| `<skill> [text]` | The agent's skill of that name, then the text, as one message |
+
+A built-in command wins over a skill of the same name. Editing the configuration (`/providers`, `/mcp` add and remove,
+enabling MCP tools) is not a console command here.
+
+While a turn runs only `title`, `cd` without a folder and a skill work (a skill steers the turn, as `kc send` does).
+The others are refused and change nothing: wait for the turn with `kc wait`, or stop it with `kc cancel`, and try
+again. A command that reaches a window while a dialog is open (a prompt, a picker, a confirmation) is refused too.
+
+`compact`, `continue` and a skill reply once the run has started; `kc wait` gives the outcome. A compaction finishes
+as `compacted`, or as `nothing` when there was nothing to summarize.
+Without `--json` the result text is printed. With it the output has the session's `status`, the `result` text and,
+for `undo`, `undone` with the `prompt` that was taken back and the `changedFiles` of its turn. A refused command
+exits with 1.
+
+`kc command` is refused from a process a tool started, as `kc answer`, `kc agent`, `kc model` and `kc effort` are, so
+a model cannot change its own session through its shell tool.
+
+```
+kc command ses_01ab title "Fix the login bug"
+kc command ses_01ab undo --json
+```
 
 ## kc cancel
 

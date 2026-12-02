@@ -74,7 +74,7 @@ internal static class KcApp
             return await Headless.RunCommand.RunAsync(paths, args[1..]);
         }
 
-        if (args is ["status" or "read" or "stats" or "send" or "wait" or "pending" or "answer" or "agent" or "model" or "effort" or "cancel" or "end" or "events", ..] || (args is ["sessions", ..] && args.Contains("--live")))
+        if (args is ["status" or "read" or "stats" or "send" or "wait" or "pending" or "answer" or "agent" or "model" or "effort" or "command" or "cancel" or "end" or "events", ..] || (args is ["sessions", ..] && args.Contains("--live")))
         {
             return await Commands.ControlCommands.RunAsync(paths, args);
         }
