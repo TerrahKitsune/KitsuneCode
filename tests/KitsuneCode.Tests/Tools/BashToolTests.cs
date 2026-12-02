@@ -8,20 +8,15 @@ using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Tests.Tools;
 
-public class BashToolTests : IDisposable
+public sealed class BashToolTests : IDisposable
 {
-    readonly TempDir _dir = new();
-    static readonly ShellConfig GitBash = ShellDetector.Detect();
-    static readonly ShellConfig PowerShell = new() { Kind = ShellKind.PowerShell, Path = ShellDetector.PowerShellPath };
+    private static readonly ShellConfig GitBash = ShellDetector.Detect();
+    private static readonly ShellConfig PowerShell = new() { Kind = ShellKind.PowerShell, Path = ShellDetector.PowerShellPath };
+    private readonly TempDir _dir = new();
+
+    private ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
 
     public void Dispose() => _dir.Dispose();
-
-    ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
-
-    Task<ToolResult> Run(ShellConfig shell, object args, string[]? envRemove = null) => Cancellable(shell, args, CancellationToken.None, envRemove);
-
-    Task<ToolResult> Cancellable(ShellConfig shell, object args, CancellationToken cancellationToken, string[]? envRemove = null) =>
-        new BashTool(shell, envRemove ?? [], new OutputLimits()).ExecuteAsync(JsonSerializer.SerializeToElement(args), Context, cancellationToken);
 
     [Fact]
     public async Task Git_bash_runs_in_the_working_folder_with_utf8_and_coreutils()
@@ -61,7 +56,10 @@ public class BashToolTests : IDisposable
             var result = await Run(GitBash, new { command = "echo \"[$KC_TEST_REMOVE_ME]\"" }, envRemove: ["KC_TEST_REMOVE_ME"]);
             Assert.Equal("[]", result.Output);
         }
-        finally { Environment.SetEnvironmentVariable("KC_TEST_REMOVE_ME", null); }
+        finally
+        {
+            Environment.SetEnvironmentVariable("KC_TEST_REMOVE_ME", null);
+        }
     }
 
     [Fact]
@@ -96,7 +94,10 @@ public class BashToolTests : IDisposable
         }
         finally
         {
-            foreach (var p in Process.GetProcessesByName("sleep").Where(p => CommandLine(p.Id)?.EndsWith(" 304") == true)) p.Kill();
+            foreach (var p in Process.GetProcessesByName("sleep").Where(p => CommandLine(p.Id)?.EndsWith(" 304") == true))
+            {
+                p.Kill();
+            }
         }
     }
 
@@ -128,15 +129,14 @@ public class BashToolTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_dir.Combine("log"), "tool-output", "c.txt")));
     }
 
-    // Children of this test process that are Git's sleep.exe with the test durations.
-    static async Task AssertNoSleepersAsync()
+    [Fact]
+    public void The_description_names_the_shell()
     {
-        await Task.Delay(500, TestContext.Current.CancellationToken);
-        var sleepers = Process.GetProcessesByName("sleep")
-            .Where(p => { try { return p.MainModule?.FileName.Contains(@"\Git\", StringComparison.OrdinalIgnoreCase) == true; } catch { return false; } })
-            .Where(p => CommandLine(p.Id) is { } line && (line.EndsWith(" 300") || line.EndsWith(" 301") || line.EndsWith(" 302") || line.EndsWith(" 303")))
-            .ToList();
-        Assert.Empty(sleepers);
+        OnlyOn.Windows();
+        Assert.Contains("Git Bash", new BashTool(GitBash, [], new OutputLimits()).Description);
+        var ps = new BashTool(PowerShell, [], new OutputLimits()).Description;
+        Assert.Contains("Windows PowerShell 5.1", ps);
+        Assert.Contains("There is no `&&`", ps);
     }
 
     internal static string? CommandLine(int pid)
@@ -149,13 +149,29 @@ public class BashToolTests : IDisposable
         return output.Length == 0 ? null : output.Trim('"');
     }
 
-    [Fact]
-    public void The_description_names_the_shell()
+    // Children of this test process that are Git's sleep.exe with the test durations.
+    private static async Task AssertNoSleepersAsync()
     {
-        OnlyOn.Windows();
-        Assert.Contains("Git Bash", new BashTool(GitBash, [], new OutputLimits()).Description);
-        var ps = new BashTool(PowerShell, [], new OutputLimits()).Description;
-        Assert.Contains("Windows PowerShell 5.1", ps);
-        Assert.Contains("There is no `&&`", ps);
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+        var sleepers = Process.GetProcessesByName("sleep")
+            .Where(p =>
+            {
+                try
+                {
+                    return p.MainModule?.FileName.Contains(@"\Git\", StringComparison.OrdinalIgnoreCase) == true;
+                }
+catch
+{
+    return false;
+}
+})
+            .Where(p => CommandLine(p.Id) is { } line && (line.EndsWith(" 300") || line.EndsWith(" 301") || line.EndsWith(" 302") || line.EndsWith(" 303")))
+            .ToList();
+        Assert.Empty(sleepers);
     }
+
+    private Task<ToolResult> Run(ShellConfig shell, object args, string[]? envRemove = null) => Cancellable(shell, args, CancellationToken.None, envRemove);
+
+    private Task<ToolResult> Cancellable(ShellConfig shell, object args, CancellationToken cancellationToken, string[]? envRemove = null) =>
+        new BashTool(shell, envRemove ?? [], new OutputLimits()).ExecuteAsync(JsonSerializer.SerializeToElement(args), Context, cancellationToken);
 }

@@ -6,12 +6,16 @@ namespace KitsuneCode.Core.Tools.BuiltIn;
 /// </summary>
 public sealed class FileReadTracker(Action<string, DateTime>? persist = null)
 {
-    readonly Dictionary<string, DateTime> _read = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _read = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     public void MarkRead(string path)
     {
         var stamp = File.GetLastWriteTimeUtc(path);
-        lock (_read) _read[path] = stamp;
+        lock (_read)
+        {
+            _read[path] = stamp;
+        }
+
         persist?.Invoke(path, stamp);
     }
 
@@ -19,19 +23,33 @@ public sealed class FileReadTracker(Action<string, DateTime>? persist = null)
     public void Restore(IEnumerable<(string Path, DateTime LastWriteUtc)> seen)
     {
         lock (_read)
-            foreach (var (path, stamp) in seen) _read[path] = stamp;
+        {
+            foreach (var (path, stamp) in seen)
+            {
+                _read[path] = stamp;
+            }
+        }
     }
 
     /// <summary>Null when the file may be changed; otherwise why not.</summary>
     public string? CheckCanChange(string path)
     {
-        if (!File.Exists(path)) return null;
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
         lock (_read)
         {
             if (!_read.TryGetValue(path, out var seen))
+            {
                 return $"You must read {path} with the read tool before changing it.";
+            }
+
             if (File.GetLastWriteTimeUtc(path) != seen)
+            {
                 return $"{path} has changed since it was last read. Read it again before changing it.";
+            }
         }
         return null;
     }

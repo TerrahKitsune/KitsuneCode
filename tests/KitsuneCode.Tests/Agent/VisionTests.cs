@@ -7,15 +7,6 @@ namespace KitsuneCode.Tests.Agent;
 
 public class VisionTests
 {
-    /// <summary>The first-run config with <paramref name="visionJson"/> (for example <c>"vision": true,</c>) on the local model, plus an Anthropic provider with an opus model.</summary>
-    static SessionHarness Harness(string visionJson = "") => new(paths =>
-    {
-        SessionHarness.EditLlama(paths, text => text.Replace("\"id\": \"local\",", "\"id\": \"local\", " + visionJson));
-        SessionHarness.AddProviderFile(paths, "anthropic", """
-            { "connection": { "type": "anthropic", "apiKey": "{env:KC_TEST_VISION_KEY}" }, "models": { "opus": { "id": "claude-opus-5-5" } } }
-            """);
-    });
-
     [Fact]
     public async Task Explicit_true_and_false_win_over_what_the_server_says()
     {
@@ -96,11 +87,6 @@ public class VisionTests
         Assert.Null(h.Provider.Requests[0].Config.Vision);
     }
 
-    // ---- /props
-
-    static OpenAIProvider Provider(FakeHttp http) =>
-        new("llama", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://127.0.0.1:9931/v1" }, http.Client());
-
     [Theory]
     [InlineData("""{"model_path":"m.gguf","modalities":{"vision":true,"audio":false}}""", true)]
     [InlineData("""{"model_path":"m.gguf","modalities":{"vision":false}}""", false)]
@@ -122,4 +108,17 @@ public class VisionTests
 
         Assert.Equal(new LoadedModelInfo(null, null), info);
     }
+
+    /// <summary>The first-run config with <paramref name="visionJson"/> (for example <c>"vision": true,</c>) on the local model, plus an Anthropic provider with an opus model.</summary>
+    private static SessionHarness Harness(string visionJson = "") => new(paths =>
+    {
+        SessionHarness.EditLlama(paths, text => text.Replace("\"id\": \"local\",", "\"id\": \"local\", " + visionJson));
+        SessionHarness.AddProviderFile(paths, "anthropic", """
+            { "connection": { "type": "anthropic", "apiKey": "{env:KC_TEST_VISION_KEY}" }, "models": { "opus": { "id": "claude-opus-5-5" } } }
+            """);
+    });
+
+    // ---- /props
+    private static OpenAIProvider Provider(FakeHttp http) =>
+        new("llama", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://127.0.0.1:9931/v1" }, http.Client());
 }

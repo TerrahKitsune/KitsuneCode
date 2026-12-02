@@ -8,9 +8,9 @@ namespace KitsuneCode.Tests.Control;
 /// <summary>What <c>kc wait</c> and <c>kc send --wait</c> answer, and when the server lets go of a waiter.</summary>
 public class ControlServerWaitTests
 {
-    static CancellationToken Timeout => new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token;
+    private static readonly RunTotals NoTotals = new(1, 0, 0, 0, 0, null, 0);
 
-    static readonly RunTotals NoTotals = new(1, 0, 0, 0, 0, null, 0);
+    private static CancellationToken Timeout => new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token;
 
     [Fact]
     public async Task Send_and_wait_ignores_the_end_of_a_turn_the_message_missed()
@@ -18,8 +18,15 @@ public class ControlServerWaitTests
         using var h = new SessionHarness();
         var events = new EventBroadcaster(h.Sink);
         using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
-        var target = new ControlTarget(session, () => true, null,
-            (text, _) => { session.QueueMessage(text); return Task.FromResult(ControlTarget.Queued); },
+        var target = new ControlTarget(
+            session,
+            () => true,
+            null,
+            (text, _) =>
+            {
+                session.QueueMessage(text);
+                return Task.FromResult(ControlTarget.Queued);
+            },
             _ => Task.FromResult(ControlTarget.NothingRunning));
         using var server = new ControlServer(session.Id, target, events);
         var control = new SessionControl(h.Paths, h.Store);
@@ -45,8 +52,15 @@ public class ControlServerWaitTests
         using var h = new SessionHarness();
         var events = new EventBroadcaster(h.Sink);
         using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
-        var target = new ControlTarget(session, () => false, null,
-            (text, _) => { session.QueueMessage(text); return Task.FromResult(ControlTarget.Queued); },
+        var target = new ControlTarget(
+            session,
+            () => false,
+            null,
+            (text, _) =>
+            {
+                session.QueueMessage(text);
+                return Task.FromResult(ControlTarget.Queued);
+            },
             _ => Task.FromResult(ControlTarget.NothingRunning));
         using var server = new ControlServer(session.Id, target, events);
         var control = new SessionControl(h.Paths, h.Store);
@@ -101,6 +115,9 @@ public class ControlServerWaitTests
             Assert.Equal("finished", outcome.Outcome);
             Assert.Equal("the answer", outcome.Answer);
         }
-        finally { server.Dispose(); }
+        finally
+        {
+            server.Dispose();
+        }
     }
 }

@@ -9,7 +9,7 @@ namespace KitsuneCode.Tests.Config;
 /// </summary>
 public class JsonFormatTests
 {
-    const string Agent = """{ "name": "{name}", "systemPrompt": "hi" }""";
+    private const string Agent = """{ "name": "{name}", "systemPrompt": "hi" }""";
 
     [Fact]
     public void A_json_file_with_comments_and_trailing_commas_loads()

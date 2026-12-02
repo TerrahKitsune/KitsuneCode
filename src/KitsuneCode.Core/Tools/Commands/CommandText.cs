@@ -12,10 +12,18 @@ public static class CommandText
     /// </summary>
     public static string Quoted(string value, string? quote, string? escape)
     {
-        if (string.IsNullOrEmpty(quote)) return value;
+        if (string.IsNullOrEmpty(quote))
+        {
+            return value;
+        }
+
         if (!string.IsNullOrEmpty(escape))
         {
-            if (escape.Length == 1 && escape != quote) value = value.Replace(escape, escape + escape);
+            if (escape.Length == 1 && escape != quote)
+            {
+                value = value.Replace(escape, escape + escape);
+            }
+
             value = value.Replace(quote, escape + quote);
         }
         return quote + value + quote;

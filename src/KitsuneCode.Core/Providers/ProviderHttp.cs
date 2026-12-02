@@ -1,12 +1,12 @@
-using System.Text.Json.Nodes;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace KitsuneCode.Core.Providers;
 
 /// <summary>What the providers share about HTTP: error responses, connection failures and base URLs.</summary>
 internal static class ProviderHttp
 {
-    const int MaxErrorText = 500;
+    private const int MaxErrorText = 500;
 
     /// <summary>The <c>error.message</c> of an error body (or <c>error</c> when it is a string), else the body itself cut short, else null.</summary>
     public static string? ErrorMessage(string body)
@@ -16,14 +16,15 @@ internal static class ProviderHttp
             if (JsonNode.Parse(body) is JsonObject root)
             {
                 string? message = root["error"] switch { JsonObject error => Text(error["message"]), { } text => Text(text), _ => null };
-                if (message is not null) return message;
+                if (message is not null)
+                {
+                    return message;
+                }
             }
         }
         catch (JsonException) { }
         return body.Length == 0 ? null : body.Length <= MaxErrorText ? body : body[..MaxErrorText] + "…";
     }
-
-    static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
     /// <summary>
     /// A failure to reach the server: the connection was refused or dropped, or the connect timeout ran out (which the
@@ -41,7 +42,10 @@ internal static class ProviderHttp
         var wait = headerTimeout ?? Sse.IdleTimeout;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(wait);
-        try { return await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, limit.Token); }
+        try
+        {
+            return await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+        }
         catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new HttpRequestException($"The server did not start answering within {wait.TotalSeconds:0.##} seconds.");
@@ -58,4 +62,6 @@ internal static class ProviderHttp
         var wait = response.Headers.RetryAfter is { } r ? r.Delta ?? (r.Date is { } d ? d - DateTimeOffset.UtcNow : null) : null;
         return wait is { } w && w < TimeSpan.Zero ? TimeSpan.Zero : wait;
     }
+
+    private static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 }

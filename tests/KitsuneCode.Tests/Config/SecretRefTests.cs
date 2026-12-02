@@ -4,7 +4,7 @@ namespace KitsuneCode.Tests.Config;
 
 public class SecretRefTests
 {
-    const string Value = "sk-test-SECRET-VALUE-123";
+    private const string Value = "sk-test-SECRET-VALUE-123";
 
     [Fact]
     public void File_reference_resolves_trimmed_contents()
@@ -29,7 +29,10 @@ public class SecretRefTests
             Assert.Equal(Value, secret.Resolve());
             Assert.Equal($"{{env:{name}}}", secret.ToString());
         }
-        finally { Environment.SetEnvironmentVariable(name, null); }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, null);
+        }
     }
 
     [Fact]

@@ -9,24 +9,6 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>How a run ends and what it leaves behind when something other than the happy path happens inside it.</summary>
 public class AgentLoopFixTests
 {
-    sealed class EchoTool : ITool
-    {
-        public string Name => "echo";
-        public string Description => "Echoes.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(new ToolResult("echo"));
-    }
-
-    /// <summary>A sink that throws for one kind of event, like a front end that fails in the middle of a step.</summary>
-    sealed class ThrowingSink(IRunEventSink inner) : IRunEventSink
-    {
-        public void Emit(RunEvent e)
-        {
-            if (e is ToolStarted) throw new InvalidOperationException("the front end broke");
-            inner.Emit(e);
-        }
-    }
-
     [Fact]
     public async Task A_failure_inside_a_step_leaves_no_tool_call_running_in_a_complete_message()
     {
@@ -43,24 +25,17 @@ public class AgentLoopFixTests
         Assert.Contains("the front end broke", reply.ToolCalls.Single().Output);
     }
 
-    /// <summary>A sink that fails whenever a tool call is reported finished, as a store that fails to save the result would.</summary>
-    sealed class FailingOnFinishSink(IRunEventSink inner) : IRunEventSink
-    {
-        public void Emit(RunEvent e)
-        {
-            if (e is ToolFinished) throw new InvalidOperationException("the result could not be saved");
-            inner.Emit(e);
-        }
-    }
-
     [Fact]
     public async Task A_call_that_ran_keeps_its_result_when_saving_it_failed_and_later_calls_are_still_finished()
     {
         using var h = new SessionHarness();
         h.Tools.Add(new EchoTool());
         var usage = new KitsuneCode.Core.Providers.ProviderUsage(100, 10, 5, null, null, null);
-        h.Provider.Reply(new KitsuneCode.Core.Providers.ToolCallBegun(0, "c1", "echo"), new KitsuneCode.Core.Providers.ToolCallArguments(0, "{}"),
-            new KitsuneCode.Core.Providers.ToolCallBegun(1, "c2", "echo"), new KitsuneCode.Core.Providers.ToolCallArguments(1, "{}"),
+        h.Provider.Reply(
+            new KitsuneCode.Core.Providers.ToolCallBegun(0, "c1", "echo"),
+            new KitsuneCode.Core.Providers.ToolCallArguments(0, "{}"),
+            new KitsuneCode.Core.Providers.ToolCallBegun(1, "c2", "echo"),
+            new KitsuneCode.Core.Providers.ToolCallArguments(1, "{}"),
             new KitsuneCode.Core.Providers.CallFinished("tool_calls", usage));
         using var session = AgentSession.Create(h.Services(), new FailingOnFinishSink(h.Sink), h.Folder, null, null);
 
@@ -89,5 +64,42 @@ public class AgentLoopFixTests
         Assert.False(session.HasQueued);
         Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.Contains("1 queued message"));
         Assert.DoesNotContain(h.Provider.Requests[1].Messages, m => m.Text.Contains("steer that was never read"));
+    }
+
+    private sealed class EchoTool : ITool
+    {
+        public string Name => "echo";
+        public string Description => "Echoes.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(new ToolResult("echo"));
+    }
+
+    /// <summary>A sink that throws for one kind of event, like a front end that fails in the middle of a step.</summary>
+    private sealed class ThrowingSink(IRunEventSink inner) : IRunEventSink
+    {
+        public void Emit(RunEvent e)
+        {
+            if (e is ToolStarted)
+            {
+                throw new InvalidOperationException("the front end broke");
+            }
+
+            inner.Emit(e);
+        }
+    }
+
+    /// <summary>A sink that fails whenever a tool call is reported finished, as a store that fails to save the result would.</summary>
+    private sealed class FailingOnFinishSink(IRunEventSink inner) : IRunEventSink
+    {
+        public void Emit(RunEvent e)
+        {
+            if (e is ToolFinished)
+            {
+                throw new InvalidOperationException("the result could not be saved");
+            }
+
+            inner.Emit(e);
+        }
     }
 }

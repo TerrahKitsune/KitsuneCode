@@ -6,20 +6,12 @@ namespace KitsuneCode.Tests.Agent;
 
 public class OutputLimitTests
 {
-    const string Message = "Output limit reached. Carry on directly and break the work into smaller pieces.";
-
-    static SessionHarness WithAgent(string onOutputLimit) => new(paths =>
-        File.WriteAllText(Path.Combine(paths.AgentsDir, "cutoff.json"), $$"""{ "name": "cutoff", "systemPrompt": "p", "environment": false {{onOutputLimit}} }"""));
-
-    static ProviderEvent[] Cut(params ProviderEvent[] events) =>
-        [.. events, new CallFinished("length", new ProviderUsage(100, 0, 512, null, null, null))];
-
-    static string RetryJson(int maxRetries = 2) => $$""", "onOutputLimit": { "action": "retry", "message": "{{Message}}", "maxRetries": {{maxRetries}} }""";
+    private const string Message = "Output limit reached. Carry on directly and break the work into smaller pieces.";
 
     [Fact]
     public async Task Stop_is_the_default_and_keeps_todays_behaviour()
     {
-        using var h = WithAgent("");
+        using var h = WithAgent(string.Empty);
         h.Provider.Reply(Cut(new ReasoningChunk("thinking forever")));
         using var session = h.NewSession("cutoff");
         var result = await session.RunAsync("go", CancellationToken.None);
@@ -67,7 +59,11 @@ public class OutputLimitTests
     public async Task Retries_stop_at_maxRetries_and_a_real_user_message_resets_the_count()
     {
         using var h = WithAgent(RetryJson(maxRetries: 2));
-        for (int i = 0; i < 3; i++) h.Provider.Reply(Cut(new ReasoningChunk($"cut {i}")));
+        for (int i = 0; i < 3; i++)
+        {
+            h.Provider.Reply(Cut(new ReasoningChunk($"cut {i}")));
+        }
+
         h.Provider.Reply(Cut(new ReasoningChunk("cut again"))).Text("finally");
         using var session = h.NewSession("cutoff");
 
@@ -114,4 +110,12 @@ public class OutputLimitTests
         using var negative = WithAgent(""", "onOutputLimit": { "action": "stop", "maxRetries": -1 }""");
         Assert.Contains("onOutputLimit.maxRetries", Assert.Throws<KitsuneCode.Core.Config.ConfigException>(() => negative.Services().Config.Agent("cutoff")).Message);
     }
+
+    private static SessionHarness WithAgent(string onOutputLimit) => new(paths =>
+        File.WriteAllText(Path.Combine(paths.AgentsDir, "cutoff.json"), $$"""{ "name": "cutoff", "systemPrompt": "p", "environment": false {{onOutputLimit}} }"""));
+
+    private static ProviderEvent[] Cut(params ProviderEvent[] events) =>
+        [.. events, new CallFinished("length", new ProviderUsage(100, 0, 512, null, null, null))];
+
+    private static string RetryJson(int maxRetries = 2) => $$""", "onOutputLimit": { "action": "retry", "message": "{{Message}}", "maxRetries": {{maxRetries}} }""";
 }

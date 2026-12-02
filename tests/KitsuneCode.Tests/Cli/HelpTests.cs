@@ -6,13 +6,6 @@ namespace KitsuneCode.Tests.Cli;
 /// <summary><c>kc --help</c>, the help of each command, and the document that describes the same commands.</summary>
 public partial class HelpTests
 {
-    /// <summary>A command where the overview lists it: at the start of a line or of a column, not in a sentence.</summary>
-    [GeneratedRegex(@"(?<=^\s*|\s{2})kc ([a-z]+)\b", RegexOptions.Multiline)]
-    private static partial Regex CommandMention();
-
-    [GeneratedRegex(@"--[a-z][a-z-]*")]
-    private static partial Regex Option();
-
     [Theory]
     [InlineData(new[] { "run", "--help" }, "run")]
     [InlineData(new[] { "send", "-h" }, "send")]
@@ -48,8 +41,16 @@ public partial class HelpTests
     public void The_command_line_document_covers_every_command_and_every_option_the_help_names()
     {
         string? root = AppContext.BaseDirectory;
-        while (root is not null && !File.Exists(Path.Combine(root, "KitsuneCode.sln"))) root = Path.GetDirectoryName(root);
-        if (root is null) Assert.Skip("The source folder isn't next to the test run.");
+        while (root is not null && !File.Exists(Path.Combine(root, "KitsuneCode.sln")))
+        {
+            root = Path.GetDirectoryName(root);
+        }
+
+        if (root is null)
+        {
+            Assert.Skip("The source folder isn't next to the test run.");
+        }
+
         string document = File.ReadAllText(Path.Combine(root, "docs", "cli.md"));
 
         var missing = Help.Commands.Where(command => !document.Contains($"kc {command}")).Select(command => $"kc {command}")
@@ -58,4 +59,11 @@ public partial class HelpTests
 
         Assert.Empty(missing);
     }
+
+    /// <summary>A command where the overview lists it: at the start of a line or of a column, not in a sentence.</summary>
+    [GeneratedRegex(@"(?<=^\s*|\s{2})kc ([a-z]+)\b", RegexOptions.Multiline)]
+    private static partial Regex CommandMention();
+
+    [GeneratedRegex(@"--[a-z][a-z-]*")]
+    private static partial Regex Option();
 }

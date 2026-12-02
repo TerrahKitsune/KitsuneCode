@@ -10,38 +10,6 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>A long single turn that fills the context: compaction frees room mid-turn, an overflow is retried, and a turn that can't fit ends as <c>context</c>.</summary>
 public class ContextRescueTests
 {
-    /// <summary>Returns <c>n</c> characters, so a test can make one step much bigger than the others.</summary>
-    sealed class BulkTool : ITool
-    {
-        public string Name => "bulk";
-        public string Description => "Returns n characters.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"n":{"type":"integer"}}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
-            Task.FromResult(new ToolResult(new string('x', input.GetProperty("n").GetInt32())));
-    }
-
-    static SessionHarness TinyWindow()
-    {
-        var h = new SessionHarness(paths =>
-        {
-            File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
-            File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), """
-                { "name": "small", "systemPrompt": "sys", "environment": false, "tools": { "bulk": "allow" }, "compaction": { "at": 0.5, "keepTurns": 1 } }
-                """);
-        });
-        h.Tools.Add(new BulkTool());
-        return h;
-    }
-
-    static ProviderEvent[] Step(long prompt, int n) =>
-        [new ToolCallBegun(0, "c", "bulk"), new ToolCallArguments(0, $$"""{"n":{{n}}}"""), new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null))];
-
-    static ProviderEvent[] Text(string text, long prompt) =>
-        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
-
-    static ProviderEvent[] Cut(long prompt, long output) =>
-        [new TextChunk("partial"), new CallFinished("length", new ProviderUsage(prompt, 0, output, null, null, null))];
-
     [Fact]
     public async Task A_single_turn_that_crosses_the_threshold_compacts_its_older_steps_and_carries_on()
     {
@@ -59,6 +27,7 @@ public class ContextRescueTests
     public async Task The_steps_kept_are_limited_by_size_not_only_by_count()
     {
         using var h = TinyWindow();
+
         // Three steps, fewer than KeepSteps; the first holds almost everything. It is the one that goes.
         h.Provider.Reply(Step(100, 4000)).Reply(Step(300, 10)).Reply(Step(600, 10)).Reply(Text("SUMMARY", 700)).Reply(Text("done", 200));
         using var session = h.NewSession("small");
@@ -146,5 +115,38 @@ public class ContextRescueTests
 
         Assert.Equal(("context", ExitCode.Context), (result.Finish, result.ExitCode));
         Assert.Equal("context", h.Sink.Of<RunDone>().Single().Finish);
+    }
+
+    private static SessionHarness TinyWindow()
+    {
+        var h = new SessionHarness(paths =>
+        {
+            File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), """
+                { "name": "small", "systemPrompt": "sys", "environment": false, "tools": { "bulk": "allow" }, "compaction": { "at": 0.5, "keepTurns": 1 } }
+                """);
+        });
+        h.Tools.Add(new BulkTool());
+        return h;
+    }
+
+    private static ProviderEvent[] Step(long prompt, int n) =>
+        [new ToolCallBegun(0, "c", "bulk"), new ToolCallArguments(0, $$"""{"n":{{n}}}"""), new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null))];
+
+    private static ProviderEvent[] Text(string text, long prompt) =>
+        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
+
+    private static ProviderEvent[] Cut(long prompt, long output) =>
+        [new TextChunk("partial"), new CallFinished("length", new ProviderUsage(prompt, 0, output, null, null, null))];
+
+    /// <summary>Returns <c>n</c> characters, so a test can make one step much bigger than the others.</summary>
+    private sealed class BulkTool : ITool
+    {
+        public string Name => "bulk";
+        public string Description => "Returns n characters.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"n":{"type":"integer"}}}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(new ToolResult(new string('x', input.GetProperty("n").GetInt32())));
     }
 }

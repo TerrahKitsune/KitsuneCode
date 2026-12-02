@@ -6,16 +6,17 @@ using KitsuneCode.Tests.Agent;
 
 namespace KitsuneCode.Tests.Providers;
 
-public class AnthropicReasoningRulesTests : IDisposable
+public sealed class AnthropicReasoningRulesTests : IDisposable
 {
+    private static readonly ModelRef Opus = new("opus", "anthropic", "claude-opus-5-5");
+
+    private static readonly ModelRef Sonnet = new("sonnet", "anthropic", "claude-sonnet-5-5");
+
     // The key variables these tests set are cleared when the class is done with them.
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("KC_TEST_ANTHROPIC_KEY2", null);
     }
-
-    static readonly ModelRef Opus = new("opus", "anthropic", "claude-opus-5-5");
-    static readonly ModelRef Sonnet = new("sonnet", "anthropic", "claude-sonnet-5-5");
 
     [Fact]
     public async Task Signed_thinking_goes_back_after_a_switch_between_anthropic_models()
@@ -29,7 +30,9 @@ public class AnthropicReasoningRulesTests : IDisposable
         };
         var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
         var provider = new AnthropicProvider("anthropic", new ProviderConfig { Type = ProviderType.Anthropic, ApiKey = SecretRef.Parse("{env:KC_TEST_ANTHROPIC_KEY2}") }, http.Client());
-        await foreach (var _ in provider.StreamAsync(new ChatRequest(Opus, new ModelConfig { Provider = "anthropic", Id = "claude-opus-5-5" }, "s", history, [], null), CancellationToken.None)) { }
+        await foreach (var _ in provider.StreamAsync(new ChatRequest(Opus, new ModelConfig { Provider = "anthropic", Id = "claude-opus-5-5" }, "s", history, [], null), CancellationToken.None))
+        {
+        }
         var assistant = JsonNode.Parse(http.Bodies[0])!["messages"]![1]!["content"]!.AsArray();
         Assert.Equal(("thinking", "SONNET-SIG"), ((string?)assistant[0]!["type"], (string?)assistant[0]!["signature"]));
     }

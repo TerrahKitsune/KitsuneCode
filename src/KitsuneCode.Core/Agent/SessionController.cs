@@ -1,48 +1,16 @@
 namespace KitsuneCode.Core.Agent;
 
-/// <summary>What a front end, including the control pipe, can ask of a live session.</summary>
-public abstract record SessionCommand;
-
-public sealed record SendMessage(string Text, IReadOnlyList<Tools.ToolImage>? Images = null) : SessionCommand;
-
-/// <summary>Runs on the history as it is, adding no message (<c>/continue</c>), when the model still owes a reply.</summary>
-public sealed record ContinueRun : SessionCommand;
-
-public sealed record CancelRun : SessionCommand;
-
-public sealed record SwitchAgent(string Name) : SessionCommand;
-
-public sealed record SwitchModel(string Name) : SessionCommand;
-
-/// <summary>Reads the session's agent again after its file changed; the model and effort stay.</summary>
-public sealed record ReloadAgent : SessionCommand;
-
-public sealed record SetEffort(string? Level) : SessionCommand;
-
-public sealed record ChangeFolder(string Folder) : SessionCommand;
-
-/// <summary>Compacts now (<c>/compact</c>), as a run: one at a time, cancellable.</summary>
-public sealed record CompactNow : SessionCommand;
-
 /// <summary>
 /// Runs commands against one session: one run at a time, cancellable. Results arrive as the session's events.
 /// </summary>
-public sealed class SessionController(AgentSession session)
+public sealed class SessionController(AgentSession session) : IDisposable
 {
-    CancellationTokenSource? _run;
+    private CancellationTokenSource? _run;
+
     public Task<RunResult>? CurrentRun { get; private set; }
 
     public AgentSession Session { get; } = session;
     public bool Running => CurrentRun is { IsCompleted: false };
-
-    void Start(Func<CancellationToken, Task<RunResult>> work)
-    {
-        if (Running) throw new SessionException("A run is already in progress.");
-        _run?.Dispose();
-        _run = new CancellationTokenSource();
-        var token = _run.Token;
-        CurrentRun = Task.Run(() => work(token));
-    }
 
     /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="ContinueRun"/> and <see cref="CompactNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
     public void Execute(SessionCommand command)
@@ -55,9 +23,12 @@ public sealed class SessionController(AgentSession session)
                 return;
             case ContinueRun:
                 if (!Session.CanContinue)
+                {
                     throw new SessionException(Session.Context().LastOrDefault()?.Finish == "length"
                         ? "The last reply stopped at the output limit, so the model owes nothing more: send a prompt to have it go on."
                         : "Nothing to continue: the model has answered. Send a prompt.");
+                }
+
                 Start(Session.ContinueAsync);
                 return;
             case CompactNow:
@@ -65,7 +36,10 @@ public sealed class SessionController(AgentSession session)
                 {
                     var watch = System.Diagnostics.Stopwatch.StartNew();
                     bool compacted;
-                    try { compacted = await Session.CompactAsync("manual", token); }
+                    try
+                    {
+                        compacted = await Session.CompactAsync("manual", token);
+                    }
                     catch (OperationCanceledException) when (token.IsCancellationRequested)
                     {
                         return new RunResult("cancelled", ExitCode.Cancelled, new Events.RunTotals(0, 0, 0, 0, 0, null, watch.ElapsedMilliseconds));
@@ -89,11 +63,37 @@ public sealed class SessionController(AgentSession session)
                 Session.SetReasoningEffort(effort.Level);
                 return;
             case ChangeFolder change:
-                if (Running) throw new SessionException("A run is in progress; the folder can change between turns.");
+                if (Running)
+                {
+                    throw new SessionException("A run is in progress; the folder can change between turns.");
+                }
+
                 Session.ChangeFolder(change.Folder);
                 return;
             default:
                 throw new ArgumentException($"Unknown command {command.GetType().Name}.", nameof(command));
         }
+    }
+
+    public void Dispose()
+    {
+        // A run that is still going holds the token, so its source is left to the collector rather than disposed under it.
+        if (!Running)
+        {
+            _run?.Dispose();
+        }
+    }
+
+    private void Start(Func<CancellationToken, Task<RunResult>> work)
+    {
+        if (Running)
+        {
+            throw new SessionException("A run is already in progress.");
+        }
+
+        _run?.Dispose();
+        _run = new CancellationTokenSource();
+        var token = _run.Token;
+        CurrentRun = Task.Run(() => work(token));
     }
 }

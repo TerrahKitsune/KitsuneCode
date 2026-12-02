@@ -16,121 +16,8 @@ namespace KitsuneCode.Tests.Mcp;
 /// </summary>
 public class McpCacheTests
 {
-    const string Schema = """{"type":"object","properties":{"text":{"type":"string"}}}""";
-    const string ReorderedSchema = """{"properties":{"text":{"type":"string"}},"type":"object"}""";
-
-    /// <summary>An in-process server whose tool list the test sets; <see cref="ToolsChangedAsync"/> tells the client it changed.</summary>
-    sealed class Fake(Rig rig, CancellationToken cancellationToken) : IAsyncDisposable
-    {
-        readonly Pipe _toServer = new(), _toClient = new();
-        McpServer? _server;
-        Task _run = Task.CompletedTask;
-
-        public IClientTransport Start()
-        {
-            var options = new McpServerOptions
-            {
-                ServerInfo = new Implementation { Name = "fake", Version = "1" },
-                Capabilities = new ServerCapabilities { Tools = new ToolsCapability { ListChanged = true } },
-                Handlers = new McpServerHandlers
-                {
-                    ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult
-                    {
-                        Tools = [.. rig.Tools.Select(t => new Tool { Name = t.Name, Description = t.Description, InputSchema = JsonDocument.Parse(t.Schema).RootElement.Clone() })],
-                    }),
-                    CallToolHandler = (request, _) =>
-                    {
-                        rig.Runs.Add(request.Params!.Name);
-                        return ValueTask.FromResult(new CallToolResult { Content = [new TextContentBlock { Text = "ok" }] });
-                    },
-                },
-            };
-            _server = McpServer.Create(new StreamServerTransport(_toServer.Reader.AsStream(), _toClient.Writer.AsStream()), options);
-            _run = _server.RunAsync(cancellationToken);
-            return new StreamClientTransport(_toServer.Writer.AsStream(), _toClient.Reader.AsStream());
-        }
-
-        public Task ToolsChangedAsync() => _server!.SendNotificationAsync(NotificationMethods.ToolListChangedNotification, cancellationToken);
-
-        public async ValueTask DisposeAsync()
-        {
-            if (_server is { } server) await server.DisposeAsync();
-            await _toClient.Writer.CompleteAsync();
-            await _toServer.Reader.CompleteAsync();
-            try { await _run; } catch (Exception) { /* the pipes close with the client */ }
-        }
-    }
-
-    sealed record FakeTool(string Name, string Description, string Schema = Schema);
-
-    sealed class Rig : IAsyncDisposable
-    {
-        readonly CancellationTokenSource _stop = new();
-        public TempDir Dir { get; }
-        public List<FakeTool> Tools { get; set; } = [new("work", "Answers."), new("read", "Reads.")];
-        public List<string> Runs { get; } = [];
-        public List<Fake> Started { get; } = [];
-        public List<string> Notices { get; } = [];
-        public bool FailStart;
-        /// <summary>When set, a start waits for it while holding the connect lock, as a slow server does.</summary>
-        public ManualResetEventSlim? Gate;
-        public McpServers Servers { get; private set; } = null!;
-        public string CacheDir => Dir.Combine("cache", "mcp");
-
-        public Rig(TempDir? dir = null, McpServerConfig? server = null)
-        {
-            Dir = dir ?? new TempDir();
-            Servers = Open(new McpConfig { Servers = { ["fake"] = server ?? Stdio() } });
-        }
-
-        public static McpServerConfig Stdio(string command = "unused") => new() { Type = McpTransport.Stdio, Command = command, TimeoutMs = 10000 };
-
-        /// <summary>A new session's servers on the same folder, so on the same cache.</summary>
-        public McpServers Open(McpConfig config)
-        {
-            if (Servers is not null) _closed.Add(Servers);
-            return Servers = new McpServers(config, Dir.Path, new FixedElicitationAnswer("decline"), new FileLog(Dir.Combine("log.txt")), CacheDir)
-        {
-            TransportFactory = _ =>
-            {
-                Gate?.Wait();
-                if (FailStart) throw new InvalidOperationException("the server would not start");
-                var fake = new Fake(this, _stop.Token);
-                Started.Add(fake);
-                return fake.Start();
-            },
-            Notice = Notices.Add,
-        };
-        }
-
-        readonly List<McpServers> _closed = [];
-
-        public static AgentConfig Agent => JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "mcp__*": "allow" } }""", ConfigLoader.JsonOptions)!;
-
-        public Task ConnectAsync() => Servers.EnsureConnectedAsync(Agent, _ => { }, CancellationToken.None);
-
-        public Task<ToolResult> CallAsync(string tool) =>
-            Servers.Tools.Single(t => t.Name == "mcp__fake__" + tool)
-                .ExecuteAsync(JsonSerializer.SerializeToElement(new { }), new ToolContext { WorkingFolder = Dir.Path, SessionLogDir = Dir.Path, CallId = "c" }, CancellationToken.None);
-
-        /// <summary>The definitions as a request sends them.</summary>
-        public string Definitions() => JsonSerializer.Serialize(new ToolBox(() => Servers.Tools).Definitions.Select(d => new { d.Name, d.Description, Parameters = d.Parameters.GetRawText() }));
-
-        public McpServerStatus Status => Servers.Status().Single();
-
-        public async ValueTask DisposeAsync()
-        {
-            await _stop.CancelAsync();
-            foreach (var servers in _closed.Append(Servers)) await servers.DisposeAsync();
-            Dir.Dispose();
-        }
-    }
-
-    static async Task Until(Func<bool> condition)
-    {
-        for (int i = 0; i < 200 && !condition(); i++) await Task.Delay(25);
-        Assert.True(condition());
-    }
+    private const string Schema = """{"type":"object","properties":{"text":{"type":"string"}}}""";
+    private const string ReorderedSchema = """{"properties":{"text":{"type":"string"}},"type":"object"}""";
 
     [Fact]
     public async Task Connecting_writes_the_reported_tools_to_the_cache_and_a_list_change_writes_them_again()
@@ -284,13 +171,6 @@ public class McpCacheTests
         Assert.Equal(["fake: tool definitions changed; the prompt cache starts over"], rig.Notices);
     }
 
-    sealed class CountingPrompt(bool canAsk) : IPermissionPrompt
-    {
-        public int Asked;
-        public bool CanAsk => canAsk;
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken) { Asked++; return Task.FromResult(PermissionAnswer.AllowOnce); }
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -314,15 +194,6 @@ public class McpCacheTests
         Assert.Equal("mcp__fake__read is offline: the user disconnected the fake server.", offline.Output);
         Assert.Equal(0, prompt.Asked);
         Assert.Empty(rig.Runs);
-    }
-
-    /// <summary>Starts a reconnect that holds the connect lock until the gate opens.</summary>
-    static async Task<Task> HoldTheLockAsync(Rig rig, ManualResetEventSlim gate)
-    {
-        rig.Gate = gate;
-        var connecting = Task.Run(() => rig.Servers.ReconnectAsync("fake", Rig.Agent, CancellationToken.None));
-        await Until(() => rig.Servers.Status().Single(s => s.Name == "fake").State == McpServerState.Connecting);
-        return connecting;
     }
 
     [Fact]
@@ -361,5 +232,167 @@ public class McpCacheTests
 
         Assert.Equal(["work"], rig.Servers.DisabledTools("fake"));
         Assert.DoesNotContain(rig.Servers.Status(), s => s.Name == "web");
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        for (int i = 0; i < 200 && !condition(); i++)
+        {
+            await Task.Delay(25);
+        }
+
+        Assert.True(condition());
+    }
+
+    /// <summary>Starts a reconnect that holds the connect lock until the gate opens.</summary>
+    private static async Task<Task> HoldTheLockAsync(Rig rig, ManualResetEventSlim gate)
+    {
+        rig.Gate = gate;
+        var connecting = Task.Run(() => rig.Servers.ReconnectAsync("fake", Rig.Agent, CancellationToken.None));
+        await Until(() => rig.Servers.Status().Single(s => s.Name == "fake").State == McpServerState.Connecting);
+        return connecting;
+    }
+
+    /// <summary>An in-process server whose tool list the test sets; <see cref="ToolsChangedAsync"/> tells the client it changed.</summary>
+    private sealed class Fake(Rig rig, CancellationToken cancellationToken) : IAsyncDisposable
+    {
+        private readonly Pipe _toServer = new();
+        private readonly Pipe _toClient = new();
+        private McpServer? _server;
+        private Task _run = Task.CompletedTask;
+
+        public IClientTransport Start()
+        {
+            var options = new McpServerOptions
+            {
+                ServerInfo = new Implementation { Name = "fake", Version = "1" },
+                Capabilities = new ServerCapabilities { Tools = new ToolsCapability { ListChanged = true } },
+                Handlers = new McpServerHandlers
+                {
+                    ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult
+                    {
+                        Tools = [.. rig.Tools.Select(t => new Tool { Name = t.Name, Description = t.Description, InputSchema = JsonDocument.Parse(t.Schema).RootElement.Clone() })],
+                    }),
+                    CallToolHandler = (request, _) =>
+                    {
+                        rig.Runs.Add(request.Params!.Name);
+                        return ValueTask.FromResult(new CallToolResult { Content = [new TextContentBlock { Text = "ok" }] });
+                    },
+                },
+            };
+            _server = McpServer.Create(new StreamServerTransport(_toServer.Reader.AsStream(), _toClient.Writer.AsStream()), options);
+            _run = _server.RunAsync(cancellationToken);
+            return new StreamClientTransport(_toServer.Writer.AsStream(), _toClient.Reader.AsStream());
+        }
+
+        public Task ToolsChangedAsync() => _server!.SendNotificationAsync(NotificationMethods.ToolListChangedNotification, cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_server is not null)
+            {
+                await _server.DisposeAsync();
+            }
+
+            await _toClient.Writer.CompleteAsync();
+            await _toServer.Reader.CompleteAsync();
+            try
+            {
+                await _run;
+            }
+            catch (Exception) { /* the pipes close with the client */ }
+        }
+    }
+
+    private sealed record FakeTool(string Name, string Description, string Schema = Schema);
+
+    private sealed class Rig : IAsyncDisposable
+    {
+        public bool FailStart;
+
+        /// <summary>When set, a start waits for it while holding the connect lock, as a slow server does.</summary>
+        public ManualResetEventSlim? Gate;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly List<McpServers> _closed = [];
+
+        public Rig(TempDir? dir = null, McpServerConfig? server = null)
+        {
+            Dir = dir ?? new TempDir();
+            Servers = Open(new McpConfig { Servers = { ["fake"] = server ?? Stdio() } });
+        }
+
+        public static AgentConfig Agent => JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "mcp__*": "allow" } }""", ConfigLoader.JsonOptions)!;
+
+        public TempDir Dir { get; }
+        public List<FakeTool> Tools { get; set; } = [new("work", "Answers."), new("read", "Reads.")];
+        public List<string> Runs { get; } = [];
+        public List<Fake> Started { get; } = [];
+        public List<string> Notices { get; } = [];
+        public McpServers Servers { get; private set; } = null!;
+        public string CacheDir => Dir.Combine("cache", "mcp");
+
+        public McpServerStatus Status => Servers.Status().Single();
+
+        public static McpServerConfig Stdio(string command = "unused") => new() { Type = McpTransport.Stdio, Command = command, TimeoutMs = 10000 };
+
+        /// <summary>A new session's servers on the same folder, so on the same cache.</summary>
+        public McpServers Open(McpConfig config)
+        {
+            if (Servers is not null)
+            {
+                _closed.Add(Servers);
+            }
+
+            return Servers = new McpServers(config, Dir.Path, new FixedElicitationAnswer("decline"), new FileLog(Dir.Combine("log.txt")), CacheDir)
+        {
+            TransportFactory = _ =>
+            {
+                Gate?.Wait();
+                if (FailStart)
+                {
+                    throw new InvalidOperationException("the server would not start");
+                }
+
+                var fake = new Fake(this, _stop.Token);
+                Started.Add(fake);
+                return fake.Start();
+            },
+            Notice = Notices.Add,
+        };
+        }
+
+        public Task ConnectAsync() => Servers.EnsureConnectedAsync(Agent, _ => { }, CancellationToken.None);
+
+        public Task<ToolResult> CallAsync(string tool) =>
+            Servers.Tools.Single(t => t.Name == "mcp__fake__" + tool)
+                .ExecuteAsync(JsonSerializer.SerializeToElement(new { }), new ToolContext { WorkingFolder = Dir.Path, SessionLogDir = Dir.Path, CallId = "c" }, CancellationToken.None);
+
+        /// <summary>The definitions as a request sends them.</summary>
+        public string Definitions() => JsonSerializer.Serialize(new ToolBox(() => Servers.Tools).Definitions.Select(d => new { d.Name, d.Description, Parameters = d.Parameters.GetRawText() }));
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            foreach (var servers in _closed.Append(Servers))
+            {
+                await servers.DisposeAsync();
+            }
+
+            Dir.Dispose();
+            _stop.Dispose();
+        }
+    }
+
+    private sealed class CountingPrompt(bool canAsk) : IPermissionPrompt
+    {
+        public int Asked;
+
+        public bool CanAsk => canAsk;
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Asked++;
+            return Task.FromResult(PermissionAnswer.AllowOnce);
+        }
     }
 }

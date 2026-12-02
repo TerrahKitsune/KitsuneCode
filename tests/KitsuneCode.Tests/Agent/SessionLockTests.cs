@@ -8,14 +8,6 @@ namespace KitsuneCode.Tests.Agent;
 [Collection("ui")]
 public class SessionLockTests
 {
-    static async Task<AgentSession> StartedSession(SessionHarness h)
-    {
-        h.Provider.Text("ok");
-        var session = h.NewSession();
-        await session.RunAsync("hello", CancellationToken.None);
-        return session;
-    }
-
     [Fact]
     public void A_lock_is_held_until_it_is_disposed_and_probing_never_keeps_it()
     {
@@ -38,9 +30,17 @@ public class SessionLockTests
         using var dir = new TempDir();
         string folder = dir.Combine("s");
         Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, SessionLock.FileName), "");
+        File.WriteAllText(Path.Combine(folder, SessionLock.FileName), string.Empty);
         using var stop = new CancellationTokenSource();
-        var prober = Task.Run(() => { while (!stop.IsCancellationRequested) SessionLock.IsHeld(folder); }, CancellationToken.None);
+        var prober = Task.Run(
+            () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    SessionLock.IsHeld(folder);
+                }
+            },
+            CancellationToken.None);
         try
         {
             for (int i = 0; i < 300; i++)
@@ -72,7 +72,10 @@ public class SessionLockTests
     {
         using var h = new SessionHarness();
         string id;
-        using (var first = await StartedSession(h)) id = first.Id;
+        using (var first = await StartedSession(h))
+        {
+            id = first.Id;
+        }
 
         Assert.False(SessionLock.IsHeld(h.Paths.SessionLogDir(id)));
         Assert.Null(h.Store.GetSession(id)!.LivePid);
@@ -85,8 +88,15 @@ public class SessionLockTests
     {
         using var h = new SessionHarness();
         string a, b;
-        using (var one = await StartedSession(h)) a = one.Id;
-        using (var two = await StartedSession(h)) b = two.Id;
+        using (var one = await StartedSession(h))
+        {
+            a = one.Id;
+        }
+
+        using (var two = await StartedSession(h))
+        {
+            b = two.Id;
+        }
 
         string processFolder = Directory.GetCurrentDirectory();
         try
@@ -101,7 +111,10 @@ public class SessionLockTests
             Assert.False(SessionLock.IsHeld(h.Paths.SessionLogDir(b)));
             Assert.True(SessionLock.IsHeld(h.Paths.SessionLogDir(fresh.Id)));
         }
-        finally { Directory.SetCurrentDirectory(processFolder); }
+        finally
+        {
+            Directory.SetCurrentDirectory(processFolder);
+        }
     }
 
     [Fact]
@@ -121,7 +134,11 @@ public class SessionLockTests
         using var open = await StartedSession(h);
         Assert.Contains("open in another kc", SessionLock.Refusal(h.Paths, h.Store, open.Id));
         string id;
-        using (var done = await StartedSession(h)) id = done.Id;
+        using (var done = await StartedSession(h))
+        {
+            id = done.Id;
+        }
+
         Assert.Null(SessionLock.Refusal(h.Paths, h.Store, id));
     }
 
@@ -135,29 +152,16 @@ public class SessionLockTests
         Assert.NotNull(h.Store.GetSession(open.Id));
     }
 
-    /// <summary>Starts a process that takes the lock the way kc does and sleeps, and waits until it holds it.</summary>
-    static Process HoldInChild(string lockDir)
-    {
-        Directory.CreateDirectory(lockDir);
-        string path = Path.Combine(lockDir, SessionLock.FileName);
-        ProcessStartInfo start;
-        if (OperatingSystem.IsWindows())
-            start = new ProcessStartInfo("powershell.exe", ["-NoProfile", "-Command", $"$f = [IO.File]::Open('{path}', 'OpenOrCreate', 'ReadWrite', 'None'); Start-Sleep 120"]);
-        else
-            start = new ProcessStartInfo("bash", ["-c", $"exec 9>'{path}'; flock -n 9 && sleep 120"]);
-        start.CreateNoWindow = true;
-        var child = Process.Start(start)!;
-        for (int i = 0; i < 600 && !SessionLock.IsHeld(lockDir); i++) Thread.Sleep(50); // a PowerShell child can take a while to start on a busy machine
-        Assert.True(SessionLock.IsHeld(lockDir), "the child never took the lock");
-        return child;
-    }
-
     [Fact]
     public async Task A_lock_held_by_another_process_refuses_and_dies_with_that_process()
     {
         using var h = new SessionHarness();
         string id;
-        using (var first = await StartedSession(h)) id = first.Id;
+        using (var first = await StartedSession(h))
+        {
+            id = first.Id;
+        }
+
         using var child = HoldInChild(h.Paths.SessionLogDir(id));
         try
         {
@@ -167,6 +171,46 @@ public class SessionLockTests
             using var reopened = AgentSession.Resume(h.Services(), h.Sink, id, null, null);
             Assert.Equal(Environment.ProcessId, reopened.Info.LivePid);
         }
-        finally { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill(entireProcessTree: true);
+            }
+        }
+    }
+
+    private static async Task<AgentSession> StartedSession(SessionHarness h)
+    {
+        h.Provider.Text("ok");
+        var session = h.NewSession();
+        await session.RunAsync("hello", CancellationToken.None);
+        return session;
+    }
+
+    /// <summary>Starts a process that takes the lock the way kc does and sleeps, and waits until it holds it.</summary>
+    private static Process HoldInChild(string lockDir)
+    {
+        Directory.CreateDirectory(lockDir);
+        string path = Path.Combine(lockDir, SessionLock.FileName);
+        ProcessStartInfo start;
+        if (OperatingSystem.IsWindows())
+        {
+            start = new ProcessStartInfo("powershell.exe", ["-NoProfile", "-Command", $"$f = [IO.File]::Open('{path}', 'OpenOrCreate', 'ReadWrite', 'None'); Start-Sleep 120"]);
+        }
+        else
+        {
+            start = new ProcessStartInfo("bash", ["-c", $"exec 9>'{path}'; flock -n 9 && sleep 120"]);
+        }
+
+        start.CreateNoWindow = true;
+        var child = Process.Start(start)!;
+        for (int i = 0; i < 600 && !SessionLock.IsHeld(lockDir); i++)
+        {
+            Thread.Sleep(50); // a PowerShell child can take a while to start on a busy machine
+        }
+
+        Assert.True(SessionLock.IsHeld(lockDir), "the child never took the lock");
+        return child;
     }
 }

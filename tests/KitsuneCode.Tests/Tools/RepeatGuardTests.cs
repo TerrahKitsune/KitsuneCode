@@ -14,37 +14,9 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>The repeat guard: the model is told at the limit, then asked about (attended) or stopped (unattended) when it repeats the call anyway.</summary>
 public class RepeatGuardTests
 {
-    sealed class ScriptedPrompt(params PermissionAnswer[] answers) : IPermissionPrompt
-    {
-        readonly Queue<PermissionAnswer> _answers = new(answers);
-        public List<PermissionRequest> Asked { get; } = [];
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
-        {
-            Asked.Add(request);
-            return Task.FromResult(_answers.Dequeue());
-        }
-    }
+    private static JsonElement Same => JsonSerializer.SerializeToElement(new { pattern = "*" });
 
-    static AgentConfig Agent(int repeatLimit = 3) =>
-        JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "t", "tools": { "glob": "allow" }, "repeatLimit": {{repeatLimit}} }""", ConfigLoader.JsonOptions)!;
-
-    static (GatedToolBox Box, ToolContext Context, TempDir Dir) Box(IPermissionPrompt prompt, int repeatLimit = 3)
-    {
-        var dir = new TempDir();
-        var agent = Agent(repeatLimit);
-        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker());
-        return (new GatedToolBox(agent, tools, new SessionPermissions(), prompt), new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" }, dir);
-    }
-
-    static JsonElement Same => JsonSerializer.SerializeToElement(new { pattern = "*" });
-    static JsonElement Other => JsonSerializer.SerializeToElement(new { pattern = "*.x" });
-
-    static async Task<List<ToolResult>> CallAsync(GatedToolBox box, ToolContext context, int times, JsonElement? input = null)
-    {
-        var results = new List<ToolResult>();
-        for (int i = 0; i < times; i++) results.Add(await box.RunAsync("glob", input ?? Same, context, CancellationToken.None));
-        return results;
-    }
+    private static JsonElement Other => JsonSerializer.SerializeToElement(new { pattern = "*.x" });
 
     [Fact]
     public async Task At_the_limit_the_call_is_refused_with_a_way_out_for_waiting_and_nobody_is_asked()
@@ -142,17 +114,16 @@ public class RepeatGuardTests
         }
     }
 
-    // ---- the agent loop
-
-    static SessionHarness Unattended() => new(paths =>
-        File.WriteAllText(Path.Combine(paths.AgentsDir, "rep.json"), """{ "name": "rep", "systemPrompt": "s", "tools": { "glob": "allow" }, "repeatLimit": 3, "environment": false }"""));
-
     [Fact]
     public async Task An_unattended_run_whose_model_repeats_a_call_past_the_refusal_ends_with_finish_limit()
     {
         using var h = Unattended();
         h.ToolBoxFactory = (profile, _) => new GatedToolBox(profile.Config, BuiltInTools.Create(profile.Config, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()), new SessionPermissions(), new DenyingPermissionPrompt());
-        for (int i = 0; i < 5; i++) h.Provider.ToolCall("glob", """{"pattern":"*"}""", $"call-{i}");
+        for (int i = 0; i < 5; i++)
+        {
+            h.Provider.ToolCall("glob", """{"pattern":"*"}""", $"call-{i}");
+        }
+
         using var session = h.NewSession("rep");
 
         var result = await session.RunAsync("go", TestContext.Current.CancellationToken);
@@ -165,7 +136,6 @@ public class RepeatGuardTests
     }
 
     // ---- pending input
-
     [Fact]
     public async Task A_repeated_call_is_listed_with_its_mark_and_count_and_always_is_refused_for_it()
     {
@@ -194,23 +164,6 @@ public class RepeatGuardTests
         Assert.Equal(PermissionAnswer.AlwaysAllow, await answer);
     }
 
-    // ---- a coordinator and its child's repeated call
-
-    sealed class CountingPrompt(PermissionAnswer answer, bool canAsk = true) : IPermissionPrompt
-    {
-        public int Asked;
-        public bool CanAsk => canAsk;
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken) { Asked++; return Task.FromResult(answer); }
-    }
-
-    static PendingInfo Repeated(string pattern) => new("p1", PendingInfo.Permission, new JsonObject
-    {
-        ["tool"] = "glob", ["reason"] = "the same glob call", ["input"] = new JsonObject { ["pattern"] = pattern }, ["repeatedCalls"] = 5,
-    }, DateTimeOffset.UtcNow);
-
-    static ChildAnswerGate Gate(IPermissionPrompt prompt) =>
-        new(JsonSerializer.Deserialize<AgentConfig>("""{ "name": "coordinator" }""", ConfigLoader.JsonOptions)!, prompt, new SessionPermissions());
-
     [Fact]
     public async Task A_coordinator_may_allow_a_childs_repeated_call_once_and_the_second_time_the_user_is_asked()
     {
@@ -235,5 +188,70 @@ public class RepeatGuardTests
         var refusing = Gate(new CountingPrompt(PermissionAnswer.Deny));
         await refusing.CheckAsync("c1", "build", Repeated("*"), null, CancellationToken.None);
         Assert.Equal(ChildAnswerGate.Verdict.UserDenied, await refusing.CheckAsync("c1", "build", Repeated("*"), null, CancellationToken.None));
+    }
+
+    private static AgentConfig Agent(int repeatLimit = 3) =>
+        JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "t", "tools": { "glob": "allow" }, "repeatLimit": {{repeatLimit}} }""", ConfigLoader.JsonOptions)!;
+
+    private static (GatedToolBox Box, ToolContext Context, TempDir Dir) Box(IPermissionPrompt prompt, int repeatLimit = 3)
+    {
+        var dir = new TempDir();
+        var agent = Agent(repeatLimit);
+        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker());
+        return (new GatedToolBox(agent, tools, new SessionPermissions(), prompt), new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" }, dir);
+    }
+
+    private static async Task<List<ToolResult>> CallAsync(GatedToolBox box, ToolContext context, int times, JsonElement? input = null)
+    {
+        var results = new List<ToolResult>();
+        for (int i = 0; i < times; i++)
+        {
+            results.Add(await box.RunAsync("glob", input ?? Same, context, CancellationToken.None));
+        }
+
+        return results;
+    }
+
+    // ---- the agent loop
+    private static SessionHarness Unattended() => new(paths =>
+        File.WriteAllText(Path.Combine(paths.AgentsDir, "rep.json"), """{ "name": "rep", "systemPrompt": "s", "tools": { "glob": "allow" }, "repeatLimit": 3, "environment": false }"""));
+
+    private static PendingInfo Repeated(string pattern) => new(
+        "p1",
+        PendingInfo.Permission,
+        new JsonObject
+        {
+            ["tool"] = "glob", ["reason"] = "the same glob call", ["input"] = new JsonObject { ["pattern"] = pattern }, ["repeatedCalls"] = 5,
+        },
+        DateTimeOffset.UtcNow);
+
+    private static ChildAnswerGate Gate(IPermissionPrompt prompt) =>
+        new(JsonSerializer.Deserialize<AgentConfig>("""{ "name": "coordinator" }""", ConfigLoader.JsonOptions)!, prompt, new SessionPermissions());
+
+    private sealed class ScriptedPrompt(params PermissionAnswer[] answers) : IPermissionPrompt
+    {
+        private readonly Queue<PermissionAnswer> _answers = new(answers);
+
+        public List<PermissionRequest> Asked { get; } = [];
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Asked.Add(request);
+            return Task.FromResult(_answers.Dequeue());
+        }
+    }
+
+    // ---- a coordinator and its child's repeated call
+    private sealed class CountingPrompt(PermissionAnswer answer, bool canAsk = true) : IPermissionPrompt
+    {
+        public int Asked;
+
+        public bool CanAsk => canAsk;
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Asked++;
+            return Task.FromResult(answer);
+        }
     }
 }

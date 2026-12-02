@@ -3,9 +3,9 @@ using System.Text;
 namespace KitsuneCode.Core.Config;
 
 /// <summary>Writes a file so that a crash or a second process never leaves half of it: the text goes to a file beside it, which then replaces it.</summary>
-static class AtomicFile
+internal static class AtomicFile
 {
-    static readonly UTF8Encoding Utf8 = new(false);
+    private static readonly UTF8Encoding Utf8 = new(false);
 
     /// <summary>Replaces <paramref name="path"/> (or creates it).</summary>
     public static void WriteAllText(string path, string text)
@@ -39,5 +39,5 @@ static class AtomicFile
         }
     }
 
-    static string TempBeside(string path) => $"{path}.{Guid.NewGuid():N}.tmp";
+    private static string TempBeside(string path) => $"{path}.{Guid.NewGuid():N}.tmp";
 }

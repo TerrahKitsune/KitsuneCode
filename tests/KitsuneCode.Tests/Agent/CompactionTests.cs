@@ -11,18 +11,6 @@ namespace KitsuneCode.Tests.Agent;
 
 public class CompactionTests
 {
-    /// <summary>A harness whose model has a 1000-token window, compacting at 50% and keeping one turn.</summary>
-    static SessionHarness TinyWindow(string hooks = "{}") => new(paths =>
-    {
-        File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
-        File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), $$"""
-            { "name": "small", "systemPrompt": "sys", "environment": false, "compaction": { "at": 0.5, "keepTurns": 1 }, "hooks": {{hooks}} }
-            """);
-    });
-
-    static ProviderEvent[] Reply(string text, long prompt) =>
-        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
-
     [Fact]
     public async Task A_full_context_compacts_before_the_next_call_and_keeps_history()
     {
@@ -42,7 +30,7 @@ public class CompactionTests
         Assert.Equal("third", after[1].Text);
 
         var stored = h.Store.Messages(session.Id);
-        Assert.Equal(["first", "one", "second", "two", "third", "", "three"], stored.Select(m => m.Text));
+        Assert.Equal(["first", "one", "second", "two", "third", string.Empty, "three"], stored.Select(m => m.Text));
         var compaction = stored[5].Parts.OfType<CompactionPart>().Single();
         Assert.Equal(("auto", 5), (compaction.Trigger, compaction.KeepFromSeq));
         Assert.Equal("auto", h.Sink.Of<CompactionHappened>().Single().Trigger);
@@ -116,18 +104,12 @@ public class CompactionTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("overflow", h.Sink.Of<CompactionHappened>().Single().Trigger);
         Assert.Equal("three", h.Store.Messages(session.Id)[^1].Text);
+
         // The retry sent the rebuilt context, not the full one.
         var retried = h.Provider.Requests[^1].Messages;
         Assert.StartsWith("This conversation was compacted.", retried[0].Text);
         Assert.DoesNotContain(retried, m => m.Text == "first");
     }
-
-    static ProviderEvent[] Call(string callId, long prompt, string? signature = null) =>
-    [
-        .. signature is null ? Array.Empty<ProviderEvent>() : [new ReasoningChunk("thinking"), new ReasoningSigned(signature)],
-        new ToolCallBegun(0, callId, "nothing"), new ToolCallArguments(0, "{}"),
-        new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null)),
-    ];
 
     [Fact]
     public async Task Mid_turn_compaction_happens_once_and_keeps_the_turns_thinking()
@@ -155,7 +137,7 @@ public class CompactionTests
     public async Task An_empty_summary_leaves_the_history_as_it_is()
     {
         using var h = new SessionHarness();
-        h.Provider.Text("one").Text("two").Text("").Text("three");
+        h.Provider.Text("one").Text("two").Text(string.Empty).Text("three");
         using var session = h.NewSession();
         await session.RunAsync("first", CancellationToken.None);
         await session.RunAsync("second", CancellationToken.None);
@@ -232,4 +214,23 @@ public class CompactionTests
 
         Assert.True(session.ContextEstimate < before, $"{session.ContextEstimate} should be below {before}");
     }
+
+    /// <summary>A harness whose model has a 1000-token window, compacting at 50% and keeping one turn.</summary>
+    private static SessionHarness TinyWindow(string hooks = "{}") => new(paths =>
+    {
+        File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
+        File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), $$"""
+            { "name": "small", "systemPrompt": "sys", "environment": false, "compaction": { "at": 0.5, "keepTurns": 1 }, "hooks": {{hooks}} }
+            """);
+    });
+
+    private static ProviderEvent[] Reply(string text, long prompt) =>
+        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
+
+    private static ProviderEvent[] Call(string callId, long prompt, string? signature = null) =>
+    [
+        .. signature is null ? Array.Empty<ProviderEvent>() : [new ReasoningChunk("thinking"), new ReasoningSigned(signature)],
+        new ToolCallBegun(0, callId, "nothing"), new ToolCallArguments(0, "{}"),
+        new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null)),
+    ];
 }

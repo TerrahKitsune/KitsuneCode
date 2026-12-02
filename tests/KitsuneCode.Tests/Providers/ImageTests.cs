@@ -10,47 +10,19 @@ using KitsuneCode.Storage.Sqlite;
 
 namespace KitsuneCode.Tests.Providers;
 
-public class ImageTests : IDisposable
+public sealed class ImageTests : IDisposable
 {
+    // A 3x2 PNG (header only matters for dimensions; the bytes are sent as they are).
+    private static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==");
+
+    private static readonly ModelRef Local = new("local", "llama", "local");
+
+    private static readonly ModelRef Opus = new("opus", "anthropic", "claude-opus-5-5");
+
     // The key variables these tests set are cleared when the class is done with them.
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("KC_TEST_IMG_KEY", null);
-    }
-
-    // A 3x2 PNG (header only matters for dimensions; the bytes are sent as they are).
-    static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==");
-
-    static readonly ModelRef Local = new("local", "llama", "local");
-    static readonly ModelRef Opus = new("opus", "anthropic", "claude-opus-5-5");
-
-    static (List<Message> History, ToolImage Image) History(TempDir dir, ModelRef model, byte[]? data = null)
-    {
-        var image = ToolImage.Save(data ?? Png, "image/png", dir.Path, "call-1", 1);
-        var call = new ToolCallPart { CallId = "call-1", Tool = "mcp__mgba__screenshot", Input = JsonDocument.Parse("{}").RootElement, Output = image.Placeholder, Status = ToolStatus.Ok, Images = [image] };
-        return ([
-            new() { SessionId = "s", Role = Role.User, AgentHash = "a", Model = model, Parts = { new TextPart { Text = "look" } } },
-            new() { SessionId = "s", Role = Role.Assistant, AgentHash = "a", Model = model, Parts = { call } },
-        ], image);
-    }
-
-    static async Task<JsonNode> OpenAIBody(List<Message> history, bool vision)
-    {
-        var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
-        var provider = new OpenAIProvider("llama", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://x/v1" }, http.Client());
-        var config = new ModelConfig { Provider = "llama", Id = "local", Vision = vision };
-        await foreach (var _ in provider.StreamAsync(new ChatRequest(Local, config, "s", history, [], null), CancellationToken.None)) { }
-        return JsonNode.Parse(http.Bodies[0])!;
-    }
-
-    static async Task<JsonNode> AnthropicBody(List<Message> history, bool vision)
-    {
-        Environment.SetEnvironmentVariable("KC_TEST_IMG_KEY", "k");
-        var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
-        var provider = new AnthropicProvider("anthropic", new ProviderConfig { Type = ProviderType.Anthropic, ApiKey = SecretRef.Parse("{env:KC_TEST_IMG_KEY}") }, http.Client());
-        var config = new ModelConfig { Provider = "anthropic", Id = "claude-opus-5-5", Vision = vision };
-        await foreach (var _ in provider.StreamAsync(new ChatRequest(Opus, config, "s", history, [], null), CancellationToken.None)) { }
-        return JsonNode.Parse(http.Bodies[0])!;
     }
 
     [Fact]
@@ -137,10 +109,46 @@ public class ImageTests : IDisposable
         store.CreateSession(new SessionInfo { Id = "s", Folder = dir.Path });
         store.SaveAgentSnapshot("s", new AgentSnapshot("a", "build", "{}"));
         var (history, image) = History(dir, Local);
-        foreach (var m in history) store.AppendMessage(new Message { SessionId = "s", Role = m.Role, AgentHash = m.AgentHash, Model = m.Model, Parts = m.Parts });
+        foreach (var m in history)
+        {
+            store.AppendMessage(new Message { SessionId = "s", Role = m.Role, AgentHash = m.AgentHash, Model = m.Model, Parts = m.Parts });
+        }
 
         Assert.Equal(image, store.Messages("s")[1].ToolCalls.Single().Images.Single());
         var exported = SessionExporter.Export(store, "s")["messages"]![1]!["parts"]![0]!["images"]![0]!;
         Assert.Equal((image.Path, "image/png", 3, 2), ((string?)exported["path"], (string?)exported["mimeType"], (int)exported["width"]!, (int)exported["height"]!));
+    }
+
+    private static (List<Message> History, ToolImage Image) History(TempDir dir, ModelRef model, byte[]? data = null)
+    {
+        var image = ToolImage.Save(data ?? Png, "image/png", dir.Path, "call-1", 1);
+        var call = new ToolCallPart { CallId = "call-1", Tool = "mcp__mgba__screenshot", Input = JsonDocument.Parse("{}").RootElement, Output = image.Placeholder, Status = ToolStatus.Ok, Images = [image] };
+        return ([
+            new() { SessionId = "s", Role = Role.User, AgentHash = "a", Model = model, Parts = { new TextPart { Text = "look" } } },
+            new() { SessionId = "s", Role = Role.Assistant, AgentHash = "a", Model = model, Parts = { call } },
+        ], image);
+    }
+
+    private static async Task<JsonNode> OpenAIBody(List<Message> history, bool vision)
+    {
+        var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
+        var provider = new OpenAIProvider("llama", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://x/v1" }, http.Client());
+        var config = new ModelConfig { Provider = "llama", Id = "local", Vision = vision };
+        await foreach (var _ in provider.StreamAsync(new ChatRequest(Local, config, "s", history, [], null), CancellationToken.None))
+        {
+        }
+        return JsonNode.Parse(http.Bodies[0])!;
+    }
+
+    private static async Task<JsonNode> AnthropicBody(List<Message> history, bool vision)
+    {
+        Environment.SetEnvironmentVariable("KC_TEST_IMG_KEY", "k");
+        var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
+        var provider = new AnthropicProvider("anthropic", new ProviderConfig { Type = ProviderType.Anthropic, ApiKey = SecretRef.Parse("{env:KC_TEST_IMG_KEY}") }, http.Client());
+        var config = new ModelConfig { Provider = "anthropic", Id = "claude-opus-5-5", Vision = vision };
+        await foreach (var _ in provider.StreamAsync(new ChatRequest(Opus, config, "s", history, [], null), CancellationToken.None))
+        {
+        }
+        return JsonNode.Parse(http.Bodies[0])!;
     }
 }

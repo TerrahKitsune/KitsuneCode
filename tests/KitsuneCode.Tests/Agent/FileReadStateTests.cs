@@ -8,19 +8,6 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>Which files the model has read or written lives with the session, so a resumed one doesn't ask for a re-read.</summary>
 public class FileReadStateTests
 {
-    static ToolContext Context(SessionHarness h) => new() { SessionId = "s", WorkingFolder = h.Folder, SessionLogDir = Path.Combine(h.Dir, "log"), CallId = "c" };
-
-    static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
-
-    static async Task<string> StartedSessionAsync(SessionHarness h, Action<AgentSession> use)
-    {
-        h.Provider.Text("ok");
-        using var session = h.NewSession();
-        await session.RunAsync("hello", CancellationToken.None);
-        use(session);
-        return session.Id;
-    }
-
     [Fact]
     public async Task A_file_read_or_written_before_a_resume_can_be_edited_after_it_without_a_new_read()
     {
@@ -90,4 +77,16 @@ public class FileReadStateTests
         Assert.Null(third.FilesRead.CheckCanChange(path));
     }
 
+    private static ToolContext Context(SessionHarness h) => new() { SessionId = "s", WorkingFolder = h.Folder, SessionLogDir = Path.Combine(h.Dir, "log"), CallId = "c" };
+
+    private static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
+
+    private static async Task<string> StartedSessionAsync(SessionHarness h, Action<AgentSession> use)
+    {
+        h.Provider.Text("ok");
+        using var session = h.NewSession();
+        await session.RunAsync("hello", CancellationToken.None);
+        use(session);
+        return session.Id;
+    }
 }

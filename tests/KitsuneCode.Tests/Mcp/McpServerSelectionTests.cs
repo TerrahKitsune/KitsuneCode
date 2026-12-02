@@ -8,16 +8,6 @@ namespace KitsuneCode.Tests.Mcp;
 /// <summary>Which MCP servers an agent's tools map makes the session connect, and what a failure says.</summary>
 public class McpServerSelectionTests
 {
-    static AgentConfig Agent(string tools) =>
-        JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "a", "tools": {{tools}} }""", ConfigLoader.JsonOptions)!;
-
-    static McpServers Servers(TempDir dir, params string[] names)
-    {
-        var config = new McpConfig();
-        foreach (var name in names) config.Servers[name] = new() { Type = McpTransport.Stdio, Command = dir.Combine("missing.exe"), TimeoutMs = 5000 };
-        return new McpServers(config, dir.Path, new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt")));
-    }
-
     [Theory]
     [InlineData("""{ "mcp__*__get_*": "allow" }""", new[] { "alpha", "beta" })]
     [InlineData("""{ "mcp__al*__get_*": "allow" }""", new[] { "alpha" })]
@@ -56,6 +46,23 @@ public class McpServerSelectionTests
             Assert.DoesNotContain("sk-live", status.Error);
             Assert.DoesNotContain("sk-live", File.ReadAllText(dir.Combine("log.txt")));
         }
-        finally { Environment.SetEnvironmentVariable(Variable, null); }
+        finally
+        {
+            Environment.SetEnvironmentVariable(Variable, null);
+        }
+    }
+
+    private static AgentConfig Agent(string tools) =>
+        JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "a", "tools": {{tools}} }""", ConfigLoader.JsonOptions)!;
+
+    private static McpServers Servers(TempDir dir, params string[] names)
+    {
+        var config = new McpConfig();
+        foreach (var name in names)
+        {
+            config.Servers[name] = new() { Type = McpTransport.Stdio, Command = dir.Combine("missing.exe"), TimeoutMs = 5000 };
+        }
+
+        return new McpServers(config, dir.Path, new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt")));
     }
 }

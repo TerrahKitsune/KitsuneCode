@@ -25,8 +25,10 @@ public class CommandLineTests
     public void Run_options_take_every_flag_together()
     {
         using var dir = new TempDir();
-        var options = RunOptions.Parse(["--agent", "plan", "--model", "m", "--session", "ses_1", "--cwd", dir.Path, "--max-wall-time", "90s",
-            "--max-tool-calls", "7", "--max-steps", "3", "--elicitation", "cancel", "--cli-interactive", "--idle-timeout", "2h"]);
+        var options = RunOptions.Parse([
+            "--agent", "plan", "--model", "m", "--session", "ses_1", "--cwd", dir.Path, "--max-wall-time", "90s",
+            "--max-tool-calls", "7", "--max-steps", "3", "--elicitation", "cancel", "--cli-interactive", "--idle-timeout", "2h"
+        ]);
         Assert.Equal(("plan", "m", "ses_1", dir.Path, "cancel", true), (options.Agent, options.Model, options.Resume, options.Cwd, options.Elicitation, options.Interactive));
         Assert.Equal((TimeSpan.FromSeconds(90), 7, 3), (options.Limits.MaxWallTime, options.Limits.MaxToolCalls, options.Limits.MaxSteps));
         Assert.Equal(TimeSpan.FromHours(2), options.IdleTimeout);

@@ -12,13 +12,23 @@ public static class FirstRunSetup
         var created = new List<string>();
         foreach (var dir in new[] { paths.Root, paths.AgentsDir, paths.ProvidersDir, paths.SkillsDir, paths.LogsDir })
         {
-            if (Directory.Exists(dir)) continue;
+            if (Directory.Exists(dir))
+            {
+                continue;
+            }
+
             Directory.CreateDirectory(dir);
             created.Add(dir);
         }
+
         // kc writes only .json files (a .jsonc is the user's, read only). An existing config of either name is left alone.
-        if (KitsunePaths.Existing(paths.Root, "config") is null) WriteIfMissing(Path.Combine(paths.Root, "config.json"), () => ConfigJson(detectShell()), created);
+        if (KitsunePaths.Existing(paths.Root, "config") is null)
+        {
+            WriteIfMissing(Path.Combine(paths.Root, "config.json"), () => ConfigJson(detectShell()), created);
+        }
+
         WriteIfMissing(paths.McpFile, () => "{\n  \"servers\": {}\n}\n", created);
+
         // Only seed the example agents into an empty agents folder, so deleting one by hand sticks.
         if (!Directory.EnumerateFiles(paths.AgentsDir).Any(KitsunePaths.IsConfigFile))
         {
@@ -29,9 +39,13 @@ public static class FirstRunSetup
         return created;
     }
 
-    static void WriteIfMissing(string path, Func<string> content, List<string> created)
+    private static void WriteIfMissing(string path, Func<string> content, List<string> created)
     {
-        if (File.Exists(path)) return;
+        if (File.Exists(path))
+        {
+            return;
+        }
+
         // The content is built before the file exists: a failure in building it leaves no empty file behind.
         string text = content();
         try
@@ -43,7 +57,7 @@ public static class FirstRunSetup
     }
 
     /// <summary>No header and no providers: kc owns this file (it sets the default model), and providers and models live in <c>providers\</c>.</summary>
-    static string ConfigJson(ShellConfig shell)
+    private static string ConfigJson(ShellConfig shell)
     {
         string kind = shell.Kind == ShellKind.Bash ? "bash" : "powershell";
         string shellJson = $"{{ \"kind\": \"{kind}\", \"path\": {JsonSerializer.Serialize(shell.Path)} }}";

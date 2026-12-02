@@ -18,28 +18,42 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
     {
         /// <summary>The answer may go to the child.</summary>
         Allowed,
+
         /// <summary><c>childPermissions</c> denies it: the answer is not sent and the coordinator is told.</summary>
         Refused,
+
         /// <summary>The user was asked and said no: the child gets a no, and the coordinator is told.</summary>
         UserDenied,
     }
 
     public async Task<Verdict> CheckAsync(string childId, string? childAgent, PendingInfo pending, string? reason, CancellationToken cancellationToken)
     {
-        if (pending.Details["repeatedCalls"]?.GetValue<int>() is { } times) return await CheckRepeatedCallAsync(childId, pending, times, cancellationToken);
+        if (pending.Details["repeatedCalls"]?.GetValue<int>() is { } times)
+        {
+            return await CheckRepeatedCallAsync(childId, pending, times, cancellationToken);
+        }
+
         bool elicitation = pending.Kind == PendingInfo.Elicitation;
-        string tool = elicitation ? "elicitation" : (string?)pending.Details["tool"] ?? "";
+        string tool = elicitation ? "elicitation" : (string?)pending.Details["tool"] ?? string.Empty;
+
         // childPermissions has one entry for forms, but what "Always allow" grants is per server.
-        string server = (string?)pending.Details["server"] ?? "";
+        string server = (string?)pending.Details["server"] ?? string.Empty;
         string granted = elicitation ? $"elicitation:{server}" : tool;
 
         // The same decision as the child's own gate, with childPermissions as the table; the child asked about its places and .git, so they count as asked.
         var grants = permissions.ChildGrants;
-        var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? "").Where(p => !grants.IsFolderGranted(p)).ToList();
+        var places = (pending.Details["places"] as JsonArray ?? []).Select(p => (string?)p ?? string.Empty).Where(p => !grants.IsFolderGranted(p)).ToList();
         bool inGit = pending.Details["inGit"]?.GetValue<bool>() == true;
         var decision = PermissionDecision.Decide(PermissionRules.For(agent.ChildPermissions, tool) ?? Permission.Ask, grants.IsToolGranted(granted), Permission.Ask, places, inGit);
-        if (decision.Outcome == Permission.Allow) return Verdict.Allowed;
-        if (decision.Outcome == Permission.Deny) return Verdict.Refused;
+        if (decision.Outcome == Permission.Allow)
+        {
+            return Verdict.Allowed;
+        }
+
+        if (decision.Outcome == Permission.Deny)
+        {
+            return Verdict.Refused;
+        }
 
         string asked = SessionTools.PendingText(pending);
         var input = JsonSerializer.SerializeToElement(new { child = childId, agent = childAgent, asked, coordinatorChose = elicitation ? "accept" : "allow", reason });
@@ -62,12 +76,20 @@ public sealed class ChildAnswerGate(AgentConfig agent, IPermissionPrompt prompt,
     /// A child's repeated call: the coordinator may allow it once for a given call (same tool and arguments) without the user. A second allow
     /// for the same call goes to the user's prompt, and is a no where nobody can answer. Denying is always possible and needs no check.
     /// </summary>
-    async Task<Verdict> CheckRepeatedCallAsync(string childId, PendingInfo pending, int times, CancellationToken cancellationToken)
+    private async Task<Verdict> CheckRepeatedCallAsync(string childId, PendingInfo pending, int times, CancellationToken cancellationToken)
     {
-        string tool = (string?)pending.Details["tool"] ?? "";
+        string tool = (string?)pending.Details["tool"] ?? string.Empty;
         string call = $"{childId}|{tool}|{pending.Details["input"]?.ToJsonString()}";
-        if (permissions.AllowRepeatOnce(call)) return Verdict.Allowed;
-        if (!prompt.CanAsk) return Verdict.UserDenied;
+        if (permissions.AllowRepeatOnce(call))
+        {
+            return Verdict.Allowed;
+        }
+
+        if (!prompt.CanAsk)
+        {
+            return Verdict.UserDenied;
+        }
+
         var input = pending.Details["input"] is { } node ? JsonSerializer.SerializeToElement(node) : default;
         var answer = await prompt.AskAsync(new PermissionRequest(tool, input, $"a child's {tool} call, made {times} times in a row", RepeatedCalls: times), cancellationToken);
         return answer == PermissionAnswer.Deny ? Verdict.UserDenied : Verdict.Allowed;

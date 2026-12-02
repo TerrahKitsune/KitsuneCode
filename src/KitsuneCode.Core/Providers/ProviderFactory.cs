@@ -10,19 +10,37 @@ public interface IProviderFactory
 
 public sealed class ProviderFactory(Func<AppConfig> config, HttpClient http) : IProviderFactory
 {
-    public ProviderFactory(AppConfig config, HttpClient http) : this(() => config, http) { }
+    private readonly Dictionary<string, IChatProvider> _providers = [];
 
-    readonly Dictionary<string, IChatProvider> _providers = [];
-    AppConfig? _built;
+    private AppConfig? _built;
+
+    public ProviderFactory(AppConfig config, HttpClient http)
+        : this(() => config, http)
+    {
+    }
+
+    public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10), AllowAutoRedirect = false })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
 
     public IChatProvider For(string providerName)
     {
         lock (_providers)
         {
             var app = config();
+
             // A new config (after /providers changed something) gets new adapters: their connection may have changed.
-            if (!ReferenceEquals(app, _built)) { _providers.Clear(); _built = app; }
-            if (_providers.TryGetValue(providerName, out var provider)) return provider;
+            if (!ReferenceEquals(app, _built))
+            {
+                _providers.Clear();
+                _built = app;
+            }
+            if (_providers.TryGetValue(providerName, out var provider))
+            {
+                return provider;
+            }
+
             var providerConfig = app.Providers[providerName];
             provider = providerConfig.Type switch
             {
@@ -33,9 +51,4 @@ public sealed class ProviderFactory(Func<AppConfig> config, HttpClient http) : I
             return provider;
         }
     }
-
-    public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10), AllowAutoRedirect = false })
-    {
-        Timeout = Timeout.InfiniteTimeSpan,
-    };
 }

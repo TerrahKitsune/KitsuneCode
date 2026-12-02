@@ -11,32 +11,6 @@ namespace KitsuneCode.Tests.Skills;
 
 public class SkillTests
 {
-    /// <summary>A skills folder with "fox-facts" (Claude Code style, with an extra field) and "lint" (block description).</summary>
-    static string SkillsFolder(TempDir dir)
-    {
-        dir.File("skills/fox-facts/SKILL.md", """
-            ---
-            name: fox-facts
-            description: "Answers questions about foxes"
-            allowed-tools: Read, Grep
-            ---
-            # Fox facts
-
-            Read facts.txt in this folder, then answer.
-            """);
-        dir.File("skills/fox-facts/facts.txt", "Foxes are canids.");
-        dir.File("skills/lint/SKILL.md", """
-            ---
-            description: >
-              Runs the linter
-              and fixes warnings
-            ---
-            Run the linter.
-            """);
-        dir.File("skills/not-a-skill/readme.txt", "no SKILL.md here");
-        return dir.Combine("skills");
-    }
-
     [Fact]
     public void Frontmatter_is_read_and_unknown_fields_are_ignored()
     {
@@ -115,6 +89,35 @@ public class SkillTests
         var result = await box.RunAsync("write", JsonSerializer.SerializeToElement(new { filePath = Path.Combine(folder, "x.txt"), content = "x" }), context, CancellationToken.None);
         Assert.True(result.Denied);
         }
-        finally { Directory.Delete(folder, true); }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    /// <summary>A skills folder with "fox-facts" (Claude Code style, with an extra field) and "lint" (block description).</summary>
+    private static string SkillsFolder(TempDir dir)
+    {
+        dir.File("skills/fox-facts/SKILL.md", """
+            ---
+            name: fox-facts
+            description: "Answers questions about foxes"
+            allowed-tools: Read, Grep
+            ---
+            # Fox facts
+
+            Read facts.txt in this folder, then answer.
+            """);
+        dir.File("skills/fox-facts/facts.txt", "Foxes are canids.");
+        dir.File("skills/lint/SKILL.md", """
+            ---
+            description: >
+              Runs the linter
+              and fixes warnings
+            ---
+            Run the linter.
+            """);
+        dir.File("skills/not-a-skill/readme.txt", "no SKILL.md here");
+        return dir.Combine("skills");
     }
 }

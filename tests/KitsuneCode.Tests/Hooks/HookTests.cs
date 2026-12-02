@@ -13,31 +13,7 @@ namespace KitsuneCode.Tests.Hooks;
 /// <summary>Hooks as small Git Bash scripts that record their input and print a canned answer.</summary>
 public class HookTests
 {
-    static readonly string Bash = ShellDetector.Detect().Path!;
-
-    /// <summary>Writes a hook script and returns the command line that runs it.</summary>
-    static string Script(SessionHarness h, string name, string body)
-    {
-        string path = Path.Combine(h.Dir, "hooks", name + ".sh");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, "#!/bin/bash\n" + body.Replace("\r\n", "\n") + "\n");
-        return $"\"{Bash}\" \"{path.Replace('\\', '/')}\"";
-    }
-
-    static string Input(SessionHarness h, string name) => Path.Combine(h.Dir, "hooks", name + ".json").Replace('\\', '/');
-
-    /// <summary>A harness whose build agent gets <paramref name="hooks"/> (event → list of hook JSON objects).</summary>
-    static SessionHarness Harness(Func<SessionHarness, string> hooks, string tools = """{ "echo": "allow" }""")
-    {
-        var h = new SessionHarness();
-        File.WriteAllText(Path.Combine(h.Paths.AgentsDir, "hooked.json"), $$"""
-            { "name": "hooked", "systemPrompt": "base prompt", "tools": {{tools}}, "hooks": {{hooks(h)}} }
-            """);
-        h.Tools.Add(new EchoTool());
-        return h;
-    }
-
-    static string Json(string s) => System.Text.Json.JsonSerializer.Serialize(s);
+    private static readonly string Bash = ShellDetector.Detect().Path!;
 
     [Fact]
     public async Task PreToolUse_deny_reaches_the_model_as_the_result()
@@ -100,7 +76,11 @@ public class HookTests
     public async Task Stop_continue_stops_at_the_limit()
     {
         using var h = Harness(h => $$"""{ "Stop": [ { "command": {{Json(Script(h, "always", "echo '{\"decision\":\"block\",\"reason\":\"again\"}'"))}} } ] }""");
-        for (int i = 0; i <= AgentSession.MaxStopContinues; i++) h.Provider.Text($"reply {i}");
+        for (int i = 0; i <= AgentSession.MaxStopContinues; i++)
+        {
+            h.Provider.Text($"reply {i}");
+        }
+
         using var session = h.NewSession("hooked");
         var result = await session.RunAsync("go", CancellationToken.None);
         Assert.Equal(AgentSession.MaxStopContinues + 1, result.Totals.Steps);
@@ -139,7 +119,8 @@ public class HookTests
                     new HookConfig { Command = Hook("fail", "echo boom >&2; exit 1") },
                     new HookConfig { Command = Hook("slow", "sleep 30"), TimeoutMs = 500 },
                     new HookConfig { Command = Hook("garbage", "echo not json") },
-                    new HookConfig { Command = Hook("ok", "echo '{\"hookSpecificOutput\":{\"additionalContext\":\"kept\"}}'") }],
+                    new HookConfig { Command = Hook("ok", "echo '{\"hookSpecificOutput\":{\"additionalContext\":\"kept\"}}'") }
+                ],
             },
         };
         var runner = new HookRunner(agent, log);
@@ -178,15 +159,6 @@ public class HookTests
     [InlineData("tool", "tool", "")]
     public void Commands_split_into_program_and_arguments(string command, string file, string arguments) =>
         Assert.Equal((file, arguments), HookRunner.SplitCommand(command));
-
-    sealed class EchoTool : ITool
-    {
-        public string Name => "echo";
-        public string Description => "Echoes its text.";
-        public System.Text.Json.JsonElement Parameters => System.Text.Json.JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(System.Text.Json.JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
-            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
-    }
 
     [Theory]
     [InlineData("echo 'not json'", "isn't JSON")]
@@ -236,5 +208,39 @@ public class HookTests
 
         Assert.Equal("stop", result.Finish);
         Assert.Equal("echo: hi", h.Store.Messages(session.Id)[1].ToolCalls.Single().Output);
+    }
+
+    /// <summary>Writes a hook script and returns the command line that runs it.</summary>
+    private static string Script(SessionHarness h, string name, string body)
+    {
+        string path = Path.Combine(h.Dir, "hooks", name + ".sh");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "#!/bin/bash\n" + body.Replace("\r\n", "\n") + "\n");
+        return $"\"{Bash}\" \"{path.Replace('\\', '/')}\"";
+    }
+
+    private static string Input(SessionHarness h, string name) => Path.Combine(h.Dir, "hooks", name + ".json").Replace('\\', '/');
+
+    /// <summary>A harness whose build agent gets <paramref name="hooks"/> (event → list of hook JSON objects).</summary>
+    private static SessionHarness Harness(Func<SessionHarness, string> hooks, string tools = """{ "echo": "allow" }""")
+    {
+        var h = new SessionHarness();
+        File.WriteAllText(Path.Combine(h.Paths.AgentsDir, "hooked.json"), $$"""
+            { "name": "hooked", "systemPrompt": "base prompt", "tools": {{tools}}, "hooks": {{hooks(h)}} }
+            """);
+        h.Tools.Add(new EchoTool());
+        return h;
+    }
+
+    private static string Json(string s) => System.Text.Json.JsonSerializer.Serialize(s);
+
+    private sealed class EchoTool : ITool
+    {
+        public string Name => "echo";
+        public string Description => "Echoes its text.";
+        public System.Text.Json.JsonElement Parameters => System.Text.Json.JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(System.Text.Json.JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
     }
 }

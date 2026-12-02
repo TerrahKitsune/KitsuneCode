@@ -7,14 +7,6 @@ namespace KitsuneCode.Tests.Storage;
 /// <summary>Move, delete and re-point, the one implementation behind the window and kc sessions.</summary>
 public class SessionAdminTests
 {
-    static async Task<string> StoredSessionAsync(SessionHarness h)
-    {
-        h.Provider.Text("ok");
-        using var session = h.NewSession();
-        await session.RunAsync("hello", CancellationToken.None);
-        return session.Id;
-    }
-
     [Fact]
     public async Task Move_changes_the_folder_and_clears_the_live_process()
     {
@@ -74,5 +66,13 @@ public class SessionAdminTests
         Assert.Equal([open.Id], skipped);
         Assert.Null(h.Store.GetSession(stored));
         Assert.NotNull(h.Store.GetSession(open.Id));
+    }
+
+    private static async Task<string> StoredSessionAsync(SessionHarness h)
+    {
+        h.Provider.Text("ok");
+        using var session = h.NewSession();
+        await session.RunAsync("hello", CancellationToken.None);
+        return session.Id;
     }
 }

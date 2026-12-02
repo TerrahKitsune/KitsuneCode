@@ -5,9 +5,6 @@ using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Core.Sessions;
 
-/// <summary>What starting a child needs: its parent, the folder, and either a new session's agent and model or a stored session to start again.</summary>
-public sealed record ChildStart(string ParentId, string Folder, string? Agent, string? Model, string? ResumeId, string? Title = null);
-
 /// <summary>Starts a <c>kc run --cli-interactive --parent</c> process for the session tools and returns the child's session id once it has one.</summary>
 public interface IChildLauncher
 {
@@ -34,7 +31,10 @@ public sealed class ChildSessions(string callerId, Func<string> folder, SessionC
     {
         var info = store.GetSession(id) ?? throw new SessionException($"No session {id}.");
         if (info.ParentId != callerId)
+        {
             throw new SessionException($"Session {id} is not one of your children; the session tools only reach sessions you started.");
+        }
+
         return info;
     }
 
@@ -58,7 +58,11 @@ public sealed class ChildSessions(string callerId, Func<string> folder, SessionC
         if (status.Live)
         {
             // Running under the launcher: ours. Live otherwise (a person's window, another process): not to be touched.
-            if (!launcher.IsRunning(id)) throw new SessionLockedException(SessionLock.OpenElsewhere(id, status.Pid));
+            if (!launcher.IsRunning(id))
+            {
+                throw new SessionLockedException(SessionLock.OpenElsewhere(id, status.Pid));
+            }
+
             return;
         }
         await launcher.StartAsync(new ChildStart(callerId, info.Folder, null, null, id), cancellationToken);

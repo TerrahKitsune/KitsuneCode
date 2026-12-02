@@ -10,8 +10,6 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>Where the context window comes from: the model's config, then what the llama.cpp server reports, else unknown.</summary>
 public class ContextWindowTests
 {
-    SessionHarness Unconfigured() => new(paths => SessionHarness.EditLlama(paths, text => text.Replace("\"contextWindow\": 131072,", "")));
-
     [Fact]
     public async Task Without_a_configured_window_the_server_gives_it_and_without_either_it_is_unknown()
     {
@@ -67,4 +65,6 @@ public class ContextWindowTests
         await new OpenAIProvider("llama", llama, noAsk.Client()).LoadedModelAsync(CancellationToken.None);
         Assert.Single(noAsk.Requests);
     }
+
+    private SessionHarness Unconfigured() => new(paths => SessionHarness.EditLlama(paths, text => text.Replace("\"contextWindow\": 131072,", string.Empty)));
 }

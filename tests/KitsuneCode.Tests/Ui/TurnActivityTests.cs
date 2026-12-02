@@ -7,11 +7,7 @@ namespace KitsuneCode.Tests.Ui;
 /// <summary>What the state line says a running turn is doing.</summary>
 public class TurnActivityTests
 {
-    static readonly JsonElement NoInput = JsonDocument.Parse("{}").RootElement;
-
-    static ToolStarted Started(string call, string tool) => new(call, tool, NoInput);
-
-    static ToolFinished Finished(string call, string tool) => new(call, tool, "ok", "", false, 1);
+    private static readonly JsonElement NoInput = JsonDocument.Parse("{}").RootElement;
 
     [Fact]
     public void A_turn_is_thinking_then_writing_then_running_its_tool_and_waits_in_between()
@@ -62,4 +58,8 @@ public class TurnActivityTests
         activity.Apply(Started("c2", "read"));
         Assert.Equal("Running read…", activity.Text);
     }
+
+    private static ToolStarted Started(string call, string tool) => new(call, tool, NoInput);
+
+    private static ToolFinished Finished(string call, string tool) => new(call, tool, "ok", string.Empty, false, 1);
 }

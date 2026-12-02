@@ -20,12 +20,13 @@ public class ModelNamesTests
 
         Assert.Equal(["a/m", "a-b/m", "b/x", "b/z"], order);
         Assert.Equal(
-        [
-            "a/m    ctx ?  out 32,768  images ?",
-            "a-b/m  ctx ?  out 32,768  images ?",
-            "b/x    ctx ?  out 32,768  images ?   x-long-id",
-            "b/z    ctx ?  out 32,768  images ?",
-        ], ChatWindow.ModelRows(app, order));
+            [
+                "a/m    ctx ?  out 32,768  images ?",
+                "a-b/m  ctx ?  out 32,768  images ?",
+                "b/x    ctx ?  out 32,768  images ?   x-long-id",
+                "b/z    ctx ?  out 32,768  images ?",
+            ],
+            ChatWindow.ModelRows(app, order));
     }
 
     [Fact]
@@ -39,12 +40,13 @@ public class ModelNamesTests
         var rows = ChatWindow.ModelRows(app, ChatWindow.PickerOrder(app), name => name == "o/local" ? (229376, true) : (null, null));
 
         Assert.Equal(
-        [
-            "a/big    ctx 1,048,576  out 393,216  images",
-            "o/blind  ctx    65,536  out  32,768  no images",
-            "o/local  ctx   229,376  out  32,768  images",
-            "o/other  ctx         ?  out  32,768  images ?",
-        ], rows);
+            [
+                "a/big    ctx 1,048,576  out 393,216  images",
+                "o/blind  ctx    65,536  out  32,768  no images",
+                "o/local  ctx   229,376  out  32,768  images",
+                "o/other  ctx         ?  out  32,768  images ?",
+            ],
+            rows);
     }
 
     [Fact]
@@ -55,18 +57,21 @@ public class ModelNamesTests
         dir.File("providers/gone.json", """{ "connection": { "type": "single", "baseUrl": "http://g/v1" } }""");
         dir.File("providers/o.json", """{ "connection": { "type": "openai", "baseUrl": "http://o/v1" }, "models": { "m": { "id": "m", "contextWindow": 4096 } } }""");
         var app = ConfigLoader.Load(new KitsunePaths(dir.Path)).App;
-        app.ServerModels["llama"] = KitsuneCode.Core.Providers.SingleModel.From("llama", "C:/m/qwen3.8.gguf",
+        app.ServerModels["llama"] = KitsuneCode.Core.Providers.SingleModel.From(
+            "llama",
+            "C:/m/qwen3.8.gguf",
             new KitsuneCode.Core.Providers.LoadedModelInfo("qwen3.8", true, 131072));
 
         var order = ChatWindow.PickerOrder(app);
 
         Assert.Equal(["gone/(offline)", "llama/qwen3.8", "o/m"], order);
         Assert.Equal(
-        [
-            "gone/(offline)  not answering",
-            "llama/qwen3.8   ctx 131,072  out   none  images",
-            "o/m             ctx   4,096  out 32,768  images ?",
-        ], ChatWindow.ModelRows(app, order));
+            [
+                "gone/(offline)  not answering",
+                "llama/qwen3.8   ctx 131,072  out   none  images",
+                "o/m             ctx   4,096  out 32,768  images ?",
+            ],
+            ChatWindow.ModelRows(app, order));
     }
 
     [Fact]
@@ -86,9 +91,6 @@ public class ModelNamesTests
         Assert.DoesNotContain('\uFFFD', listed.Output);
     }
 
-    static KitsuneCode.Core.Control.SessionStatus Status() =>
-        new("ses_1", "C:/work", "a title", "build", "llama/local", "low", true, 42, "idle", 1000, 131072, 3, 0, DateTimeOffset.UtcNow);
-
     [Fact]
     public void Kc_status_and_the_live_list_and_the_session_dialog_row_join_agent_and_model_by_a_dot()
     {
@@ -96,9 +98,12 @@ public class ModelNamesTests
         KitsuneCode.Cli.Commands.ControlCommands.PrintStatus(text, Status());
         Assert.Contains("agent:    build · llama/local (low)", text.ToString());
 
-        Assert.Contains("build · llama/local", KitsuneCode.Cli.Commands.ControlCommands.LiveRow(Status(), ""));
+        Assert.Contains("build · llama/local", KitsuneCode.Cli.Commands.ControlCommands.LiveRow(Status(), string.Empty));
 
         var info = new KitsuneCode.Core.Storage.SessionInfo { Id = "ses_1", Folder = "C:/work", Title = "t", LastAgent = "build", LastModel = "llama/local" };
-        Assert.Contains("build · llama/local", ChatWindow.SessionRow(info, ""));
+        Assert.Contains("build · llama/local", ChatWindow.SessionRow(info, string.Empty));
     }
+
+    private static KitsuneCode.Core.Control.SessionStatus Status() =>
+        new("ses_1", "C:/work", "a title", "build", "llama/local", "low", true, 42, "idle", 1000, 131072, 3, 0, DateTimeOffset.UtcNow);
 }

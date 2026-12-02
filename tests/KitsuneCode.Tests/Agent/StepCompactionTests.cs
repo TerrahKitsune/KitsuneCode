@@ -11,34 +11,6 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>Compaction inside one long turn, and the stubs of calls pruned by older versions.</summary>
 public class StepCompactionTests
 {
-    sealed class FixedTool(string name, int chars) : ITool
-    {
-        public string Name => name;
-        public string Description => "Returns a fixed amount of text.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
-            Task.FromResult(new ToolResult(new string('x', chars)));
-    }
-
-    /// <summary>A 10,000-token window compacting at 50%, an agent keeping the last <paramref name="keepSteps"/> steps.</summary>
-    static SessionHarness Window(int keepSteps) => new(paths =>
-    {
-        File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 10000"));
-        File.WriteAllText(Path.Combine(paths.AgentsDir, "long.json"), $$"""
-            { "name": "long", "systemPrompt": "sys", "environment": false, "compaction": { "at": 0.5, "keepTurns": 1, "keepSteps": {{keepSteps}} } }
-            """);
-    });
-
-    static ProviderEvent[] Step(string callId, string tool, long prompt, string? signature = null) =>
-    [
-        .. signature is null ? Array.Empty<ProviderEvent>() : [new ReasoningChunk("thinking " + callId), new ReasoningSigned(signature)],
-        new ToolCallBegun(0, callId, tool), new ToolCallArguments(0, "{}"),
-        new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null)),
-    ];
-
-    static ProviderEvent[] Answer(string text, long prompt = 100) =>
-        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
-
     [Fact]
     public async Task Big_tool_outputs_are_never_pruned_the_turn_compacts_by_summary_instead()
     {
@@ -76,7 +48,9 @@ public class StepCompactionTests
         h.Store.UpdateMessage(assistant);
 
         using (var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null))
+        {
             await resumed.RunAsync("again", CancellationToken.None);
+        }
 
         var sent = h.Provider.Requests[^1].Messages.SelectMany(m => m.ToolCalls).Single();
         Assert.Equal($"[output cleared to save context; full text in {call.FullOutputPath}]", sent.Output);
@@ -178,5 +152,34 @@ public class StepCompactionTests
         using var bad = new SessionHarness(paths => File.WriteAllText(Path.Combine(paths.AgentsDir, "bad.json"),
             """{ "name": "bad", "systemPrompt": "p", "compaction": { "keepSteps": 0 } }"""));
         Assert.Contains("compaction.keepSteps", Assert.Throws<KitsuneCode.Core.Config.ConfigException>(() => bad.Services()).Message);
+    }
+
+    /// <summary>A 10,000-token window compacting at 50%, an agent keeping the last <paramref name="keepSteps"/> steps.</summary>
+    private static SessionHarness Window(int keepSteps) => new(paths =>
+    {
+        File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 10000"));
+        File.WriteAllText(Path.Combine(paths.AgentsDir, "long.json"), $$"""
+            { "name": "long", "systemPrompt": "sys", "environment": false, "compaction": { "at": 0.5, "keepTurns": 1, "keepSteps": {{keepSteps}} } }
+            """);
+    });
+
+    private static ProviderEvent[] Step(string callId, string tool, long prompt, string? signature = null) =>
+    [
+        .. signature is null ? Array.Empty<ProviderEvent>() : [new ReasoningChunk("thinking " + callId), new ReasoningSigned(signature)],
+        new ToolCallBegun(0, callId, tool), new ToolCallArguments(0, "{}"),
+        new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null)),
+    ];
+
+    private static ProviderEvent[] Answer(string text, long prompt = 100) =>
+        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
+
+    private sealed class FixedTool(string name, int chars) : ITool
+    {
+        public string Name => name;
+        public string Description => "Returns a fixed amount of text.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{}}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(new ToolResult(new string('x', chars)));
     }
 }

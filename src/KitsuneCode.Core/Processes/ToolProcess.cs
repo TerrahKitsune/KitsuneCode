@@ -11,7 +11,11 @@ public static class ToolProcess
 
     public static void Prepare(System.Diagnostics.ProcessStartInfo start, IEnumerable<string> envRemove)
     {
-        foreach (var name in envRemove) start.Environment.Remove(name);
+        foreach (var name in envRemove)
+        {
+            start.Environment.Remove(name);
+        }
+
         start.Environment[Variable] = "1";
     }
 }

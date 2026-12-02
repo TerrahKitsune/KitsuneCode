@@ -6,16 +6,6 @@ namespace KitsuneCode.Tests.Agent;
 
 public class HistoryTests
 {
-    sealed class FileTool(string name) : ITool
-    {
-        public string Name => name;
-        public string Description => "Pretends to change a file.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"filePath":{"type":"string"}}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(new ToolResult("done"));
-    }
-
-    static string Args(string path) => JsonSerializer.Serialize(new { filePath = path });
-
     [Fact]
     public async Task Clear_empties_the_session_but_keeps_it_with_its_title_and_the_next_request_is_fresh()
     {
@@ -112,8 +102,14 @@ public class HistoryTests
         await session.RunAsync("first", CancellationToken.None);
         string away = h.Folder + "-away";
         Directory.Move(h.Folder, away);
-        try { await session.RunAsync("second", CancellationToken.None); }
-        finally { Directory.Move(away, h.Folder); }
+        try
+        {
+            await session.RunAsync("second", CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Move(away, h.Folder);
+        }
 
         Assert.Equal(new TurnToUndo("second", 0), session.LastTurn());
         var undone = session.UndoLastTurn();
@@ -123,8 +119,14 @@ public class HistoryTests
         Assert.Equal(new TurnToUndo("first", 2), session.LastTurn());
 
         Directory.Move(h.Folder, away);
-        try { await session.RunAsync("lost", CancellationToken.None); }
-        finally { Directory.Move(away, h.Folder); }
+        try
+        {
+            await session.RunAsync("lost", CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Move(away, h.Folder);
+        }
         await session.RunAsync("third", CancellationToken.None);
         Assert.Equal(new TurnToUndo("third", 2), session.LastTurn());
     }
@@ -140,5 +142,16 @@ public class HistoryTests
         await session.RunAsync("make it", CancellationToken.None);
 
         Assert.Equal([@"C:\w\new.txt"], session.UndoLastTurn()!.ChangedFiles);
+    }
+
+    private static string Args(string path) => JsonSerializer.Serialize(new { filePath = path });
+
+    private sealed class FileTool(string name) : ITool
+    {
+        public string Name => name;
+        public string Description => "Pretends to change a file.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"filePath":{"type":"string"}}}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(new ToolResult("done"));
     }
 }

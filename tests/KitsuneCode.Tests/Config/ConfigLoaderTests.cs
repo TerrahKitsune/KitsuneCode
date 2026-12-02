@@ -4,7 +4,7 @@ namespace KitsuneCode.Tests.Config;
 
 public class ConfigLoaderTests
 {
-    const string ValidConfig = """
+    private const string ValidConfig = """
         {
           "defaults": { "agent": "build", "model": "llama/local", "compactAt": 0.85 },
           "shell": { "kind": "bash", "path": "C:\\Program Files\\Git\\bin\\bash.exe" },
@@ -12,7 +12,7 @@ public class ConfigLoaderTests
         }
         """;
 
-    const string LlamaProvider = """
+    private const string LlamaProvider = """
         {
           "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:1/v1", "apiKey": "{env:KITSUNECODE_TEST_KEY}" },
           "models": {
@@ -23,7 +23,7 @@ public class ConfigLoaderTests
         }
         """;
 
-    const string AnthropicProvider = """
+    private const string AnthropicProvider = """
         {
           "connection": { "type": "anthropic", "apiKey": "{env:ANTHROPIC_API_KEY}" },
           "models": { "sonnet": { "id": "claude-sonnet-5-5", "reasoningLevels": { "low": 2048, "high": 16000 } } }

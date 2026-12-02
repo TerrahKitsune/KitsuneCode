@@ -1,5 +1,3 @@
-// The roots API is deprecated in the newest MCP spec; KitsuneCode still supports it for servers that use it.
-#pragma warning disable MCP9005
 using System.IO.Pipelines;
 using System.Text.Json;
 using KitsuneCode.Core.Config;
@@ -18,8 +16,22 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>A command: the model's arguments written into the parameters of the tool it wraps, and that tool run.</summary>
 public class CommandToolTests
 {
-    // ---- writing a value
+    internal const string CreateDir = """
+        "commands": {
+          "create_dir": {
+            "description": "Create a folder",
+            "tool": "bash",
+            "arguments": { "dir": { "type": "path", "description": "The folder" } },
+            "parameters": { "command": "mkdir {@dir}" }
+          }
+        }
+        """;
 
+    internal const string Say = """
+        "speak": { "description": "Say it", "tool": "mcp__fake__say", "arguments": { "words": { "type": "string", "quote": "\"", "escape": "\\" } }, "parameters": { "text": "<{@words}>" } }
+        """;
+
+    // ---- writing a value
     [Theory]
     [InlineData("he said \"hello\" to me", "\"", "\\", "\"he said \\\"hello\\\" to me\"")]
     [InlineData("it's time", "'", "'", "'it''s time'")]
@@ -45,7 +57,11 @@ public class CommandToolTests
     [InlineData(true)]
     public async Task A_shell_value_with_spaces_quotes_and_substitutions_arrives_as_one_word_in_the_real_shell(bool powerShell)
     {
-        if (powerShell) OnlyOn.Windows();
+        if (powerShell)
+        {
+            OnlyOn.Windows();
+        }
+
         using var dir = new TempDir();
         var shell = powerShell ? new ShellConfig { Kind = ShellKind.PowerShell, Path = ShellDetector.PowerShellPath } : ShellDetector.Detect();
         var bash = new BashTool(shell, [], new OutputLimits());
@@ -83,14 +99,12 @@ public class CommandToolTests
         Assert.Equal(value.Length.ToString(), result.Output);
     }
 
-    // ---- the tool the model sees
-
-    static CommandConfig Config(string json) => JsonSerializer.Deserialize<CommandConfig>(json, ConfigLoader.JsonOptions)!;
-
     [Fact]
     public void The_schema_has_a_property_per_argument_and_requires_those_without_a_default()
     {
-        var tool = new CommandTool("run", Config("""
+        var tool = new CommandTool(
+            "run",
+            Config("""
             {
               "description": "Runs it",
               "tool": "bash",
@@ -102,7 +116,8 @@ public class CommandToolTests
               },
               "parameters": { "command": "run {@dir} {@flags} {@note} {@times}" }
             }
-            """), _ => null);
+            """),
+            _ => null);
 
         Assert.Equal("run", tool.Name);
         Assert.Equal("Runs it", tool.Description);
@@ -126,37 +141,12 @@ public class CommandToolTests
         Assert.False(tool.Parameters.TryGetProperty("required", out _));
     }
 
-    // ---- filling in the parameters
-
-    sealed class Capture(string name = "capture") : ITool
-    {
-        public string Name => name;
-        public string Description => "";
-        public JsonElement Parameters => JsonSerializer.SerializeToElement(new { type = "object" });
-        public JsonElement? Received { get; private set; }
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
-        {
-            Received = input.Clone();
-            return Task.FromResult(new ToolResult("captured"));
-        }
-    }
-
-    internal static ToolContext Context(TempDir dir) => new() { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" };
-
-    static async Task<JsonElement> Filled(string commandJson, object args, TempDir dir)
-    {
-        var capture = new Capture();
-        var tool = new CommandTool("c", Config(commandJson), n => n == "capture" ? capture : null);
-        var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(args), Context(dir), CancellationToken.None);
-        Assert.Equal("captured", result.Output);
-        return capture.Received!.Value;
-    }
-
     [Fact]
     public async Task Placeholders_in_text_are_written_with_their_quote_and_escape()
     {
         using var dir = new TempDir();
-        var received = await Filled("""
+        var received = await Filled(
+            """
             {
               "tool": "capture",
               "arguments": {
@@ -167,7 +157,9 @@ public class CommandToolTests
               },
               "parameters": { "code": "io.open({@file}, 'w'); say({@who}); sql({@name}); n={@n}", "other": 5 }
             }
-            """, new { file = "sub\\file.txt", who = "he said \"hi\"", name = "it's", n = 123 }, dir);
+            """,
+            new { file = "sub\\file.txt", who = "he said \"hi\"", name = "it's", n = 123 },
+            dir);
 
         string file = Path.Combine(dir.Path, "sub", "file.txt").Replace('\\', '/');
         Assert.Equal($"io.open(\"{file}\", 'w'); say(\"he said \\\"hi\\\"\"); sql('it''s'); n=\"123\"", received.GetProperty("code").GetString());
@@ -178,13 +170,16 @@ public class CommandToolTests
     public async Task A_placeholder_that_is_a_whole_parameter_passes_the_value_itself()
     {
         using var dir = new TempDir();
-        var received = await Filled("""
+        var received = await Filled(
+            """
             {
               "tool": "capture",
               "arguments": { "n": { "type": "number", "quote": "\"" }, "dir": { "type": "path" }, "s": { "type": "string", "quote": "'" } },
               "parameters": { "timeout": "{@n}", "workdir": "{@dir}", "text": "{@s}", "nested": { "list": ["{@n}", "a {@s}"] } }
             }
-            """, new { n = 42, dir = "sub", s = "x" }, dir);
+            """,
+            new { n = 42, dir = "sub", s = "x" },
+            dir);
 
         Assert.Equal(JsonValueKind.Number, received.GetProperty("timeout").ValueKind);
         Assert.Equal(42, received.GetProperty("timeout").GetInt32());
@@ -250,33 +245,6 @@ public class CommandToolTests
         Assert.Equal([Path.Combine(dir.Path, "sub", "f.txt")], paths);
     }
 
-    // ---- an agent's commands in its toolbox
-
-    internal static AgentConfig Agent(string json)
-    {
-        using var dir = new TempDir();
-        return ConfigLoader.ReadAgent(dir.File("agent.json", json));
-    }
-
-    internal static (GatedToolBox Box, TempDir Dir, ToolContext Context) Box(AgentConfig agent, Func<IEnumerable<ITool>>? extra = null, Func<CancellationToken, Task>? prepare = null, Action<string>? notify = null, IPermissionPrompt? prompt = null)
-    {
-        var dir = new TempDir();
-        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new FileReadTracker());
-        var box = new GatedToolBox(agent, () => tools.Concat(extra?.Invoke() ?? []), new SessionPermissions(), prompt ?? new DenyingPermissionPrompt(), prepare, notify: notify);
-        return (box, dir, Context(dir));
-    }
-
-    internal const string CreateDir = """
-        "commands": {
-          "create_dir": {
-            "description": "Create a folder",
-            "tool": "bash",
-            "arguments": { "dir": { "type": "path", "description": "The folder" } },
-            "parameters": { "command": "mkdir {@dir}" }
-          }
-        }
-        """;
-
     [Fact]
     public async Task With_bash_denied_a_command_that_wraps_it_runs_and_a_direct_bash_call_is_refused_like_an_unknown_tool()
     {
@@ -336,66 +304,6 @@ public class CommandToolTests
         }
     }
 
-    // ---- MCP tools
-
-    /// <summary>An in-process MCP server with one tool, <c>say</c>, that answers with its <c>text</c> argument.</summary>
-    internal sealed class SayingServer(Func<McpServer, ElicitRequestParams, CancellationToken, Task<string>>? elicit = null) : IAsyncDisposable
-    {
-        readonly Pipe _toServer = new(), _toClient = new();
-        McpServer? _server;
-        Task _run = Task.CompletedTask;
-
-        public IClientTransport Start()
-        {
-            var options = new McpServerOptions
-            {
-                ServerInfo = new Implementation { Name = "fake", Version = "1" },
-                Handlers = new McpServerHandlers
-                {
-                    ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult
-                    {
-                        Tools = [new Tool { Name = "say", Description = "Says it.", InputSchema = JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement.Clone() }],
-                    }),
-                    CallToolHandler = async (request, ct) =>
-                    {
-                        string said = "said " + request.Params!.Arguments!["text"].GetString();
-                        if (elicit is not null) said += " " + await elicit(request.Server, new ElicitRequestParams { Message = "Which?", RequestedSchema = new() }, ct);
-                        return new CallToolResult { Content = [new TextContentBlock { Text = said }] };
-                    },
-                },
-            };
-            _server = McpServer.Create(new StreamServerTransport(_toServer.Reader.AsStream(), _toClient.Writer.AsStream()), options);
-            _run = _server.RunAsync(CancellationToken.None);
-            return new StreamClientTransport(_toServer.Writer.AsStream(), _toClient.Reader.AsStream());
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            if (_server is { } server) await server.DisposeAsync();
-            await _toClient.Writer.CompleteAsync();
-            await _toServer.Reader.CompleteAsync();
-            try { await _run; } catch (Exception) { }
-        }
-    }
-
-    internal static async Task<(GatedToolBox Box, McpServers Servers, SayingServer Fake, TempDir Dir, ToolContext Context, List<string> Notices)> McpBox(string commands, IElicitationHandler? elicitation = null, SayingServer? server = null, string agentTools = """{ "mcp__other__*": "deny" }""")
-    {
-        var agent = Agent($$"""{ "name": "t", "tools": {{agentTools}}, "commands": { {{commands}} } }""");
-        var dir = new TempDir();
-        var fake = server ?? new SayingServer();
-        var config = new McpConfig { Servers = { ["fake"] = new McpServerConfig { Type = McpTransport.Stdio, Command = "unused", TimeoutMs = 10000 } } };
-        var servers = new McpServers(config, dir.Path, elicitation ?? new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt"))) { TransportFactory = _ => fake.Start() };
-        var notices = new List<string>();
-        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new FileReadTracker());
-        var box = new GatedToolBox(agent, () => tools.Concat(servers.Tools), new SessionPermissions(), new DenyingPermissionPrompt(),
-            ct => servers.EnsureConnectedAsync(agent, notices.Add, ct), notify: notices.Add);
-        return (box, servers, fake, dir, Context(dir), notices);
-    }
-
-    internal const string Say ="""
-        "speak": { "description": "Say it", "tool": "mcp__fake__say", "arguments": { "words": { "type": "string", "quote": "\"", "escape": "\\" } }, "parameters": { "text": "<{@words}>" } }
-        """;
-
     [Fact]
     public async Task A_server_only_a_command_wraps_is_connected_and_the_command_runs_its_tool_though_no_tool_is_listed()
     {
@@ -451,6 +359,124 @@ public class CommandToolTests
             string warning = Assert.Single(notices);
             Assert.Contains("commands.broken: " + problem, warning);
             await fake.DisposeAsync();
+        }
+    }
+
+    internal static ToolContext Context(TempDir dir) => new() { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Combine("log"), CallId = "c1" };
+
+    // ---- an agent's commands in its toolbox
+    internal static AgentConfig Agent(string json)
+    {
+        using var dir = new TempDir();
+        return ConfigLoader.ReadAgent(dir.File("agent.json", json));
+    }
+
+    internal static (GatedToolBox Box, TempDir Dir, ToolContext Context) Box(AgentConfig agent, Func<IEnumerable<ITool>>? extra = null, Func<CancellationToken, Task>? prepare = null, Action<string>? notify = null, IPermissionPrompt? prompt = null)
+    {
+        var dir = new TempDir();
+        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new FileReadTracker());
+        var box = new GatedToolBox(agent, () => tools.Concat(extra?.Invoke() ?? []), new SessionPermissions(), prompt ?? new DenyingPermissionPrompt(), prepare, notify: notify);
+        return (box, dir, Context(dir));
+    }
+
+    internal static async Task<(GatedToolBox Box, McpServers Servers, SayingServer Fake, TempDir Dir, ToolContext Context, List<string> Notices)> McpBox(string commands, IElicitationHandler? elicitation = null, SayingServer? server = null, string agentTools = """{ "mcp__other__*": "deny" }""")
+    {
+        var agent = Agent($$"""{ "name": "t", "tools": {{agentTools}}, "commands": { {{commands}} } }""");
+        var dir = new TempDir();
+        var fake = server ?? new SayingServer();
+        var config = new McpConfig { Servers = { ["fake"] = new McpServerConfig { Type = McpTransport.Stdio, Command = "unused", TimeoutMs = 10000 } } };
+        var servers = new McpServers(config, dir.Path, elicitation ?? new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt"))) { TransportFactory = _ => fake.Start() };
+        var notices = new List<string>();
+        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new FileReadTracker());
+        var box = new GatedToolBox(
+            agent,
+            () => tools.Concat(servers.Tools),
+            new SessionPermissions(),
+            new DenyingPermissionPrompt(),
+            ct => servers.EnsureConnectedAsync(agent, notices.Add, ct),
+            notify: notices.Add);
+        return (box, servers, fake, dir, Context(dir), notices);
+    }
+
+    // ---- the tool the model sees
+    private static CommandConfig Config(string json) => JsonSerializer.Deserialize<CommandConfig>(json, ConfigLoader.JsonOptions)!;
+
+    private static async Task<JsonElement> Filled(string commandJson, object args, TempDir dir)
+    {
+        var capture = new Capture();
+        var tool = new CommandTool("c", Config(commandJson), n => n == "capture" ? capture : null);
+        var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(args), Context(dir), CancellationToken.None);
+        Assert.Equal("captured", result.Output);
+        return capture.Received!.Value;
+    }
+
+    // ---- MCP tools
+
+    /// <summary>An in-process MCP server with one tool, <c>say</c>, that answers with its <c>text</c> argument.</summary>
+    internal sealed class SayingServer(Func<McpServer, ElicitRequestParams, CancellationToken, Task<string>>? elicit = null) : IAsyncDisposable
+    {
+        private readonly Pipe _toServer = new();
+        private readonly Pipe _toClient = new();
+        private McpServer? _server;
+        private Task _run = Task.CompletedTask;
+
+        public IClientTransport Start()
+        {
+            var options = new McpServerOptions
+            {
+                ServerInfo = new Implementation { Name = "fake", Version = "1" },
+                Handlers = new McpServerHandlers
+                {
+                    ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult
+                    {
+                        Tools = [new Tool { Name = "say", Description = "Says it.", InputSchema = JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement.Clone() }],
+                    }),
+                    CallToolHandler = async (request, ct) =>
+                    {
+                        string said = "said " + request.Params!.Arguments!["text"].GetString();
+                        if (elicit is not null)
+                        {
+                            said += " " + await elicit(request.Server, new ElicitRequestParams { Message = "Which?", RequestedSchema = new() }, ct);
+                        }
+
+                        return new CallToolResult { Content = [new TextContentBlock { Text = said }] };
+                    },
+                },
+            };
+            _server = McpServer.Create(new StreamServerTransport(_toServer.Reader.AsStream(), _toClient.Writer.AsStream()), options);
+            _run = _server.RunAsync(CancellationToken.None);
+            return new StreamClientTransport(_toServer.Writer.AsStream(), _toClient.Reader.AsStream());
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_server is not null)
+            {
+                await _server.DisposeAsync();
+            }
+
+            await _toClient.Writer.CompleteAsync();
+            await _toServer.Reader.CompleteAsync();
+            try
+            {
+                await _run;
+            }
+            catch (Exception) { }
+        }
+    }
+
+    // ---- filling in the parameters
+    private sealed class Capture(string name = "capture") : ITool
+    {
+        public string Name => name;
+        public string Description => string.Empty;
+        public JsonElement Parameters => JsonSerializer.SerializeToElement(new { type = "object" });
+        public JsonElement? Received { get; private set; }
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
+        {
+            Received = input.Clone();
+            return Task.FromResult(new ToolResult("captured"));
         }
     }
 }

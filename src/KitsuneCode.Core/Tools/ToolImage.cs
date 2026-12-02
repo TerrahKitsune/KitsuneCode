@@ -33,20 +33,33 @@ public sealed record ToolImage(string Path, string MimeType, int? Width, int? He
     public static (int? Width, int? Height) Dimensions(ReadOnlySpan<byte> data)
     {
         if (data.Length >= 24 && data[..8].SequenceEqual((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+        {
             return (BinaryPrimitives.ReadInt32BigEndian(data[16..]), BinaryPrimitives.ReadInt32BigEndian(data[20..]));
+        }
+
         if (data.Length >= 10 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F')
+        {
             return (BinaryPrimitives.ReadUInt16LittleEndian(data[6..]), BinaryPrimitives.ReadUInt16LittleEndian(data[8..]));
+        }
+
         if (data.Length >= 4 && data[0] == 0xFF && data[1] == 0xD8)
         {
             int i = 2;
             while (i + 9 < data.Length)
             {
-                if (data[i] != 0xFF) { i++; continue; }
+                if (data[i] != 0xFF)
+                {
+                    i++;
+                    continue;
+                }
                 byte marker = data[i + 1];
                 int length = BinaryPrimitives.ReadUInt16BigEndian(data[(i + 2)..]);
                 bool startOfFrame = marker is >= 0xC0 and <= 0xCF and not 0xC4 and not 0xC8 and not 0xCC;
                 if (startOfFrame)
+                {
                     return (BinaryPrimitives.ReadUInt16BigEndian(data[(i + 7)..]), BinaryPrimitives.ReadUInt16BigEndian(data[(i + 5)..]));
+                }
+
                 i += 2 + length;
             }
         }

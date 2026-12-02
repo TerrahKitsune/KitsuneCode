@@ -4,17 +4,23 @@ using KitsuneCode.Core.Config;
 namespace KitsuneCode.Tests;
 
 /// <summary>Runs the real <c>kc</c> in a process of its own, with a profile folder (and optionally a KITSUNECODE_HOME) so the user's own settings are never touched.</summary>
-static class KcProcess
+internal static class KcProcess
 {
-    static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
 
     /// <summary>Points a launched kc at a profile folder of its own; without an explicit home the variable that would send it to the real config is cleared.</summary>
     public static void Isolate(ProcessStartInfo start, string profile, string? home = null)
     {
         start.Environment["USERPROFILE"] = profile;
         start.Environment["HOME"] = profile;
-        if (home is null) start.Environment.Remove(KitsunePaths.HomeVariable);
-        else start.Environment[KitsunePaths.HomeVariable] = home;
+        if (home is null)
+        {
+            start.Environment.Remove(KitsunePaths.HomeVariable);
+        }
+        else
+        {
+            start.Environment[KitsunePaths.HomeVariable] = home;
+        }
     }
 
     /// <summary>Runs kc with <paramref name="stdin"/> as its input (nothing when null), and returns its exit code and what it wrote to stdout and stderr. A kc still running when the wait ends is killed.</summary>
@@ -29,14 +35,24 @@ static class KcProcess
         using var kc = Process.Start(start)!;
         try
         {
-            if (stdin is not null) await kc.StandardInput.WriteAsync(stdin);
+            if (stdin is not null)
+            {
+                await kc.StandardInput.WriteAsync(stdin);
+            }
+
             kc.StandardInput.Close();
             var error = kc.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
             string output = await kc.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken).WaitAsync(Patience, TestContext.Current.CancellationToken);
             await kc.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(Patience, TestContext.Current.CancellationToken);
             return (kc.ExitCode, output, await error);
         }
-        finally { if (!kc.HasExited) kc.Kill(entireProcessTree: true); }
+        finally
+        {
+            if (!kc.HasExited)
+            {
+                kc.Kill(entireProcessTree: true);
+            }
+        }
     }
 
     public static Task<(int Exit, string Output, string Error)> RunWithErrorsAsync(string profile, string? home, params string[] args) =>

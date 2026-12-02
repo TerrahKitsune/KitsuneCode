@@ -8,15 +8,6 @@ namespace KitsuneCode.Tests.Agent;
 
 public class ContinueTests
 {
-    sealed class EchoTool : ITool
-    {
-        public string Name => "echo";
-        public string Description => "Echoes its text.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
-            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
-    }
-
     [Fact]
     public async Task A_turn_whose_stream_kept_dropping_after_a_tool_step_carries_on_from_the_tool_results_without_a_new_message()
     {
@@ -70,5 +61,15 @@ public class ContinueTests
         Assert.False(session.CanContinue);
         var refusal = Assert.Throws<SessionException>(() => new SessionController(session).Execute(new ContinueRun()));
         Assert.Contains("output limit", refusal.Message);
+    }
+
+    private sealed class EchoTool : ITool
+    {
+        public string Name => "echo";
+        public string Description => "Echoes its text.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
     }
 }

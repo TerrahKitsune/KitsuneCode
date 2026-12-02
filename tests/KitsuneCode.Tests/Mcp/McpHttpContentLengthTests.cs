@@ -23,15 +23,24 @@ public class McpHttpContentLengthTests
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         var chunked = 0;
         using var stop = new CancellationTokenSource();
-        var server = Task.Run(async () =>
-        {
-            while (!stop.IsCancellationRequested)
+        var server = Task.Run(
+            async () =>
             {
-                TcpClient client;
-                try { client = await listener.AcceptTcpClientAsync(stop.Token); } catch (OperationCanceledException) { return; }
-                _ = Task.Run(() => Serve(client, () => Interlocked.Increment(ref chunked)), TestContext.Current.CancellationToken);
-            }
-        }, TestContext.Current.CancellationToken);
+                while (!stop.IsCancellationRequested)
+                {
+                    TcpClient client;
+                    try
+                    {
+                        client = await listener.AcceptTcpClientAsync(stop.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    _ = Task.Run(() => Serve(client, () => Interlocked.Increment(ref chunked)), TestContext.Current.CancellationToken);
+                }
+            },
+            TestContext.Current.CancellationToken);
         try
         {
             using var dir = new TempDir();
@@ -53,7 +62,7 @@ public class McpHttpContentLengthTests
         }
     }
 
-    static async Task Serve(TcpClient client, Action sawChunked)
+    private static async Task Serve(TcpClient client, Action sawChunked)
     {
         using (client)
         {
@@ -62,23 +71,42 @@ public class McpHttpContentLengthTests
             while (true)
             {
                 string? requestLine = await reader.ReadLineAsync();
-                if (string.IsNullOrEmpty(requestLine)) return;
+                if (string.IsNullOrEmpty(requestLine))
+                {
+                    return;
+                }
+
                 int length = -1;
                 string? line;
                 while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync()))
                 {
-                    if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) length = int.Parse(line[15..].Trim());
-                    if (line.StartsWith("Transfer-Encoding:", StringComparison.OrdinalIgnoreCase)) sawChunked();
+                    if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        length = int.Parse(line[15..].Trim());
+                    }
+
+                    if (line.StartsWith("Transfer-Encoding:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sawChunked();
+                    }
                 }
                 if (requestLine.StartsWith("GET") || requestLine.StartsWith("DELETE"))
                 {
                     await Write(stream, "405 Method Not Allowed", null);
                     continue;
                 }
-                if (length < 0) return; // a chunked body: never answered, as mGBA's server does
+                if (length < 0)
+                {
+                    return; // a chunked body: never answered, as mGBA's server does
+                }
+
                 var buffer = new char[length];
                 int read = 0;
-                while (read < length) read += await reader.ReadAsync(buffer.AsMemory(read));
+                while (read < length)
+                {
+                    read += await reader.ReadAsync(buffer.AsMemory(read));
+                }
+
                 var request = JsonNode.Parse(new string(buffer))!;
                 if (request["id"] is not { } id)
                 {
@@ -100,10 +128,10 @@ public class McpHttpContentLengthTests
         }
     }
 
-    static async Task Write(NetworkStream stream, string status, string? json)
+    private static async Task Write(NetworkStream stream, string status, string? json)
     {
         var bytes = json is null ? [] : Encoding.UTF8.GetBytes(json);
-        var head = $"HTTP/1.1 {status}\r\nContent-Length: {bytes.Length}\r\nConnection: keep-alive\r\n" + (json is null ? "" : "Content-Type: application/json; charset=utf-8\r\n") + "\r\n";
+        var head = $"HTTP/1.1 {status}\r\nContent-Length: {bytes.Length}\r\nConnection: keep-alive\r\n" + (json is null ? string.Empty : "Content-Type: application/json; charset=utf-8\r\n") + "\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
         await stream.WriteAsync(bytes);
     }

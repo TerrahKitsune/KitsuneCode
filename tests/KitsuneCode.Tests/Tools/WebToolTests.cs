@@ -7,24 +7,26 @@ using KitsuneCode.Tests.Providers;
 
 namespace KitsuneCode.Tests.Tools;
 
-public class WebToolTests : IDisposable
+public sealed class WebToolTests : IDisposable
 {
-    const string Page = """
+    private const string Page = """
         <html><head><title>Foxes</title><style>body { color: red }</style><script>alert('x')</script></head>
         <body><h1>Red foxes</h1><p>The <b>red fox</b> is a <a href="https://example.com/canid">canid</a>.</p>
         <ul><li>quick</li><li>brown</li></ul><noscript>enable js</noscript></body></html>
         """;
 
-    readonly TempDir _dir = new();
+    // ---- websearch
+    private const string TavilyReply = """
+        { "query": "red fox", "results": [
+          { "title": "Red fox - Wikipedia", "url": "https://en.wikipedia.org/wiki/Red_fox", "content": "The red fox\nis the largest.", "score": 0.9 },
+          { "title": "Fox facts", "url": "https://example.com/fox", "content": "Foxes live in dens.", "score": 0.5 } ] }
+        """;
+
+    private readonly TempDir _dir = new();
+
+    private ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
 
     public void Dispose() => _dir.Dispose();
-
-    ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
-
-    static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
-
-    static Task<ToolResult> Fetch(FakeHttp http, object args, ToolContext context) =>
-        new WebFetchTool(http.Client()).ExecuteAsync(Args(args), context, CancellationToken.None);
 
     [Fact]
     public async Task A_page_becomes_markdown_without_scripts_and_styles()
@@ -88,43 +90,6 @@ public class WebToolTests : IDisposable
         Assert.Contains("name not resolved", down.Output);
     }
 
-    sealed class StreamingHandler(Func<HttpContent> content) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content() });
-    }
-
-    /// <summary>A body that sends one byte and then nothing, like a server that trickles.</summary>
-    sealed class StalledContent : HttpContent
-    {
-        public StalledContent() => Headers.ContentType = new("text/plain");
-        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context) => await Task.Delay(Timeout.Infinite);
-        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
-        protected override bool TryComputeLength(out long length) { length = -1; return false; }
-        protected override Task<Stream> CreateContentReadStreamAsync(CancellationToken cancellationToken) => Task.FromResult<Stream>(new StalledStream());
-    }
-
-    sealed class StalledStream : Stream
-    {
-        bool _sent;
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            if (!_sent) { _sent = true; buffer.Span[0] = (byte)'x'; return 1; }
-            await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken);
-            return 0;
-        }
-        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
-
     [Fact]
     public async Task A_body_that_stalls_after_the_headers_times_out()
     {
@@ -148,7 +113,7 @@ public class WebToolTests : IDisposable
     public async Task A_page_in_windows_1252_is_decoded_with_its_charset()
     {
         byte[] bytes = [0x63, 0x61, 0x66, 0xE9]; // "café" in windows-1252
-        var http = new FakeHttp().Respond(HttpStatusCode.OK, "", "text/plain", r =>
+        var http = new FakeHttp().Respond(HttpStatusCode.OK, string.Empty, "text/plain", r =>
         {
             r.Content = new ByteArrayContent(bytes);
             r.Content.Headers.ContentType = new("text/plain") { CharSet = "windows-1252" };
@@ -233,9 +198,9 @@ public class WebToolTests : IDisposable
     {
         var results = TavilySearchProvider.Parse("""{ "results": [ { "title": 5, "url": "https://a.example", "content": { "x": 1 } } ] }""");
         var result = Assert.Single(results);
-        Assert.Equal("", result.Title);
+        Assert.Equal(string.Empty, result.Title);
         Assert.Equal("https://a.example", result.Url);
-        Assert.Equal("", result.Snippet);
+        Assert.Equal(string.Empty, result.Snippet);
     }
 
     [Fact]
@@ -262,16 +227,6 @@ public class WebToolTests : IDisposable
         Assert.DoesNotContain("paragraph number 1500", result.Output);
         Assert.Contains("paragraph number 3000", File.ReadAllText(result.FullOutputPath!));
     }
-
-    // ---- websearch
-
-    const string TavilyReply = """
-        { "query": "red fox", "results": [
-          { "title": "Red fox - Wikipedia", "url": "https://en.wikipedia.org/wiki/Red_fox", "content": "The red fox\nis the largest.", "score": 0.9 },
-          { "title": "Fox facts", "url": "https://example.com/fox", "content": "Foxes live in dens.", "score": 0.5 } ] }
-        """;
-
-    SecretRef Key(string value) => SecretRef.Parse($"{{file:{_dir.File("key.txt", value)}}}");
 
     [Fact]
     public async Task Tavily_gets_the_query_and_count_with_the_key_as_a_bearer_token_and_results_come_back_as_title_url_snippet()
@@ -331,7 +286,6 @@ public class WebToolTests : IDisposable
     }
 
     // ---- configuration
-
     [Fact]
     public void Websearch_is_only_offered_with_a_provider_and_webfetch_with_a_client()
     {
@@ -369,5 +323,71 @@ public class WebToolTests : IDisposable
         using var noKey = new Agent.SessionHarness(paths => File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace(
             "\"defaults\":", "\"search\": { \"provider\": \"tavily\" }, \"defaults\":")));
         Assert.Contains("search.apiKey", Assert.Throws<ConfigException>(() => noKey.Services()).Message);
+    }
+
+    private static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
+
+    private static Task<ToolResult> Fetch(FakeHttp http, object args, ToolContext context) =>
+        new WebFetchTool(http.Client()).ExecuteAsync(Args(args), context, CancellationToken.None);
+
+    private SecretRef Key(string value) => SecretRef.Parse($"{{file:{_dir.File("key.txt", value)}}}");
+
+    private sealed class StreamingHandler(Func<HttpContent> content) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content() });
+    }
+
+    /// <summary>A body that sends one byte and then nothing, like a server that trickles.</summary>
+    private sealed class StalledContent : HttpContent
+    {
+        public StalledContent() => Headers.ContentType = new("text/plain");
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context) => await Task.Delay(Timeout.Infinite);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+
+        protected override Task<Stream> CreateContentReadStreamAsync(CancellationToken cancellationToken) => Task.FromResult<Stream>(new StalledStream());
+    }
+
+    private sealed class StalledStream : Stream
+    {
+        private bool _sent;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sent)
+            {
+                _sent = true;
+                buffer.Span[0] = (byte)'x';
+                return 1;
+            }
+            await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

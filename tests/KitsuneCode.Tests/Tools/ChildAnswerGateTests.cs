@@ -10,21 +10,6 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>What a coordinator's <c>childPermissions</c> decide about a child's request: the same reading of the command as the child's own gate.</summary>
 public class ChildAnswerGateTests
 {
-    sealed class CountingPrompt(PermissionAnswer answer) : IPermissionPrompt
-    {
-        public int Asked;
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken) { Asked++; return Task.FromResult(answer); }
-    }
-
-    static ChildAnswerGate Gate(string childPermissions, IPermissionPrompt prompt, SessionPermissions? remembered = null) =>
-        new(JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}} }""", ConfigLoader.JsonOptions)!, prompt, remembered ?? new SessionPermissions());
-
-    static PendingInfo Request(string command, bool powershell = false, string[]? places = null) => new("p1", PendingInfo.Permission, new JsonObject
-    {
-        ["tool"] = "bash", ["reason"] = "bash", ["input"] = new JsonObject { ["command"] = command }, ["places"] = new JsonArray([.. (places ?? []).Select(p => (JsonNode?)p)]),
-        ["powershell"] = powershell,
-    }, DateTimeOffset.UtcNow);
-
     [Fact]
     public async Task A_rule_that_allows_the_tool_does_not_allow_a_place_outside_the_childs_folder()
     {
@@ -51,5 +36,29 @@ public class ChildAnswerGateTests
         Assert.Equal(2, prompt.Asked);
         await gate.CheckAsync("c1", "build", Request("dotnet test four", places: [@"C:\y"]), null, CancellationToken.None);
         Assert.Equal(3, prompt.Asked); // another folder
+    }
+
+    private static ChildAnswerGate Gate(string childPermissions, IPermissionPrompt prompt, SessionPermissions? remembered = null) =>
+        new(JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}} }""", ConfigLoader.JsonOptions)!, prompt, remembered ?? new SessionPermissions());
+
+    private static PendingInfo Request(string command, bool powershell = false, string[]? places = null) => new(
+        "p1",
+        PendingInfo.Permission,
+        new JsonObject
+        {
+            ["tool"] = "bash", ["reason"] = "bash", ["input"] = new JsonObject { ["command"] = command }, ["places"] = new JsonArray([.. (places ?? []).Select(p => (JsonNode?)p)]),
+            ["powershell"] = powershell,
+        },
+        DateTimeOffset.UtcNow);
+
+    private sealed class CountingPrompt(PermissionAnswer answer) : IPermissionPrompt
+    {
+        public int Asked;
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Asked++;
+            return Task.FromResult(answer);
+        }
     }
 }

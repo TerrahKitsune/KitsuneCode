@@ -99,8 +99,8 @@ agent uses is not started for that agent.
 | Key | For | Meaning |
 |---|---|---|
 | `type` | Both | `stdio` (a program `kc` starts) or `http` |
-| `command`, `args` | `stdio` | The program and its arguments. `command` is required |
-| `env` | `stdio` | Extra environment variables. A value may be a secret reference |
+| `command`, `args` | `stdio` | The program and its arguments. `command` is required. An argument may contain `{kc:folder}` and `{kc:scratchpad}` |
+| `env` | `stdio` | Extra environment variables. A value may be a secret reference, and may contain `{kc:folder}` and `{kc:scratchpad}` |
 | `url` | `http` | The server's address. Required |
 | `headers` | `http` | Extra headers. A value may be a secret reference, or text that contains `{env:NAME}` or `{env:NAME:default}` |
 | `timeoutMs` | Both | The time limit of one call, `300000` (five minutes) by default |
@@ -108,6 +108,19 @@ agent uses is not started for that agent.
 
 A server's tools are named `mcp__<server>__<tool>`, for example `mcp__files__read_file`. In a name, any character
 other than a letter, a digit, `_` or `-` is written as `_`.
+
+### The session's folders
+
+In a stdio server's `args` and `env`, `{kc:folder}` is the session's working folder and `{kc:scratchpad}` its
+scratchpad. Each session starts its own servers, so each gets its own folders. A server that limits its file access
+to folders it is given can be pointed at both, for example chrome-devtools-mcp:
+
+```json
+"args": ["chrome-devtools-mcp@latest", "--filesystemRoot={kc:folder}", "--filesystemRoot={kc:scratchpad}"]
+```
+
+After `/cd`, a connected server whose `args` or `env` use `{kc:folder}` is connected again, so it gets the new
+folder. `kc` does not offer MCP roots, which the MCP specification has deprecated.
 
 ### Servers that are down
 

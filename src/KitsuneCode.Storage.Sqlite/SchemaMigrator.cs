@@ -1,11 +1,12 @@
-using KitsuneCode.Core.Storage;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
+using KitsuneCode.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace KitsuneCode.Storage.Sqlite;
 
 /// <summary>Brings the database up to the newest numbered script in <c>Schema\NNN_*.sql</c>, recorded in <c>schema_version</c>.</summary>
-static partial class SchemaMigrator
+internal static partial class SchemaMigrator
 {
     public static void Migrate(SqliteConnection db)
     {
@@ -13,9 +14,13 @@ static partial class SchemaMigrator
         using var tx = db.BeginTransaction(deferred: false);
         int current = Scalar(db, "SELECT coalesce(max(version), 0) FROM schema_version");
         var scripts = Scripts().ToList();
+
         // A database a newer kc has changed is not one this kc may write to.
         if (scripts.Count > 0 && current > scripts.Max(s => s.Version))
+        {
             throw new SessionDatabaseException($"The session database is from a newer kc (schema version {current}); this kc knows up to {scripts.Max(s => s.Version)}. Update kc.");
+        }
+
         foreach (var (version, sql) in scripts.Where(s => s.Version > current))
         {
             Run(db, sql);
@@ -24,7 +29,7 @@ static partial class SchemaMigrator
         tx.Commit();
     }
 
-    static IEnumerable<(int Version, string Sql)> Scripts()
+    private static IEnumerable<(int Version, string Sql)> Scripts()
     {
         var assembly = typeof(SchemaMigrator).Assembly;
         return assembly.GetManifestResourceNames()
@@ -39,14 +44,16 @@ static partial class SchemaMigrator
             .OrderBy(s => s.Item1);
     }
 
-    static void Run(SqliteConnection db, string sql)
+    [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Migration: runs the migrator's own text and the schema scripts embedded in this assembly.")]
+    private static void Run(SqliteConnection db, string sql)
     {
         using var command = db.CreateCommand();
         command.CommandText = sql;
         command.ExecuteNonQuery();
     }
 
-    static int Scalar(SqliteConnection db, string sql)
+    [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Migration: runs the migrator's own text.")]
+    private static int Scalar(SqliteConnection db, string sql)
     {
         using var command = db.CreateCommand();
         command.CommandText = sql;

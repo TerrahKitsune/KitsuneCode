@@ -13,7 +13,10 @@ public class OutputSpillTests
         using var output = new ShellRunner.InterleavedOutput(spill, spillLimit: 1_500_000);
         var chunk = new string('x', 100_000).AsSpan();
 
-        for (int i = 0; i < 30; i++) output.Append(chunk); // 3 million characters: past memory, then past the file's limit
+        for (int i = 0; i < 30; i++)
+        {
+            output.Append(chunk); // 3 million characters: past memory, then past the file's limit
+        }
 
         Assert.Null(output.SpilledTo);
         Assert.Contains("the start of the output is in " + spill, output.ToString());
@@ -27,7 +30,10 @@ public class OutputSpillTests
         using var output = new ShellRunner.InterleavedOutput(spill);
         var chunk = new string('x', 100_000).AsSpan();
 
-        for (int i = 0; i < 12; i++) output.Append(chunk);
+        for (int i = 0; i < 12; i++)
+        {
+            output.Append(chunk);
+        }
 
         Assert.Equal(spill, output.SpilledTo);
     }

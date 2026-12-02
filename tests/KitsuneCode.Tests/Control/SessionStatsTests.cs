@@ -19,7 +19,7 @@ public class SessionStatsTests
         await session.RunAsync("go", CancellationToken.None);
         h.Store.AppendMessage(new Message
         {
-            SessionId = session.Id, Role = Role.Assistant, AgentHash = "", Model = new ModelRef("", "", ""), Finish = "tool_calls",
+            SessionId = session.Id, Role = Role.Assistant, AgentHash = string.Empty, Model = new ModelRef(string.Empty, string.Empty, string.Empty), Finish = "tool_calls",
             Parts =
             {
                 new ToolCallPart { CallId = "1", Tool = "bash", Status = ToolStatus.Error, Ms = 20 },
@@ -27,16 +27,18 @@ public class SessionStatsTests
                 new ToolCallPart { CallId = "3", Tool = "read", Status = ToolStatus.Ok },
             },
         });
+
         // A compaction marker is an assistant message too, but not a model step or a reply.
         h.Store.AppendMessage(new Message
         {
-            SessionId = session.Id, Role = Role.Assistant, AgentHash = "", Model = new ModelRef("", "", ""), Finish = "stop", State = MessageState.Complete,
+            SessionId = session.Id, Role = Role.Assistant, AgentHash = string.Empty, Model = new ModelRef(string.Empty, string.Empty, string.Empty), Finish = "stop", State = MessageState.Complete,
             Parts = { new CompactionPart { Trigger = "auto", Summary = "s" } },
         });
+
         // A reply that never finished is not an answer.
         h.Store.AppendMessage(new Message
         {
-            SessionId = session.Id, Role = Role.Assistant, AgentHash = "", Model = new ModelRef("", "", ""), State = MessageState.Incomplete,
+            SessionId = session.Id, Role = Role.Assistant, AgentHash = string.Empty, Model = new ModelRef(string.Empty, string.Empty, string.Empty), State = MessageState.Incomplete,
             Parts = { new TextPart { Text = "cut off" } },
         });
 

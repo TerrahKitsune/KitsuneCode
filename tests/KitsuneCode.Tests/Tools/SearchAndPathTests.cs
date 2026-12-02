@@ -9,18 +9,13 @@ using KitsuneCode.Core.Tools.BuiltIn;
 namespace KitsuneCode.Tests.Tools;
 
 /// <summary>glob, list and grep at their edges, links in paths, and a command whose output outgrows the memory kept for it.</summary>
-public class SearchAndPathTests : IDisposable
+public sealed class SearchAndPathTests : IDisposable
 {
-    readonly TempDir _dir = new();
+    private readonly TempDir _dir = new();
 
     public void Dispose() => _dir.Dispose();
 
-    ToolContext Context(string? folder = null) => new() { SessionId = "s", WorkingFolder = folder ?? _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
-
-    static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
-
     // ---- links
-
     [Fact]
     public void A_junction_to_a_folder_outside_makes_what_is_behind_it_outside()
     {
@@ -44,6 +39,7 @@ public class SearchAndPathTests : IDisposable
         string work = Path.Combine(_dir.Path, "work");
         Directory.CreateDirectory(work);
         string a = Path.Combine(work, "a"), b = Path.Combine(work, "b");
+
         // a points at b while b is still a folder; b is then replaced by a junction back to a.
         Directory.CreateDirectory(b);
         Junction(a, b);
@@ -51,12 +47,6 @@ public class SearchAndPathTests : IDisposable
         Junction(b, a);
 
         Assert.False(ToolPaths.IsInside(Path.Combine(a, "file.txt"), work));
-    }
-
-    static void Junction(string link, string target)
-    {
-        using var make = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, target]) { CreateNoWindow = true, RedirectStandardOutput = true })!;
-        make.WaitForExit();
     }
 
     [Fact]
@@ -70,7 +60,10 @@ public class SearchAndPathTests : IDisposable
             File.CreateSymbolicLink(a, b);
             File.CreateSymbolicLink(b, a);
         }
-        catch (Exception e) when (e is UnauthorizedAccessException or IOException) { Assert.Skip("Symbolic links can't be created here."); }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+        {
+            Assert.Skip("Symbolic links can't be created here.");
+        }
 
         Assert.False(ToolPaths.IsInside(a, work));
     }
@@ -85,11 +78,13 @@ public class SearchAndPathTests : IDisposable
     }
 
     // ---- glob, list, grep
-
     [Fact]
     public async Task Only_a_leading_bang_negates_a_character_set_in_a_glob()
     {
-        foreach (var name in new[] { "a.txt", "b.txt", "!.txt", "c.txt" }) _dir.File(name, "x");
+        foreach (var name in new[] { "a.txt", "b.txt", "!.txt", "c.txt" })
+        {
+            _dir.File(name, "x");
+        }
 
         var result = await new GlobTool().ExecuteAsync(Args(new { pattern = "[a!b].txt" }), Context(), CancellationToken.None);
 
@@ -104,7 +99,11 @@ public class SearchAndPathTests : IDisposable
     [Fact]
     public async Task A_cancelled_search_stops_instead_of_walking_the_tree()
     {
-        for (int i = 0; i < 20; i++) _dir.File($"d{i}/f.txt", "x");
+        for (int i = 0; i < 20; i++)
+        {
+            _dir.File($"d{i}/f.txt", "x");
+        }
+
         using var cancel = new CancellationTokenSource();
         await cancel.CancelAsync();
 
@@ -166,7 +165,10 @@ public class SearchAndPathTests : IDisposable
     [Fact]
     public async Task Grep_stops_at_its_deadline_and_says_the_results_are_partial()
     {
-        for (int i = 0; i < 20; i++) _dir.File($"f{i}.txt", "needle");
+        for (int i = 0; i < 20; i++)
+        {
+            _dir.File($"f{i}.txt", "needle");
+        }
 
         var result = await new GrepTool(TimeSpan.Zero).ExecuteAsync(Args(new { pattern = "needle" }), Context(), CancellationToken.None);
 
@@ -185,7 +187,6 @@ public class SearchAndPathTests : IDisposable
     }
 
     // ---- a command with more output than memory keeps
-
     [Fact]
     public async Task A_command_whose_output_cannot_be_saved_still_finishes_and_says_so()
     {
@@ -200,4 +201,14 @@ public class SearchAndPathTests : IDisposable
         Assert.Contains("could not be saved", result.Output);
         Assert.Null(result.FullOutputPath);
     }
+
+    private static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
+
+    private static void Junction(string link, string target)
+    {
+        using var make = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, target]) { CreateNoWindow = true, RedirectStandardOutput = true })!;
+        make.WaitForExit();
+    }
+
+    private ToolContext Context(string? folder = null) => new() { SessionId = "s", WorkingFolder = folder ?? _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
 }

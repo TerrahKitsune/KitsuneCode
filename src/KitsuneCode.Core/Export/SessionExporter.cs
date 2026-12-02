@@ -38,7 +38,9 @@ public static class SessionExporter
 
         var agents = new JsonObject();
         foreach (var snapshot in snapshots)
+        {
             agents[snapshot.Hash] = new JsonObject { ["name"] = snapshot.Name, ["config"] = JsonNode.Parse(snapshot.Json) };
+        }
 
         return new JsonObject
         {
@@ -62,14 +64,14 @@ public static class SessionExporter
     }
 
     /// <summary>A model call outside the conversation, such as the title call.</summary>
-    static JsonNode AuxiliaryCall(UsageRecord u) => new JsonObject
+    private static JsonNode AuxiliaryCall(UsageRecord u) => new JsonObject
     {
         ["purpose"] = u.Purpose, ["model"] = u.Model.Id, ["provider"] = u.Model.Provider,
         ["prompt"] = u.PromptTokens, ["cached"] = u.CachedTokens, ["output"] = u.OutputTokens, ["reasoning"] = u.ReasoningTokens,
         ["finish"] = u.Finish, ["durationMs"] = u.DurationMs, ["createdAt"] = Timestamps.Utc(u.CreatedAt),
     };
 
-    static JsonObject Message(Message m, Dictionary<string, string> agentNames, Dictionary<string, UsageRecord> usage)
+    private static JsonObject Message(Message m, Dictionary<string, string> agentNames, Dictionary<string, UsageRecord> usage)
     {
         var info = new JsonObject
         {
@@ -99,7 +101,7 @@ public static class SessionExporter
         return new JsonObject { ["info"] = info, ["parts"] = new JsonArray([.. m.Parts.Select(Part)]) };
     }
 
-    static JsonNode Part(Part part) => part switch
+    private static JsonNode Part(Part part) => part switch
     {
         TextPart t => new JsonObject { ["type"] = "text", ["text"] = t.Text },
         ReasoningPart r => new JsonObject { ["type"] = "reasoning", ["text"] = r.Text, ["signature"] = r.Signature, ["redacted"] = r.Redacted },
@@ -110,10 +112,12 @@ public static class SessionExporter
             ["rawInput"] = c.RawInput, ["output"] = c.Output, ["status"] = c.Status.ToString().ToLowerInvariant(),
             ["startedAt"] = c.StartedAt is { } s ? Timestamps.Utc(s) : null, ["durationMs"] = c.Ms, ["hookChanged"] = c.HookChanged,
             ["truncated"] = c.Truncated, ["pruned"] = c.Pruned, ["fullOutputPath"] = c.FullOutputPath,
-            ["images"] = new JsonArray([.. c.Images.Select(i => (JsonNode)new JsonObject
+            ["images"] = new JsonArray([
+                .. c.Images.Select(i => (JsonNode)new JsonObject
             {
                 ["path"] = i.Path, ["mimeType"] = i.MimeType, ["width"] = i.Width, ["height"] = i.Height, ["bytes"] = i.Bytes,
-            })]),
+            })
+            ]),
         },
         ImagePart i => new JsonObject { ["type"] = "image", ["path"] = i.Image.Path, ["mimeType"] = i.Image.MimeType, ["width"] = i.Image.Width, ["height"] = i.Image.Height, ["bytes"] = i.Image.Bytes },
         CompactionPart k => new JsonObject { ["type"] = "compaction", ["trigger"] = k.Trigger, ["summary"] = k.Summary, ["keepFromSeq"] = k.KeepFromSeq, ["promptSeq"] = k.PromptSeq },

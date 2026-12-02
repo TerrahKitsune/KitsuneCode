@@ -8,31 +8,45 @@ namespace KitsuneCode.Core.Control;
 /// </summary>
 public sealed class EventBroadcaster(IRunEventSink inner) : IRunEventSink
 {
-    readonly List<Action<RunEvent>> _subscribers = [];
+    private readonly List<Action<RunEvent>> _subscribers = [];
 
     public void Emit(RunEvent e)
     {
         inner.Emit(e);
         Action<RunEvent>[] subscribers;
-        lock (_subscribers) subscribers = [.. _subscribers];
+        lock (_subscribers)
+        {
+            subscribers = [.. _subscribers];
+        }
+
         foreach (var subscriber in subscribers)
         {
-            try { subscriber(e); }
+            try
+            {
+                subscriber(e);
+            }
             catch (Exception) { }
         }
     }
 
     public IDisposable Subscribe(Action<RunEvent> subscriber)
     {
-        lock (_subscribers) _subscribers.Add(subscriber);
+        lock (_subscribers)
+        {
+            _subscribers.Add(subscriber);
+        }
+
         return new Subscription(this, subscriber);
     }
 
-    sealed class Subscription(EventBroadcaster owner, Action<RunEvent> subscriber) : IDisposable
+    private sealed class Subscription(EventBroadcaster owner, Action<RunEvent> subscriber) : IDisposable
     {
         public void Dispose()
         {
-            lock (owner._subscribers) owner._subscribers.Remove(subscriber);
+            lock (owner._subscribers)
+            {
+                owner._subscribers.Remove(subscriber);
+            }
         }
     }
 }

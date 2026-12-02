@@ -6,9 +6,7 @@ namespace KitsuneCode.Tests.Tools;
 
 public class PermissionTextTests
 {
-    const string Work = @"C:\proj";
-
-    static JsonElement Json(object value) => JsonSerializer.SerializeToElement(value);
+    private const string Work = @"C:\proj";
 
     [Fact]
     public void A_write_shows_the_path_where_it_is_and_the_content_with_real_characters_and_line_breaks()
@@ -58,7 +56,7 @@ public class PermissionTextTests
     [Fact]
     public void An_edit_with_an_empty_old_string_creates_a_file_and_replace_all_is_mentioned()
     {
-        Assert.Contains("New file with:\nhello", PermissionText.Describe("edit", Json(new { filePath = "n.txt", oldString = "", newString = "hello" }), Work));
+        Assert.Contains("New file with:\nhello", PermissionText.Describe("edit", Json(new { filePath = "n.txt", oldString = string.Empty, newString = "hello" }), Work));
         Assert.Contains("(every match)", PermissionText.Describe("edit", Json(new { filePath = "n.txt", oldString = "a", newString = "b", replaceAll = true }), Work));
     }
 
@@ -83,7 +81,7 @@ public class PermissionTextTests
     }
 
     [Fact]
-    public void No_input_gives_no_text() => Assert.Equal("", PermissionText.Describe("x", default, Work));
+    public void No_input_gives_no_text() => Assert.Equal(string.Empty, PermissionText.Describe("x", default, Work));
 
     [Fact]
     public void The_first_run_build_agent_allows_edit_and_write_but_asks_for_bash_and_outside_paths()
@@ -122,4 +120,6 @@ public class PermissionTextTests
         Assert.DoesNotContain("MIDDLE", fitted);
         Assert.Equal("short", PermissionText.Fit("short"));
     }
+
+    private static JsonElement Json(object value) => JsonSerializer.SerializeToElement(value);
 }

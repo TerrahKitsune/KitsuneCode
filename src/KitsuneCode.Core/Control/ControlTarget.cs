@@ -8,9 +8,14 @@ namespace KitsuneCode.Core.Control;
 /// headless mode's cancellation token).
 /// </summary>
 public sealed class ControlTarget(
-    AgentSession session, Func<bool> running, PendingInput? pending,
-    Func<string, CancellationToken, Task<string>> send, Func<CancellationToken, Task<string>> cancel,
-    Func<string, string, CancellationToken, Task>? switchTo = null, Action? end = null, bool exitsOnCancel = false)
+    AgentSession session,
+    Func<bool> running,
+    PendingInput? pending,
+    Func<string, CancellationToken, Task<string>> send,
+    Func<CancellationToken, Task<string>> cancel,
+    Func<string, string, CancellationToken, Task>? switchTo = null,
+    Action? end = null,
+    bool exitsOnCancel = false)
 {
     public const string Queued = "queued";
     public const string Started = "started";
@@ -25,6 +30,56 @@ public sealed class ControlTarget(
     /// <summary>True when cancelling the run ends the process (plain <c>kc run</c>), so a caller can wait for it to be gone.</summary>
     public bool ExitsOnCancel => exitsOnCancel;
 
+    /// <summary>Switches straight on the session (no window to keep in step).</summary>
+    public static Func<string, string, CancellationToken, Task> SwitchOn(AgentSession session) => (what, value, _) =>
+    {
+        switch (what)
+        {
+            case SwitchAgent:
+                session.SwitchAgent(value);
+                break;
+            case SwitchModel:
+                session.SwitchModel(value);
+                break;
+            case SwitchEffort:
+                session.SetReasoningEffort(value);
+                break;
+            default: throw new SessionException($"Unknown switch {what}.");
+        }
+        return Task.CompletedTask;
+    };
+
+    /// <summary>The ordinary path: steering while the controller runs, else a new turn.</summary>
+    public static ControlTarget ForController(SessionController controller, PendingInput? pending = null) => new(
+        controller.Session,
+        () => controller.Running,
+        pending,
+        (text, _) =>
+        {
+            if (controller.Running)
+            {
+                if (!controller.Session.TryQueueMessage(text))
+                {
+                    throw new SessionException("The run is past its last step and can't take the message.");
+                }
+
+                return Task.FromResult(Queued);
+            }
+            controller.Execute(new SendMessage(text));
+            return Task.FromResult(Started);
+        },
+        _ =>
+        {
+            if (!controller.Running)
+            {
+                return Task.FromResult(NothingRunning);
+            }
+
+            controller.Execute(new CancelRun());
+            return Task.FromResult(Cancelled);
+        },
+        SwitchOn(controller.Session));
+
     public SessionStatus Status() => SessionStatus.Of(session, running(), pending?.Waiting, Environment.ProcessId);
 
     public IReadOnlyList<PendingInfo> Pending() => pending?.List() ?? [];
@@ -32,7 +87,11 @@ public sealed class ControlTarget(
     /// <summary>Answers pending input, as the dialog would.</summary>
     public void Answer(string pendingId, System.Text.Json.Nodes.JsonObject answer)
     {
-        if (pending is null) throw new SessionException($"No pending input {pendingId}.");
+        if (pending is null)
+        {
+            throw new SessionException($"No pending input {pendingId}.");
+        }
+
         pending.Answer(pendingId, answer);
     }
 
@@ -45,8 +104,16 @@ public sealed class ControlTarget(
     /// <summary>Switches agent, model or effort between turns (<paramref name="what"/> is <see cref="SwitchAgent"/> and so on) and returns the new status.</summary>
     public async Task<SessionStatus> SwitchAsync(string what, string value, CancellationToken cancellationToken)
     {
-        if (running()) throw new SessionException(Switching);
-        if (switchTo is null) throw new SessionException("This session can't switch " + what + ".");
+        if (running())
+        {
+            throw new SessionException(Switching);
+        }
+
+        if (switchTo is null)
+        {
+            throw new SessionException("This session can't switch " + what + ".");
+        }
+
         await switchTo(what, value, cancellationToken);
         return Status();
     }
@@ -56,38 +123,4 @@ public sealed class ControlTarget(
 
     /// <summary>The text of the last answer the model gave, or null before there is one.</summary>
     public string? LastAnswer() => session.LastAnswer();
-
-    /// <summary>Switches straight on the session (no window to keep in step).</summary>
-    public static Func<string, string, CancellationToken, Task> SwitchOn(AgentSession session) => (what, value, _) =>
-    {
-        switch (what)
-        {
-            case SwitchAgent: session.SwitchAgent(value); break;
-            case SwitchModel: session.SwitchModel(value); break;
-            case SwitchEffort: session.SetReasoningEffort(value); break;
-            default: throw new SessionException($"Unknown switch {what}.");
-        }
-        return Task.CompletedTask;
-    };
-
-    /// <summary>The ordinary path: steering while the controller runs, else a new turn.</summary>
-    public static ControlTarget ForController(SessionController controller, PendingInput? pending = null) => new(
-        controller.Session, () => controller.Running, pending,
-        (text, _) =>
-        {
-            if (controller.Running)
-            {
-                if (!controller.Session.TryQueueMessage(text)) throw new SessionException("The run is past its last step and can't take the message.");
-                return Task.FromResult(Queued);
-            }
-            controller.Execute(new SendMessage(text));
-            return Task.FromResult(Started);
-        },
-        _ =>
-        {
-            if (!controller.Running) return Task.FromResult(NothingRunning);
-            controller.Execute(new CancelRun());
-            return Task.FromResult(Cancelled);
-        },
-        SwitchOn(controller.Session));
 }

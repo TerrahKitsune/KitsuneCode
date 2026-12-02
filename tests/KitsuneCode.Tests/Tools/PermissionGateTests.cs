@@ -11,49 +11,6 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>The gate: a tool's value, the project as the one boundary for the file tools and a bash workdir, folder and tool grants, .git writes.</summary>
 public class PermissionGateTests
 {
-    sealed class Prompt(params PermissionAnswer[] answers) : IPermissionPrompt
-    {
-        readonly Queue<PermissionAnswer> _answers = new(answers);
-        public List<PermissionRequest> Asked { get; } = [];
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
-        {
-            Asked.Add(request);
-            return Task.FromResult(_answers.Count > 0 ? _answers.Dequeue() : PermissionAnswer.Deny);
-        }
-    }
-
-    /// <summary>A tool that takes a path argument the gate knows nothing about, as an MCP tool does.</summary>
-    sealed class McpLikeTool : ITool
-    {
-        public string Name => "mcp__srv__open";
-        public string Description => "Opens something.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"path":{"type":"string"}}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(new ToolResult("opened"));
-    }
-
-    static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
-
-    sealed record Setup(GatedToolBox Box, ToolContext Context, TempDir Dir, Prompt Prompt, SessionPermissions Session, string Outside)
-    {
-        public string InOutside(string name = "f.txt") => Path.Combine(Outside, name);
-    }
-
-    static Setup Start(string toolsJson, string externalPaths = "ask", Prompt? prompt = null, bool attended = true)
-    {
-        var dir = new TempDir();
-        var agent = JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "t", "tools": {{toolsJson}}, "externalPaths": "{{externalPaths}}", "repeatLimit": 0 }""", ConfigLoader.JsonOptions)!;
-        prompt ??= new Prompt();
-        var session = new SessionPermissions();
-        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Append(new McpLikeTool()).ToList();
-        IPermissionPrompt asks = attended ? prompt : new DenyingPermissionPrompt();
-        var box = new GatedToolBox(agent, tools, session, asks);
-        string work = Directory.CreateDirectory(dir.Combine("work")).FullName, outside = Directory.CreateDirectory(dir.Combine("elsewhere", "one")).FullName;
-        Directory.CreateDirectory(dir.Combine("elsewhere", "two"));
-        return new Setup(box, new ToolContext { WorkingFolder = work, SessionLogDir = dir.Combine("log"), ScratchDir = dir.Combine("scratch"), CallId = "c" }, dir, prompt, session, outside);
-    }
-
-    static Task<ToolResult> Run(Setup s, string tool, object args) => s.Box.RunAsync(tool, Args(args), s.Context, CancellationToken.None);
-
     [Fact]
     public async Task An_allow_tool_inside_the_project_never_asks()
     {
@@ -260,16 +217,6 @@ public class PermissionGateTests
         }
     }
 
-    // ---- a coordinator answering for a child
-
-    static PendingInfo ChildRequest(string tool, params string[] places) => new("p1", PendingInfo.Permission, new JsonObject
-    {
-        ["tool"] = tool, ["reason"] = tool, ["input"] = new JsonObject(), ["places"] = new JsonArray([.. places.Select(p => (JsonNode?)p)]),
-    }, DateTimeOffset.UtcNow);
-
-    static ChildAnswerGate Gate(string childPermissions, IPermissionPrompt prompt, SessionPermissions? permissions = null) =>
-        new(JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}} }""", ConfigLoader.JsonOptions)!, prompt, permissions ?? new SessionPermissions());
-
     [Fact]
     public async Task A_coordinators_approval_follows_childPermissions_and_its_always_allow_covers_another_child()
     {
@@ -299,8 +246,6 @@ public class PermissionGateTests
         Assert.Single(prompt.Asked);
     }
 
-    static PendingInfo Form(string server) => new("p1", PendingInfo.Elicitation, new JsonObject { ["server"] = server, ["message"] = "Who are you?" }, DateTimeOffset.UtcNow);
-
     [Fact]
     public async Task A_coordinators_always_allow_for_a_form_covers_that_server_for_every_child_and_no_other_server()
     {
@@ -329,5 +274,66 @@ public class PermissionGateTests
 
         Assert.Equal(2, prompt.Asked.Count);
         Assert.Null(prompt.Asked[0].Remembers);
+    }
+
+    private static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
+
+    private static Setup Start(string toolsJson, string externalPaths = "ask", Prompt? prompt = null, bool attended = true)
+    {
+        var dir = new TempDir();
+        var agent = JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "t", "tools": {{toolsJson}}, "externalPaths": "{{externalPaths}}", "repeatLimit": 0 }""", ConfigLoader.JsonOptions)!;
+        prompt ??= new Prompt();
+        var session = new SessionPermissions();
+        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Append(new McpLikeTool()).ToList();
+        IPermissionPrompt asks = attended ? prompt : new DenyingPermissionPrompt();
+        var box = new GatedToolBox(agent, tools, session, asks);
+        string work = Directory.CreateDirectory(dir.Combine("work")).FullName, outside = Directory.CreateDirectory(dir.Combine("elsewhere", "one")).FullName;
+        Directory.CreateDirectory(dir.Combine("elsewhere", "two"));
+        return new Setup(box, new ToolContext { WorkingFolder = work, SessionLogDir = dir.Combine("log"), ScratchDir = dir.Combine("scratch"), CallId = "c" }, dir, prompt, session, outside);
+    }
+
+    private static Task<ToolResult> Run(Setup s, string tool, object args) => s.Box.RunAsync(tool, Args(args), s.Context, CancellationToken.None);
+
+    // ---- a coordinator answering for a child
+    private static PendingInfo ChildRequest(string tool, params string[] places) => new(
+        "p1",
+        PendingInfo.Permission,
+        new JsonObject
+        {
+            ["tool"] = tool, ["reason"] = tool, ["input"] = new JsonObject(), ["places"] = new JsonArray([.. places.Select(p => (JsonNode?)p)]),
+        },
+        DateTimeOffset.UtcNow);
+
+    private static ChildAnswerGate Gate(string childPermissions, IPermissionPrompt prompt, SessionPermissions? permissions = null) =>
+        new(JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}} }""", ConfigLoader.JsonOptions)!, prompt, permissions ?? new SessionPermissions());
+
+    private static PendingInfo Form(string server) => new("p1", PendingInfo.Elicitation, new JsonObject { ["server"] = server, ["message"] = "Who are you?" }, DateTimeOffset.UtcNow);
+
+    private sealed class Prompt(params PermissionAnswer[] answers) : IPermissionPrompt
+    {
+        private readonly Queue<PermissionAnswer> _answers = new(answers);
+
+        public List<PermissionRequest> Asked { get; } = [];
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Asked.Add(request);
+            return Task.FromResult(_answers.Count > 0 ? _answers.Dequeue() : PermissionAnswer.Deny);
+        }
+    }
+
+    /// <summary>A tool that takes a path argument the gate knows nothing about, as an MCP tool does.</summary>
+    private sealed class McpLikeTool : ITool
+    {
+        public string Name => "mcp__srv__open";
+        public string Description => "Opens something.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"path":{"type":"string"}}}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(new ToolResult("opened"));
+    }
+
+    private sealed record Setup(GatedToolBox Box, ToolContext Context, TempDir Dir, Prompt Prompt, SessionPermissions Session, string Outside)
+    {
+        public string InOutside(string name = "f.txt") => Path.Combine(Outside, name);
     }
 }

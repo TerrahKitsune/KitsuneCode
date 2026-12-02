@@ -17,7 +17,9 @@ public class AgentColorTests
     {
         var used = AgentColor.Palette.Skip(1).Select(c => c.ToUpperInvariant()).Append(null).ToList();
         for (int seed = 0; seed < 20; seed++)
+        {
             Assert.Equal(AgentColor.Palette[0], AgentColor.Pick(used, new Random(seed)));
+        }
     }
 
     [Fact]

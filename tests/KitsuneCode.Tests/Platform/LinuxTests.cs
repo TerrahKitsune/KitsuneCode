@@ -52,32 +52,11 @@ public class LinuxTests
         var tool = new BashTool(ShellDetector.Detect(), [], new OutputLimits());
         Assert.Contains("bash on Linux", tool.Description);
         Assert.DoesNotContain("C:/Users", tool.Description);
-        var result = await tool.ExecuteAsync(System.Text.Json.JsonSerializer.SerializeToElement(new { command = "echo hi; echo err >&2" }),
-            new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Path, CallId = "c" }, CancellationToken.None);
+        var result = await tool.ExecuteAsync(
+            System.Text.Json.JsonSerializer.SerializeToElement(new { command = "echo hi; echo err >&2" }),
+            new ToolContext { WorkingFolder = dir.Path, SessionLogDir = dir.Path, CallId = "c" },
+            CancellationToken.None);
         Assert.Equal("hi\nerr", result.Output);
-    }
-
-    static bool Alive(int pid)
-    {
-        try { using var p = Process.GetProcessById(pid); return !p.HasExited && !File.ReadAllText($"/proc/{pid}/stat").Contains(") Z "); }
-        catch (ArgumentException) { return false; }
-        catch (IOException) { return false; }
-    }
-
-    static async Task<int[]> PidsOf(string marker)
-    {
-        for (int i = 0; i < 100; i++)
-        {
-            var found = Directory.EnumerateDirectories("/proc").Select(Path.GetFileName).Where(n => int.TryParse(n, out _))
-                .Select(n => int.Parse(n!)).Where(pid =>
-                {
-                    try { return File.ReadAllText($"/proc/{pid}/cmdline") == $"sleep\0{marker}\0"; }
-                    catch (IOException) { return false; }
-                }).ToArray();
-            if (found.Length > 0) return found;
-            await Task.Delay(50);
-        }
-        return [];
     }
 
     [Fact]
@@ -87,7 +66,7 @@ public class LinuxTests
         string marker = "sleep 31" + Random.Shared.Next(100, 999);
         var shell = ShellDetector.Detect();
         var run = ShellRunner.RunAsync(shell, $"{marker} & {marker} & wait", "/tmp", TimeSpan.FromSeconds(2), [], CancellationToken.None);
-        var pids = await PidsOf(marker.Replace("sleep ", ""));
+        var pids = await PidsOf(marker.Replace("sleep ", string.Empty));
         Assert.NotEmpty(pids);
         var result = await run;
         Assert.True(result.TimedOut);
@@ -116,6 +95,55 @@ public class LinuxTests
         await Task.Delay(500, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(trackedPids, Alive);
         Assert.All(detachedPids, pid => Assert.True(Alive(pid), "the setsid process should survive"));
-        foreach (int pid in detachedPids) using (var p = Process.GetProcessById(pid)) p.Kill();
+        foreach (int pid in detachedPids)
+        {
+            using (var p = Process.GetProcessById(pid))
+            {
+                p.Kill();
+            }
+        }
+    }
+
+    private static bool Alive(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return !p.HasExited && !File.ReadAllText($"/proc/{pid}/stat").Contains(") Z ");
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<int[]> PidsOf(string marker)
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            var found = Directory.EnumerateDirectories("/proc").Select(Path.GetFileName).Where(n => int.TryParse(n, out _))
+                .Select(n => int.Parse(n!)).Where(pid =>
+                {
+                    try
+                    {
+                        return File.ReadAllText($"/proc/{pid}/cmdline") == $"sleep\0{marker}\0";
+                    }
+                    catch (IOException)
+                    {
+                        return false;
+                    }
+                }).ToArray();
+            if (found.Length > 0)
+            {
+                return found;
+            }
+
+            await Task.Delay(50);
+        }
+        return [];
     }
 }

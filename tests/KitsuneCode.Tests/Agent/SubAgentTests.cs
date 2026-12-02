@@ -16,10 +16,7 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>The <c>subagent</c> tool: tasks run as agent loops inside the session's process, tagged in storage and kept out of its own view.</summary>
 public class SubAgentTests
 {
-    static CancellationToken Token => TestContext.Current.CancellationToken;
-    static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
-
-    const string Worker = """
+    private const string Worker = """
         {
           "name": "worker", "systemPrompt": "you work",
           "tools": { "read": "allow", "list": "allow", "glob": "allow", "grep": "allow", "bash": "ask", "question": "allow", "subagent": "allow" },
@@ -27,81 +24,11 @@ public class SubAgentTests
         }
         """;
 
-    static void Configure(KitsunePaths paths, string worker)
-    {
-        string models = """
-            "models": {
-                "other": { "id": "other-id", "contextWindow": 50000, "reasoningLevels": ["a", "b"] },
-                "plain": { "id": "plain-id" },
-            """;
-        string llama = Path.Combine(paths.ProvidersDir, "llama.json");
-        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", models));
-        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"retries\": 3", "\"retries\": 3, \"titles\": \"generated\""));
-        File.WriteAllText(Path.Combine(paths.AgentsDir, "worker.json"), worker);
-    }
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
-    sealed class NoQuestions : IQuestionAsker
-    {
-        public Task<IReadOnlyList<QuestionAnswer>?> AskAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<QuestionAnswer>?>(null);
-    }
-
-    sealed class CountingPrompt : IPermissionPrompt
-    {
-        public int Asked;
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
-        {
-            Interlocked.Increment(ref Asked);
-            return Task.FromResult(PermissionAnswer.AllowOnce);
-        }
-    }
-
-    /// <summary>A harness whose sessions are wired as <c>kc</c> wires them (the real tool set), on a scripted provider unless another is given.</summary>
-    sealed class Rig : IDisposable
-    {
-        public SessionHarness H { get; }
-        public CountingPrompt Prompt { get; } = new();
-        readonly IProviderFactory? _providers;
-        readonly bool _titles;
-        public AgentSession Parent { get; }
-
-        public Rig(IProviderFactory? providers = null, bool titles = false, string workerJson = Worker)
-        {
-            H = new SessionHarness(paths => Configure(paths, workerJson));
-            _providers = providers;
-            _titles = titles;
-            Parent = AgentSession.Create(Services(), H.Sink, H.Folder, "worker", null);
-        }
-
-        public SessionServices Services()
-        {
-            var wired = KitsuneCode.Cli.SessionWiring.Services(ConfigLoader.Load(H.Paths), H.Store, new HttpClient(), Prompt, new FixedElicitationAnswer("decline"), generateTitles: _titles, questions: new NoQuestions());
-            return new SessionServices
-            {
-                Config = wired.Config, Store = wired.Store, Providers = _providers ?? H.Provider, Tools = wired.Tools,
-                Elicitation = wired.Elicitation, GenerateTitles = wired.GenerateTitles, Delay = (_, _) => Task.CompletedTask,
-            };
-        }
-
-        public ScriptedProvider Provider => H.Provider;
-
-        /// <summary>The parent calls <c>subagent</c> (step 1), the scripted sub-agents answer, the parent says "all done".</summary>
-        public ScriptedProvider Call(object arguments, string callId = "call-A") => H.Provider.ToolCall("subagent", JsonSerializer.Serialize(arguments), callId);
-
-        public string ToolOutput() => Parent.Messages.SelectMany(m => m.ToolCalls).Single(c => c.Tool == "subagent").Output;
-
-        public IReadOnlyList<Message> Own => H.Store.Messages(Parent.Id);
-        public IReadOnlyList<Message> All => H.Store.Messages(Parent.Id, subagents: true);
-
-        public void Dispose()
-        {
-            Parent.Dispose();
-            H.Dispose();
-        }
-    }
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     // ---- one task and several
-
     [Fact]
     public async Task One_task_runs_as_a_sub_agent_whose_answer_is_the_result_and_whose_messages_stay_out_of_the_sessions_context()
     {
@@ -133,7 +60,7 @@ public class SubAgentTests
         Assert.DoesNotContain(requests[2].Messages, m => m.SubagentId is not null);
 
         // storage: tagged with the call id, in time order after the call that started them
-        Assert.Equal(["look for X", "", "all done"], rig.Own.Select(m => m.Text));
+        Assert.Equal(["look for X", string.Empty, "all done"], rig.Own.Select(m => m.Text));
         var tagged = rig.All.Where(m => m.SubagentId is not null).ToList();
         Assert.Equal(["call-A", "call-A"], tagged.Select(m => m.SubagentId));
         Assert.Equal(["find where X is defined", "X is in a.cs"], tagged.Select(m => m.Text));
@@ -160,38 +87,6 @@ public class SubAgentTests
         Assert.All(runs, run => Assert.Equal([Role.User, Role.Assistant], run.OrderBy(m => m.Seq).Select(m => m.Role)));
         Assert.Equal(["one", "three", "two"], runs.Select(g => g.Single(m => m.Role == Role.User).Text).Order());
         Assert.Equal(3, rig.Own.Count); // the prompt, the call and "all done": nothing of the three runs
-    }
-
-    /// <summary>Every sub-agent's call waits until all of them have arrived, so only tasks that run at once get through.</summary>
-    sealed class GatedProvider(int tasks) : IChatProvider, IProviderFactory
-    {
-        readonly TaskCompletionSource _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        int _arrived;
-        public IChatProvider For(string providerName) => this;
-
-        public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
-        {
-            await Task.Yield();
-            var usage = new ProviderUsage(100, 10, 5, null, null, null);
-            if (request.SystemPrompt.Contains("as a sub-agent"))
-            {
-                if (Interlocked.Increment(ref _arrived) == tasks) _all.SetResult();
-                await _all.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
-                yield return new TextChunk("done: " + request.Messages.Last(m => m.Role == Role.User).Text);
-                yield return new CallFinished("stop", usage);
-            }
-            else if (request.Messages.Any(m => m.ToolCalls.Any()))
-            {
-                yield return new TextChunk("all done");
-                yield return new CallFinished("stop", usage);
-            }
-            else
-            {
-                yield return new ToolCallBegun(0, "call-P", "subagent");
-                yield return new ToolCallArguments(0, JsonSerializer.Serialize(new { tasks = Enumerable.Range(1, tasks).Select(i => $"task {i}") }));
-                yield return new CallFinished("tool_calls", usage);
-            }
-        }
     }
 
     [Fact]
@@ -222,7 +117,6 @@ public class SubAgentTests
     }
 
     // ---- model and effort
-
     [Fact]
     public async Task The_default_is_the_callers_model_at_the_callers_current_effort()
     {
@@ -326,7 +220,6 @@ public class SubAgentTests
     }
 
     // ---- permissions
-
     [Fact]
     public async Task What_the_rules_allow_runs_and_an_ask_is_declined_with_the_headless_text_without_asking_anyone()
     {
@@ -365,7 +258,6 @@ public class SubAgentTests
     }
 
     // ---- limits and cancel
-
     [Fact]
     public async Task A_sub_agents_steps_count_toward_the_runs_step_limit_and_its_task_says_it_ran_out()
     {
@@ -400,7 +292,11 @@ public class SubAgentTests
     {
         using var rig = new Rig();
         rig.Call(new { tasks = new[] { "t" } });
-        for (int i = 0; i < 5; i++) rig.Provider.ToolCall("glob", """{"pattern":"*.nothing"}""", $"sub-{i}");
+        for (int i = 0; i < 5; i++)
+        {
+            rig.Provider.ToolCall("glob", """{"pattern":"*.nothing"}""", $"sub-{i}");
+        }
+
         rig.Provider.Text("done");
 
         var result = await rig.Parent.RunAsync("go", Token);
@@ -450,7 +346,6 @@ public class SubAgentTests
     }
 
     // ---- the session's own view
-
     [Fact]
     public async Task The_subagent_tool_is_offered_to_a_session_and_not_to_a_child_session()
     {
@@ -478,7 +373,7 @@ public class SubAgentTests
         var usage = rig.H.Store.Usage(rig.Parent.Id);
         Assert.Equal(2, usage.Count(u => u.Purpose == AgentSession.SubagentPurpose));
         Assert.Equal(2, usage.Count(u => u.Purpose.Length == 0));
-        Assert.Equal("", rig.Parent.LastUsage!.Purpose);
+        Assert.Equal(string.Empty, rig.Parent.LastUsage!.Purpose);
 
         var stats = SessionStats.Compute(rig.H.Store, rig.Parent.Id);
         Assert.Equal((1, 2, 1), (stats.Turns, stats.Steps, stats.Replies)); // the session's call and its answer, not the two sub-agent steps
@@ -530,7 +425,7 @@ public class SubAgentTests
         var undone = rig.Parent.UndoLastTurn();
 
         Assert.Equal("second", undone!.Prompt);
-        Assert.Equal(["first", "", "first done"], rig.Parent.Messages.Select(m => m.Text));
+        Assert.Equal(["first", string.Empty, "first done"], rig.Parent.Messages.Select(m => m.Text));
         Assert.Equal(["call-1", "call-1"], rig.All.Where(m => m.SubagentId is not null).Select(m => m.SubagentId));
         Assert.Equal(1, rig.H.Store.Usage(rig.Parent.Id).Count(u => u.Purpose == AgentSession.SubagentPurpose));
         Assert.Equal("first done", rig.Parent.Messages[^1].Text);
@@ -580,7 +475,6 @@ public class SubAgentTests
     }
 
     // ---- kc read, export
-
     [Fact]
     public async Task A_run_of_one_task_is_shown_under_its_tool_call_too()
     {
@@ -617,7 +511,7 @@ public class SubAgentTests
         int one = text.IndexOf("sub-agent call-A#1:", StringComparison.Ordinal);
         int two = text.IndexOf("sub-agent call-A#2:", StringComparison.Ordinal);
         int done = text.IndexOf("all done", StringComparison.Ordinal);
-        Assert.True(0 < call && call < one && one < two && two < done, text);
+        Assert.True(call > 0 && call < one && one < two && two < done, text);
         Assert.Contains("    task:\n    first task", text);
         Assert.Contains("    task:\n    second task", text);
 
@@ -652,7 +546,6 @@ public class SubAgentTests
     }
 
     // ---- the window
-
     [Fact]
     public void The_tool_row_shows_its_tasks_and_a_live_step_count_that_the_result_replaces()
     {
@@ -736,7 +629,10 @@ public class SubAgentTests
         using var rig = new Rig();
         string list = JsonSerializer.Serialize(new { path = rig.H.Folder });
         rig.Call(new { tasks = new[] { "t" } });
-        rig.Provider.Reply(new TextChunk("Let me look around."), new ToolCallBegun(0, "sub-1", "list"), new ToolCallArguments(0, list),
+        rig.Provider.Reply(
+            new TextChunk("Let me look around."),
+            new ToolCallBegun(0, "sub-1", "list"),
+            new ToolCallArguments(0, list),
             new CallFinished("tool_calls", new ProviderUsage(100, 0, 5, null, null, null)));
         rig.Provider.Reply(new CallFinished("stop", new ProviderUsage(100, 0, 0, null, null, null)));
         rig.Provider.Text("done");
@@ -771,37 +667,6 @@ public class SubAgentTests
 
         Assert.Single(File.ReadAllLines(count));
         Assert.Contains("FROM THE START HOOK", rig.Provider.Requests[1].SystemPrompt);
-    }
-
-    sealed class SlowProvider : IChatProvider, IProviderFactory, ILoadedModelLookup
-    {
-        int _running, _most;
-        /// <summary>The slot count the server reports when asked; none when null.</summary>
-        public int? Slots { get; set; }
-        public Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false) => Task.FromResult(new LoadedModelInfo(null, null, null, askSlots ? Slots : null));
-        public Task<string?> FirstListedModelAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(null);
-        public int MostAtOnce => _most;
-        public IChatProvider For(string providerName) => this;
-
-        public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
-        {
-            var usage = new ProviderUsage(100, 0, 5, null, null, null);
-            if (request.Tools.Any(t => t.Name == "subagent"))
-            {
-                if (request.Messages.Any(m => m.ToolCalls.Any())) { yield return new TextChunk("all done"); yield return new CallFinished("stop", usage); yield break; }
-                yield return new ToolCallBegun(0, "call-A", "subagent");
-                yield return new ToolCallArguments(0, JsonSerializer.Serialize(new { tasks = Enumerable.Range(1, 10).Select(i => $"task {i}") }));
-                yield return new CallFinished("tool_calls", usage);
-                yield break;
-            }
-            int now = Interlocked.Increment(ref _running);
-            int seen;
-            while (now > (seen = Volatile.Read(ref _most))) Interlocked.CompareExchange(ref _most, now, seen);
-            try { await Task.Delay(60, cancellationToken); }
-            finally { Interlocked.Decrement(ref _running); }
-            yield return new TextChunk("answer");
-            yield return new CallFinished("stop", usage);
-        }
     }
 
     [Fact]
@@ -856,5 +721,168 @@ public class SubAgentTests
         string description = session.OfferedTools.Single(t => t.Name == "subagent").Description;
         Assert.Contains("- llama/other:", description);
         Assert.DoesNotContain("sees images", description);
+    }
+
+    private static void Configure(KitsunePaths paths, string worker)
+    {
+        string models = """
+            "models": {
+                "other": { "id": "other-id", "contextWindow": 50000, "reasoningLevels": ["a", "b"] },
+                "plain": { "id": "plain-id" },
+            """;
+        string llama = Path.Combine(paths.ProvidersDir, "llama.json");
+        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", models));
+        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"retries\": 3", "\"retries\": 3, \"titles\": \"generated\""));
+        File.WriteAllText(Path.Combine(paths.AgentsDir, "worker.json"), worker);
+    }
+
+    private sealed class NoQuestions : IQuestionAsker
+    {
+        public Task<IReadOnlyList<QuestionAnswer>?> AskAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<QuestionAnswer>?>(null);
+    }
+
+    private sealed class CountingPrompt : IPermissionPrompt
+    {
+        public int Asked;
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Asked);
+            return Task.FromResult(PermissionAnswer.AllowOnce);
+        }
+    }
+
+    /// <summary>A harness whose sessions are wired as <c>kc</c> wires them (the real tool set), on a scripted provider unless another is given.</summary>
+    private sealed class Rig : IDisposable
+    {
+        private readonly IProviderFactory? _providers;
+        private readonly bool _titles;
+
+        public Rig(IProviderFactory? providers = null, bool titles = false, string workerJson = Worker)
+        {
+            H = new SessionHarness(paths => Configure(paths, workerJson));
+            _providers = providers;
+            _titles = titles;
+            Parent = AgentSession.Create(Services(), H.Sink, H.Folder, "worker", null);
+        }
+
+        public SessionHarness H { get; }
+        public CountingPrompt Prompt { get; } = new();
+        public AgentSession Parent { get; }
+
+        public ScriptedProvider Provider => H.Provider;
+
+        public IReadOnlyList<Message> Own => H.Store.Messages(Parent.Id);
+        public IReadOnlyList<Message> All => H.Store.Messages(Parent.Id, subagents: true);
+
+        public SessionServices Services()
+        {
+            var wired = KitsuneCode.Cli.SessionWiring.Services(ConfigLoader.Load(H.Paths), H.Store, new HttpClient(), Prompt, new FixedElicitationAnswer("decline"), generateTitles: _titles, questions: new NoQuestions());
+            return new SessionServices
+            {
+                Config = wired.Config, Store = wired.Store, Providers = _providers ?? H.Provider, Tools = wired.Tools,
+                Elicitation = wired.Elicitation, GenerateTitles = wired.GenerateTitles, Delay = (_, _) => Task.CompletedTask,
+            };
+        }
+
+        /// <summary>The parent calls <c>subagent</c> (step 1), the scripted sub-agents answer, the parent says "all done".</summary>
+        public ScriptedProvider Call(object arguments, string callId = "call-A") => H.Provider.ToolCall("subagent", JsonSerializer.Serialize(arguments), callId);
+
+        public string ToolOutput() => Parent.Messages.SelectMany(m => m.ToolCalls).Single(c => c.Tool == "subagent").Output;
+
+        public void Dispose()
+        {
+            Parent.Dispose();
+            H.Dispose();
+        }
+    }
+
+    /// <summary>Every sub-agent's call waits until all of them have arrived, so only tasks that run at once get through.</summary>
+    private sealed class GatedProvider(int tasks) : IChatProvider, IProviderFactory
+    {
+        private readonly TaskCompletionSource _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _arrived;
+
+        public IChatProvider For(string providerName) => this;
+
+        public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            var usage = new ProviderUsage(100, 10, 5, null, null, null);
+            if (request.SystemPrompt.Contains("as a sub-agent"))
+            {
+                if (Interlocked.Increment(ref _arrived) == tasks)
+                {
+                    _all.SetResult();
+                }
+
+                await _all.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                yield return new TextChunk("done: " + request.Messages.Last(m => m.Role == Role.User).Text);
+                yield return new CallFinished("stop", usage);
+            }
+            else if (request.Messages.Any(m => m.ToolCalls.Any()))
+            {
+                yield return new TextChunk("all done");
+                yield return new CallFinished("stop", usage);
+            }
+            else
+            {
+                yield return new ToolCallBegun(0, "call-P", "subagent");
+                yield return new ToolCallArguments(0, JsonSerializer.Serialize(new { tasks = Enumerable.Range(1, tasks).Select(i => $"task {i}") }));
+                yield return new CallFinished("tool_calls", usage);
+            }
+        }
+    }
+
+    private sealed class SlowProvider : IChatProvider, IProviderFactory, ILoadedModelLookup
+    {
+        private int _running;
+        private int _most;
+
+        /// <summary>The slot count the server reports when asked; none when null.</summary>
+        public int? Slots { get; set; }
+        public int MostAtOnce => _most;
+
+        public Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false) => Task.FromResult(new LoadedModelInfo(null, null, null, askSlots ? Slots : null));
+
+        public Task<string?> FirstListedModelAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+
+        public IChatProvider For(string providerName) => this;
+
+        public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var usage = new ProviderUsage(100, 0, 5, null, null, null);
+            if (request.Tools.Any(t => t.Name == "subagent"))
+            {
+                if (request.Messages.Any(m => m.ToolCalls.Any()))
+                {
+                    yield return new TextChunk("all done");
+                    yield return new CallFinished("stop", usage);
+                    yield break;
+                }
+                yield return new ToolCallBegun(0, "call-A", "subagent");
+                yield return new ToolCallArguments(0, JsonSerializer.Serialize(new { tasks = Enumerable.Range(1, 10).Select(i => $"task {i}") }));
+                yield return new CallFinished("tool_calls", usage);
+                yield break;
+            }
+            int now = Interlocked.Increment(ref _running);
+            int seen;
+            while (now > (seen = Volatile.Read(ref _most)))
+            {
+                Interlocked.CompareExchange(ref _most, now, seen);
+            }
+
+            try
+            {
+                await Task.Delay(60, cancellationToken);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _running);
+            }
+            yield return new TextChunk("answer");
+            yield return new CallFinished("stop", usage);
+        }
     }
 }

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Providers;
@@ -11,69 +12,90 @@ using Editor = Terminal.Gui.Editor.Editor;
 
 namespace KitsuneCode.Cli.Ui;
 
-/// <summary>Hands run events, raised on worker threads, to the window on the UI thread.</summary>
-sealed class UiSink(IApplication app) : IRunEventSink
-{
-    readonly Lock _gate = new();
-    readonly List<RunEvent> _early = [];
-    Action<RunEvent>? _target;
-
-    /// <summary>
-    /// Where events go, on the UI thread. Events emitted before it is set (a session opened before the application is
-    /// initialized, which notes an interrupted run or a pipe that wouldn't open) wait for it.
-    /// </summary>
-    public Action<RunEvent>? Target
-    {
-        get { lock (_gate) return _target; }
-        set
-        {
-            List<RunEvent> waiting;
-            lock (_gate)
-            {
-                _target = value;
-                waiting = value is null ? [] : [.. _early];
-                if (value is not null) _early.Clear();
-            }
-            foreach (var e in waiting) Emit(e);
-        }
-    }
-
-    public void Emit(RunEvent e)
-    {
-        lock (_gate)
-        {
-            if (_target is null) { _early.Add(e); return; }
-        }
-        app.Invoke(() => Target?.Invoke(e));
-    }
-}
-
-/// <summary>
+/// <content>
 /// The full-screen chat: transcript, input bar (Enter sends, Shift+Enter adds a line, grows to 8 lines), spinner,
 /// Esc-Esc cancel, status line (agent · model · effort · context tokens · context % · session output) and slash
 /// commands with completion.
-/// </summary>
-sealed partial class ChatWindow : Window
+/// </content>
+internal sealed partial class ChatWindow : Window
 {
-    const int MaxInputLines = 8;
-    readonly IApplication _app;
-    readonly SessionHost _host;
-    readonly TranscriptView _transcript = new();
-    readonly TranscriptBuilder _builder;
-    readonly Editor _input = new() { Multiline = true, WordWrap = true };
-    readonly View _inputFrame;
-    readonly ListView _completions = new() { Visible = false, CanFocus = false };
-    readonly ObservableCollection<string> _completionItems = [];
-    readonly SpinnerView _spinner = new() { Visible = false };
-    readonly Label _state = new() { Text = "Ready", HotKeySpecifier = NoHotKey.Specifier };
-    readonly Label _info = new() { HotKeySpecifier = NoHotKey.Specifier };
-    DateTime _escArmedUntil = DateTime.MinValue;
-    long _sessionOutputTokens;
+    internal static readonly TimeSpan BriefNote = TimeSpan.FromSeconds(2);
 
-    public TranscriptView Transcript => _transcript;
-    public Editor Input => _input;
-    public string State => _state.Text;
-    public string? AgentName => _host.Session?.Agent.Name;
+    private const int MaxInputLines = 8;
+    private const int StateColumn = 2;
+
+    /// <summary>Why a view field is not disposed by name: <c>Add</c> makes it a subview, and <c>View.Dispose</c> disposes the subviews.</summary>
+    private const string DisposedAsSubview = "Added to the window as a subview, so the window's View.Dispose disposes it.";
+
+    private static readonly Terminal.Gui.Drawing.Attribute OfflineInk = new(new Color(255, 110, 110), Color.Black);
+
+    /// <summary>Commands that can't run without an argument: Enter on them fills in the name and waits for the rest.</summary>
+    private static readonly string[] NeedsArgument = ["/title"];
+
+    private readonly IApplication _app;
+    private readonly SessionHost _host;
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly TranscriptView _transcript = new();
+
+    private readonly TranscriptBuilder _builder;
+
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly Editor _input = new() { Multiline = true, WordWrap = true };
+
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly View _inputFrame;
+
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly ListView _completions = new() { Visible = false, CanFocus = false };
+
+    private readonly ObservableCollection<string> _completionItems = [];
+
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly SpinnerView _spinner = new() { Visible = false };
+
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly Label _state = new() { Text = "Ready", HotKeySpecifier = NoHotKey.Specifier };
+
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly Label _info = new() { HotKeySpecifier = NoHotKey.Specifier };
+
+    // ---- agent colour
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly Label _agentName = new() { HotKeySpecifier = NoHotKey.Specifier };
+
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly Label _modelName = new() { HotKeySpecifier = NoHotKey.Specifier };
+
+    private readonly Scheme _offlineScheme = new(OfflineInk);
+
+    // ---- the account's balance
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = DisposedAsSubview)]
+    private readonly Label _balance = new() { HotKeySpecifier = NoHotKey.Specifier };
+
+    private readonly TurnActivity _activity = new();
+
+    private DateTime _escArmedUntil = DateTime.MinValue;
+    private long _sessionOutputTokens;
+
+    /// <summary>The model the balance was last read for, so a switch reads it again; a session that starts clears it.</summary>
+    private string? _balanceModel;
+
+    /// <summary>The provider whose account the bar shows; null when the model's provider has no account reader.</summary>
+    private string? _balanceProvider;
+    private AccountBalance? _shownBalance;
+    private int _balanceReads;
+    private string? _note;
+    private string _stateUnderNote = string.Empty;
+    private bool _noteCoversActivity;
+    private int _noteShown;
+
+    private bool _completionMoved;
+
+    /// <summary>Rows of the status bar: one while the state and the agent, model and usage fit side by side, else two.</summary>
+    private int _statusRows = 1;
+
+    /// <summary>Set by a command that refused to run, so its text stays in the box.</summary>
+    private bool _refused;
 
     public ChatWindow(IApplication app, SessionHost host, UiSink sink)
     {
@@ -83,33 +105,64 @@ sealed partial class ChatWindow : Window
         sink.Target = OnEvent;
         BorderStyle = LineStyle.Rounded;
 
-        _transcript.X = 0; _transcript.Y = 0; _transcript.Width = Dim.Fill(); _transcript.Height = Dim.Fill(3);
+        _transcript.X = 0;
+        _transcript.Y = 0;
+        _transcript.Width = Dim.Fill();
+        _transcript.Height = Dim.Fill(3);
         _inputFrame = new View { X = 0, Y = Pos.AnchorEnd(3), Width = Dim.Fill(), Height = 2, BorderStyle = LineStyle.Single, CanFocus = true };
         _inputFrame.Border!.Thickness = new Thickness(0, 1, 0, 0);
-        _input.X = 2; _input.Y = 0; _input.Width = Dim.Fill(); _input.Height = Dim.Fill();
+        _input.X = 2;
+        _input.Y = 0;
+        _input.Width = Dim.Fill();
+        _input.Height = Dim.Fill();
         _inputFrame.Add(new Label { Text = "> ", X = 0, Y = 0 }, _input);
         _completions.SetSource(_completionItems);
-        _completions.X = 2; _completions.Width = Dim.Fill(2);
+        _completions.X = 2;
+        _completions.Width = Dim.Fill(2);
 
-        _spinner.X = 0; _spinner.Y = Pos.AnchorEnd(1);
+        _spinner.X = 0;
+        _spinner.Y = Pos.AnchorEnd(1);
         _spinner.Style = new SpinnerStyle.Dots();
-        _state.X = StateColumn; _state.Y = Pos.AnchorEnd(1);
-        _balance.X = Pos.AnchorEnd(); _balance.Y = Pos.AnchorEnd(1);
-        _info.X = Pos.Left(_balance) - Pos.Func(_ => _info.Text.Length); _info.Y = Pos.AnchorEnd(1);
-        _modelName.X = Pos.Left(_info) - Pos.Func(_ => _modelName.Text.Length); _modelName.Y = Pos.AnchorEnd(1);
-        _agentName.X = Pos.Left(_modelName) - Pos.Func(_ => _agentName.Text.Length); _agentName.Y = Pos.AnchorEnd(1);
-        _children.X = 2; _children.Y = Pos.AnchorEnd(1);
+        _state.X = StateColumn;
+        _state.Y = Pos.AnchorEnd(1);
+        _balance.X = Pos.AnchorEnd();
+        _balance.Y = Pos.AnchorEnd(1);
+        _info.X = Pos.Left(_balance) - Pos.Func(_ => _info.Text.Length);
+        _info.Y = Pos.AnchorEnd(1);
+        _modelName.X = Pos.Left(_info) - Pos.Func(_ => _modelName.Text.Length);
+        _modelName.Y = Pos.AnchorEnd(1);
+        _agentName.X = Pos.Left(_modelName) - Pos.Func(_ => _agentName.Text.Length);
+        _agentName.Y = Pos.AnchorEnd(1);
+        _children.X = 2;
+        _children.Y = Pos.AnchorEnd(1);
         Add(_transcript, _inputFrame, _completions, _spinner, _state, _agentName, _modelName, _info, _balance, _children);
-        foreach (var label in new View[] { _state, _agentName, _modelName, _info, _balance }) label.TextChanged += (_, _) => FitStatusLine();
+        foreach (var label in new View[] { _state, _agentName, _modelName, _info, _balance })
+        {
+            label.TextChanged += (_, _) => FitStatusLine();
+        }
+
         ViewportChanged += (_, _) => FitStatusLine();
         StartChildrenLine();
 
         _input.KeyDown += OnInputKey;
-        _input.ContentChanged += (_, _) => { HistoryEdited(); ResizeInput(); UpdateCompletions(); };
+        _input.ContentChanged += (_, _) =>
+        {
+            HistoryEdited();
+            ResizeInput();
+            UpdateCompletions();
+        };
         _app.Paste += (_, e) =>
         {
-            if (Dialogs.HandlePaste(e.Text)) { e.Handled = true; return; } // a dialog is open: the paste is its own
-            if (!_input.HasFocus) return;
+            if (Dialogs.HandlePaste(e.Text))
+            {
+                e.Handled = true;
+                return;
+            } // a dialog is open: the paste is its own
+            if (!_input.HasFocus)
+            {
+                return;
+            }
+
             TerminalPaste(e.Text);
             e.Handled = true;
         };
@@ -121,6 +174,20 @@ sealed partial class ChatWindow : Window
         _input.SetFocus();
     }
 
+    public TranscriptView Transcript => _transcript;
+    public Editor Input => _input;
+    public string State => _state.Text;
+    public string? AgentName => _host.Session?.Agent.Name;
+
+    /// <summary>The model's name in the status bar, and whether it is shown in red (a <c>single</c> provider whose server does not answer). For tests.</summary>
+    public (string Text, bool Red) ShownModel => (_modelName.Text, _modelName.GetScheme() == _offlineScheme);
+
+    /// <summary>The colour the window frame and the agent name have now, or null for the plain look. For tests.</summary>
+    public (byte R, byte G, byte B)? AppliedColor { get; private set; }
+
+    /// <summary>The balance part of the status bar, and whether it is red (not enough for calls). For tests.</summary>
+    public (string Text, bool Red) ShownBalance => (_balance.Text, _balance.GetScheme() == _offlineScheme);
+
     // ---- session
 
     /// <summary>Shows the current session: its stored transcript (blocks collapsed), and a notice for a missing folder.</summary>
@@ -130,27 +197,24 @@ sealed partial class ChatWindow : Window
         _transcript.Blocks.Clear();
         _builder.Restore(session.Messages);
         _sessionOutputTokens = _host.Store.Usage(session.Id).Sum(u => u.OutputTokens);
-        _builder.Notice($"Session {session.Id} in {session.WorkingFolder}{(session.MessageCount > 0 ? $" — {session.Info.DisplayTitle}" : "")}. /help for commands.");
+        _builder.Notice($"Session {session.Id} in {session.WorkingFolder}{(session.MessageCount > 0 ? $" — {session.Info.DisplayTitle}" : string.Empty)}. /help for commands.");
         ShowFolder();
         _transcript.Changed();
+
         // A session that starts reads the balance again, even on the model the last one had.
         _balanceModel = null;
         UpdateInfo();
+
         // A single provider's model is named once its server has answered.
         if (!session.LoadedModelLookup.IsCompleted)
+        {
             session.LoadedModelLookup.ContinueWith(_ => _app.Invoke(UpdateInfo), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-        if (session.FolderMissing) OfferMove(session);
-    }
+        }
 
-    /// <summary>The title names the session's folder, so a /cd shows at a glance.</summary>
-    void ShowFolder() => Title = $"KitsuneCode — {_host.Session!.WorkingFolder}  (Tab: agent · Ctrl+T: transcript · /help)";
-
-    void OfferMove(AgentSession session)
-    {
-        _builder.Notice($"This session's folder {session.WorkingFolder} no longer exists. It is read-only until it is moved.", error: true);
-        _transcript.Changed();
-        if (Dialogs.Ask(_app, "Folder missing", $"Move session {session.Id} to which folder?", Directory.GetCurrentDirectory()) is not { } folder || string.IsNullOrWhiteSpace(folder)) return;
-        MoveSession(session.Id, folder);
+        if (session.FolderMissing)
+        {
+            OfferMove(session);
+        }
     }
 
     /// <summary>Starts the SessionStart hooks (source startup or resume). Called directly, not through a task, so a run that begins next already finds them pending and waits for them.</summary>
@@ -158,22 +222,116 @@ sealed partial class ChatWindow : Window
     {
         _host.Session!.StartAsync(source, CancellationToken.None).ContinueWith(
             hooks => _app.Invoke(() => Notice($"SessionStart hooks failed: {hooks.Exception!.GetBaseException().Message}", error: true)),
-            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
     }
 
-    void Notice(string text, bool error = false)
+    /// <summary>
+    /// How much of the last request's prompt the provider read from its cache, for the status bar; empty when it said nothing about a cache.
+    /// A provider that reports only reads says nothing on a miss, so a request with no read and no write shows nothing rather than 0%.
+    /// </summary>
+    internal static string CacheShare(Core.Storage.UsageRecord? last) =>
+        last is null || last.PromptTokens <= 0 || (last.CachedTokens == 0 && last.CacheWriteTokens is null)
+            ? string.Empty
+            : $" · cache {Math.Floor(100.0 * last.CachedTokens / last.PromptTokens):0}%";
+
+    protected override bool OnKeyDown(Key key)
+    {
+        if (key == Key.Esc)
+        {
+            if (_transcript.HasFocus)
+            {
+                _input.SetFocus();
+                SetNeedsDraw();
+                return true;
+            } // Esc leaves the transcript
+            if (_completions.Visible)
+            {
+                _input.Text = string.Empty;
+                return true;
+            }
+            if (!_host.Running)
+            {
+                return true; // nothing to cancel; Esc never quits
+            }
+
+            if (DateTime.Now <= _escArmedUntil)
+            {
+                CancelRunNow();
+                return true;
+            }
+            _escArmedUntil = DateTime.Now.AddSeconds(2);
+            _state.Text = "Press Esc again to cancel";
+            _app.AddTimeout(TimeSpan.FromSeconds(2), () =>
+            {
+                if (_host.Running && DateTime.Now > _escArmedUntil)
+                {
+                    _state.Text = _activity.Text;
+                }
+
+                return false;
+            });
+            return true;
+        }
+        if (key == Key.T.WithCtrl)
+        {
+            if (_transcript.HasFocus)
+            {
+                _input.SetFocus();
+            }
+            else
+            {
+                _transcript.SetFocus();
+            }
+
+            SetNeedsDraw();
+            return true;
+        }
+        if (key == Key.Tab || key == Key.Tab.WithShift)
+        {
+            CycleAgent(key == Key.Tab ? +1 : -1);
+            return true;
+        }
+        if (key == Key.C.WithCtrl && _transcript.HasSelection)
+        {
+            _transcript.CopySelection();
+            return true;
+        }
+        return base.OnKeyDown(key);
+    }
+
+    /// <summary>The title names the session's folder, so a /cd shows at a glance.</summary>
+    private void ShowFolder() => Title = $"KitsuneCode — {_host.Session!.WorkingFolder}  (Tab: agent · Ctrl+T: transcript · /help)";
+
+    private void OfferMove(AgentSession session)
+    {
+        _builder.Notice($"This session's folder {session.WorkingFolder} no longer exists. It is read-only until it is moved.", error: true);
+        _transcript.Changed();
+        if (Dialogs.Ask(_app, "Folder missing", $"Move session {session.Id} to which folder?", Directory.GetCurrentDirectory()) is not { } folder || string.IsNullOrWhiteSpace(folder))
+        {
+            return;
+        }
+
+        MoveSession(session.Id, folder);
+    }
+
+    private void Notice(string text, bool error = false)
     {
         _builder.Notice(text, error);
         _transcript.Changed();
     }
 
     // ---- events
-
-    void OnEvent(RunEvent e)
+    private void OnEvent(RunEvent e)
     {
         // The state line follows the turn only while it shows the turn: a note, a cancel or a compaction keeps its own text.
         string shown = _activity.Text;
-        if (_spinner.Visible && _activity.Apply(e) && _state.Text == shown) _state.Text = _activity.Text;
+        if (_spinner.Visible && _activity.Apply(e) && _state.Text == shown)
+        {
+            _state.Text = _activity.Text;
+        }
+
         switch (e)
         {
             case UsageReported u:
@@ -181,33 +339,27 @@ sealed partial class ChatWindow : Window
                 break;
             case RunDone done:
                 SetWorking(false, done.Finish switch { "cancelled" => "Cancelled", "error" => "Failed", "limit" => "Stopped at a limit", "context" => "Context full", _ => "Ready" });
-                if (done.Finish == "cancelled") Notice("⨯ Cancelled");
+                if (done.Finish == "cancelled")
+                {
+                    Notice("⨯ Cancelled");
+                }
+
                 ReadBalance();
                 break;
         }
-        if (_builder.Apply(e)) _transcript.Changed();
+        if (_builder.Apply(e))
+        {
+            _transcript.Changed();
+        }
+
         UpdateInfo();
     }
-
-    // ---- agent colour
-
-    readonly Label _agentName = new() { HotKeySpecifier = NoHotKey.Specifier };
-    readonly Label _modelName = new() { HotKeySpecifier = NoHotKey.Specifier };
-    static readonly Terminal.Gui.Drawing.Attribute OfflineInk = new(new Color(255, 110, 110), Color.Black);
-
-    /// <summary>The model's name in the status bar, and whether it is shown in red (a <c>single</c> provider whose server does not answer). For tests.</summary>
-    public (string Text, bool Red) ShownModel => (_modelName.Text, _modelName.GetScheme() == _offlineScheme);
-
-    readonly Scheme _offlineScheme = new(OfflineInk);
-
-    /// <summary>The colour the window frame and the agent name have now, or null for the plain look. For tests.</summary>
-    public (byte R, byte G, byte B)? AppliedColor { get; private set; }
 
     /// <summary>
     /// Colours the window frame and the agent's name in the status bar with the agent's <c>color</c>; no colour (or none valid) is the plain look.
     /// A terminal that can't show true colour gets the nearest colour it has.
     /// </summary>
-    void ApplyAgentColor()
+    private void ApplyAgentColor()
     {
         AppliedColor = Core.Config.AgentColor.TryParse(_host.Session?.Agent.Config.Color, out var rgb) ? rgb : null;
         if (AppliedColor is { } c)
@@ -225,12 +377,16 @@ sealed partial class ChatWindow : Window
         SetNeedsDraw();
     }
 
-    void UpdateInfo()
+    private void UpdateInfo()
     {
-        if (_host.Session is not { } s) return;
+        if (_host.Session is not { } s)
+        {
+            return;
+        }
+
         long context = s.ContextTokens;
         string percent = s.ContextWindow is { } window and > 0 ? $"{100.0 * context / window:0.0}%" : "?";
-        string effort = s.EffectiveEffort is { } level ? $" · {level}" : "";
+        string effort = s.EffectiveEffort is { } level ? $" · {level}" : string.Empty;
         _agentName.Text = s.Agent.Name;
         _modelName.Text = $" · {s.Model.Name}";
         _modelName.SetScheme(s.ModelConfig.IsOffline ? _offlineScheme : null);
@@ -246,75 +402,68 @@ sealed partial class ChatWindow : Window
     }
 
     /// <summary>
-    /// How much of the last request's prompt the provider read from its cache, for the status bar; empty when it said nothing about a cache.
-    /// A provider that reports only reads says nothing on a miss, so a request with no read and no write shows nothing rather than 0%.
-    /// </summary>
-    internal static string CacheShare(Core.Storage.UsageRecord? last) =>
-        last is null || last.PromptTokens <= 0 || (last.CachedTokens == 0 && last.CacheWriteTokens is null)
-            ? ""
-            : $" · cache {Math.Floor(100.0 * last.CachedTokens / last.PromptTokens):0}%";
-
-    // ---- the account's balance
-
-    readonly Label _balance = new() { HotKeySpecifier = NoHotKey.Specifier };
-
-    /// <summary>The balance part of the status bar, and whether it is red (not enough for calls). For tests.</summary>
-    public (string Text, bool Red) ShownBalance => (_balance.Text, _balance.GetScheme() == _offlineScheme);
-
-    /// <summary>The model the balance was last read for, so a switch reads it again; a session that starts clears it.</summary>
-    string? _balanceModel;
-    /// <summary>The provider whose account the bar shows; null when the model's provider has no account reader.</summary>
-    string? _balanceProvider;
-    AccountBalance? _shownBalance;
-    int _balanceReads;
-
-    /// <summary>
     /// Reads the account of the session's provider in the background (one short request) and shows it when it arrives: at session start, on a
     /// model switch and after every turn, never during one. A balance that can't be read shows as <c>balance ?</c>; the reason goes to the log.
     /// </summary>
-    void ReadBalance()
+    private void ReadBalance()
     {
-        if (_host.Session is not { } s) return;
+        if (_host.Session is not { } s)
+        {
+            return;
+        }
+
         string provider = s.ModelConfig.Provider;
         var reader = _host.Config.App.Providers.TryGetValue(provider, out var config) ? _host.AccountReader(provider, config) : null;
-        if (provider != _balanceProvider) _shownBalance = null;
+        if (provider != _balanceProvider)
+        {
+            _shownBalance = null;
+        }
+
         _balanceProvider = reader is null ? null : provider;
-        if (reader is null) return;
+        if (reader is null)
+        {
+            return;
+        }
+
         int read = ++_balanceReads;
         _ = Task.Run(async () =>
         {
             var (balance, problem) = await AccountReaders.TryReadAsync(reader, CancellationToken.None);
-            if (problem is not null) s.Log.Write($"could not read the balance of {provider}: {problem}");
+            if (problem is not null)
+            {
+                s.Log.Write($"could not read the balance of {provider}: {problem}");
+            }
+
             _app.Invoke(() =>
             {
-                if (read != _balanceReads) return;
+                if (read != _balanceReads)
+                {
+                    return;
+                }
+
                 _shownBalance = balance;
                 UpdateInfo();
             });
         });
     }
 
-    readonly TurnActivity _activity = new();
-
-    void SetWorking(bool working, string text)
+    private void SetWorking(bool working, string text)
     {
-        if (working) _activity.Reset();
+        if (working)
+        {
+            _activity.Reset();
+        }
+
         _spinner.Visible = working;
         _spinner.AutoSpin = working;
         _state.Text = text;
     }
 
-    internal static readonly TimeSpan BriefNote = TimeSpan.FromSeconds(2);
-    string? _note;
-    string _stateUnderNote = "";
-    bool _noteCoversActivity;
-    int _noteShown;
-
     /// <summary>
     /// Shows <paramref name="note"/> in place of the state for a moment, then the state again unless it has changed meanwhile.
     /// A note over what the turn is doing gives way to what it is doing by then.
     /// </summary>
-    void ShowBriefly(string note)
+    private void ShowBriefly(string note)
     {
         // A second note while one is still up covers the same state as the first.
         if (_note is null || _state.Text != _note)
@@ -326,16 +475,23 @@ sealed partial class ChatWindow : Window
         int shown = ++_noteShown;
         _app.AddTimeout(BriefNote, () =>
         {
-            if (shown != _noteShown) return false;
-            if (_state.Text == note) _state.Text = _noteCoversActivity && _spinner.Visible ? _activity.Text : _stateUnderNote;
+            if (shown != _noteShown)
+            {
+                return false;
+            }
+
+            if (_state.Text == note)
+            {
+                _state.Text = _noteCoversActivity && _spinner.Visible ? _activity.Text : _stateUnderNote;
+            }
+
             _note = null;
             return false;
         });
     }
 
     // ---- input
-
-    void Insert(string text)
+    private void Insert(string text)
     {
         text = text.Replace("\r\n", "\n").Replace('\r', '\n');
         int at = _input.CaretOffset;
@@ -343,7 +499,7 @@ sealed partial class ChatWindow : Window
         _input.CaretOffset = at + text.Length;
     }
 
-    void OnInputKey(object? sender, Key key)
+    private void OnInputKey(object? sender, Key key)
     {
         if (_completions.Visible && _historyAt < 0 && (key == Key.CursorUp || key == Key.CursorDown))
         {
@@ -353,7 +509,7 @@ sealed partial class ChatWindow : Window
             _completionMoved = true;
             key.Handled = true;
         }
-        else if (key == Key.CursorUp && HistoryUp() || key == Key.CursorDown && HistoryDown())
+        else if ((key == Key.CursorUp && HistoryUp()) || (key == Key.CursorDown && HistoryDown()))
         {
             key.Handled = true;
         }
@@ -403,8 +559,14 @@ sealed partial class ChatWindow : Window
         else if (key == Key.Enter)
         {
             key.Handled = true;
-            if (_completions.Visible) TakeCompletion();
-            else Submit();
+            if (_completions.Visible)
+            {
+                TakeCompletion();
+            }
+            else
+            {
+                Submit();
+            }
         }
         else if (key == Key.Enter.WithShift)
         {
@@ -420,8 +582,14 @@ sealed partial class ChatWindow : Window
         else if (key == Key.V.WithCtrl)
         {
             key.Handled = true;
-            if (_app.Clipboard is { } clipboard && clipboard.TryGetClipboardData(out var text) && !string.IsNullOrEmpty(text)) Insert(text);
-            else _ = PasteImageAsync();
+            if (_app.Clipboard is { } clipboard && clipboard.TryGetClipboardData(out var text) && !string.IsNullOrEmpty(text))
+            {
+                Insert(text);
+            }
+            else
+            {
+                _ = PasteImageAsync();
+            }
         }
         else if (key == Key.V.WithAlt)
         {
@@ -430,17 +598,12 @@ sealed partial class ChatWindow : Window
         }
     }
 
-    /// <summary>Commands that can't run without an argument: Enter on them fills in the name and waits for the rest.</summary>
-    static readonly string[] NeedsArgument = ["/title"];
-
-    bool _completionMoved;
-
     /// <summary>
     /// Enter while the completion list shows takes the highlighted entry (the first unless the user moved, or the one typed in
     /// full) instead of sending the partial text: it runs at once, or for a command that needs an argument it fills in
     /// the name and a space.
     /// </summary>
-    void TakeCompletion()
+    private void TakeCompletion()
     {
         string typed = _input.Text.Trim();
         string highlighted = _completionItems[_completions.SelectedItem ?? 0].Split(' ')[0];
@@ -456,30 +619,30 @@ sealed partial class ChatWindow : Window
     }
 
     /// <summary>Lines the input shows, wrapped lines included.</summary>
-    int InputLines()
+    private int InputLines()
     {
         int width = Math.Max(1, _input.Viewport.Width);
-        return _input.Text.Replace("\r", "").Split('\n').Sum(l => Math.Max(1, (l.Length + width - 1) / width));
+        return _input.Text.Replace("\r", string.Empty).Split('\n').Sum(l => Math.Max(1, (l.Length + width - 1) / width));
     }
 
-    /// <summary>Rows of the status bar: one while the state and the agent, model and usage fit side by side, else two.</summary>
-    int _statusRows = 1;
-
     /// <summary>When the state would run into the agent, model and usage, the state moves to a row of its own above them.</summary>
-    void FitStatusLine()
+    private void FitStatusLine()
     {
         int right = _agentName.Text.Length + _modelName.Text.Length + _info.Text.Length + _balance.Text.Length;
         int rows = StateColumn + _state.Text.Length + 1 + right > Viewport.Width ? 2 : 1;
-        if (rows == _statusRows) return;
+        if (rows == _statusRows)
+        {
+            return;
+        }
+
         _statusRows = rows;
         ResizeInput();
     }
 
-    const int StateColumn = 2;
-
-    void ResizeInput()
+    private void ResizeInput()
     {
         int lines = Math.Clamp(InputLines(), 1, MaxInputLines);
+
         // The children line, when there is one, takes the bottom row and everything else moves up by it.
         int below = _childrenRow;
         int status = _statusRows + below;
@@ -496,14 +659,19 @@ sealed partial class ChatWindow : Window
         _transcript.Changed();
     }
 
-    void UpdateCompletions()
+    private void UpdateCompletions()
     {
         string text = _input.Text;
         bool show = text.StartsWith('/') && !text.Contains(' ') && !text.Contains('\n');
         _completionItems.Clear();
         if (show)
+        {
             foreach (var c in CompletionEntries().Where(c => c.Name.StartsWith(text, StringComparison.OrdinalIgnoreCase)))
+            {
                 _completionItems.Add($"{c.Name,-12} {c.Help}");
+            }
+        }
+
         _completions.Visible = _completionItems.Count > 0;
         if (_completions.Visible)
         {
@@ -514,48 +682,8 @@ sealed partial class ChatWindow : Window
         ResizeInput();
     }
 
-    protected override bool OnKeyDown(Key key)
-    {
-        if (key == Key.Esc)
-        {
-            if (_transcript.HasFocus) { _input.SetFocus(); SetNeedsDraw(); return true; } // Esc leaves the transcript
-            if (_completions.Visible) { _input.Text = ""; return true; }
-            if (!_host.Running) return true; // nothing to cancel; Esc never quits
-            if (DateTime.Now <= _escArmedUntil)
-            {
-                CancelRunNow();
-                return true;
-            }
-            _escArmedUntil = DateTime.Now.AddSeconds(2);
-            _state.Text = "Press Esc again to cancel";
-            _app.AddTimeout(TimeSpan.FromSeconds(2), () =>
-            {
-                if (_host.Running && DateTime.Now > _escArmedUntil) _state.Text = _activity.Text;
-                return false;
-            });
-            return true;
-        }
-        if (key == Key.T.WithCtrl)
-        {
-            if (_transcript.HasFocus) _input.SetFocus(); else _transcript.SetFocus();
-            SetNeedsDraw();
-            return true;
-        }
-        if (key == Key.Tab || key == Key.Tab.WithShift)
-        {
-            CycleAgent(key == Key.Tab ? +1 : -1);
-            return true;
-        }
-        if (key == Key.C.WithCtrl && _transcript.HasSelection)
-        {
-            _transcript.CopySelection();
-            return true;
-        }
-        return base.OnKeyDown(key);
-    }
-
     /// <summary>Esc-Esc: queued messages go back to the box and the run is cancelled.</summary>
-    void CancelRunNow()
+    private void CancelRunNow()
     {
         ReturnQueuedToInput();
         _host.Controller!.Execute(new CancelRun());
@@ -563,11 +691,15 @@ sealed partial class ChatWindow : Window
     }
 
     /// <summary>Sends or runs what is in the box. Text that is refused (a command during a run, a missing folder) stays in the box.</summary>
-    void Submit()
+    private void Submit()
     {
         string raw = _input.Text.Replace("\r\n", "\n");
-        if (raw.Trim().Length == 0) return;
-        _input.Text = "";
+        if (raw.Trim().Length == 0)
+        {
+            return;
+        }
+
+        _input.Text = string.Empty;
         ResizeInput();
         _refused = false;
         bool accepted;
@@ -581,7 +713,10 @@ sealed partial class ChatWindow : Window
             // A leading space sends text that only starts with "/".
             accepted = Send(raw.StartsWith(" /") ? raw[1..] : raw.Trim());
         }
-        if (accepted) Remember(raw.Trim());
+        if (accepted)
+        {
+            Remember(raw.Trim());
+        }
         else
         {
             _input.Text = raw;
@@ -589,13 +724,14 @@ sealed partial class ChatWindow : Window
         }
     }
 
-    /// <summary>Set by a command that refused to run, so its text stays in the box.</summary>
-    bool _refused;
-
     /// <summary>Starts a turn, or during a run queues the message for the next step. False when it was refused.</summary>
-    bool Send(string text, bool fromInputBox = true)
+    private bool Send(string text, bool fromInputBox = true)
     {
-        if (_host.Session is not { } session) return false;
+        if (_host.Session is not { } session)
+        {
+            return false;
+        }
+
         if (_host.Running)
         {
             session.QueueMessage(text, CollectImages(text, session, fromInputBox));
@@ -621,22 +757,24 @@ sealed partial class ChatWindow : Window
     /// Clears the working state when a run ends without its own done event (a compaction, a fault), and disarms Esc so
     /// a warning never carries into the next run.
     /// </summary>
-    void Watch(Task<RunResult> run, bool needsState = false)
+    private void Watch(Task<RunResult> run, bool needsState = false)
     {
-        _ = run.ContinueWith(finished => _app.Invoke(() =>
-        {
-            _escArmedUntil = DateTime.MinValue;
-            if (finished.IsFaulted)
+        _ = run.ContinueWith(
+            finished => _app.Invoke(() =>
             {
-                SetWorking(false, "Failed");
-                Notice($"The run failed: {finished.Exception!.GetBaseException().Message}", error: true);
-            }
-            else if (needsState)
-            {
-                SetWorking(false, finished.Result.Finish == "cancelled" ? "Cancelled" : "Ready");
-            }
-            ContinueQueued(finished);
-            UpdateInfo();
-        }), TaskScheduler.Default);
+                _escArmedUntil = DateTime.MinValue;
+                if (finished.IsFaulted)
+                {
+                    SetWorking(false, "Failed");
+                    Notice($"The run failed: {finished.Exception!.GetBaseException().Message}", error: true);
+                }
+                else if (needsState)
+                {
+                    SetWorking(false, finished.Result.Finish == "cancelled" ? "Cancelled" : "Ready");
+                }
+                ContinueQueued(finished);
+                UpdateInfo();
+            }),
+            TaskScheduler.Default);
     }
 }

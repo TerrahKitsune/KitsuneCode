@@ -9,15 +9,9 @@ namespace KitsuneCode.Tests.Providers;
 /// A server like llama.cpp on a free loopback port, for tests that run kc itself: <c>/v1/models</c> lists <see cref="Loaded"/>, <c>/props</c>
 /// answers <see cref="Props"/>, and <c>/v1/chat/completions</c> streams the reply "ok". Every path asked is kept.
 /// </summary>
-sealed class FakeModelServer : IDisposable
+internal sealed class FakeModelServer : IDisposable
 {
-    readonly HttpListener _http = new();
-
-    /// <summary>The id <c>/v1/models</c> lists; null lists none.</summary>
-    public string? Loaded { get; set; } = "qwen3.8";
-    public string Props { get; set; } = "{}";
-    public ConcurrentQueue<string> Asked { get; } = new();
-    public string BaseUrl { get; }
+    private readonly HttpListener _http = new();
 
     public FakeModelServer()
     {
@@ -27,6 +21,12 @@ sealed class FakeModelServer : IDisposable
         _http.Start();
         _ = Task.Run(ServeAsync, CancellationToken.None);
     }
+
+    /// <summary>The id <c>/v1/models</c> lists; null lists none.</summary>
+    public string? Loaded { get; set; } = "qwen3.8";
+    public string Props { get; set; } = "{}";
+    public ConcurrentQueue<string> Asked { get; } = new();
+    public string BaseUrl { get; }
 
     /// <summary>A loopback port nothing listens on.</summary>
     public static int FreePort()
@@ -38,13 +38,21 @@ sealed class FakeModelServer : IDisposable
         return port;
     }
 
-    async Task ServeAsync()
+    public void Dispose() => _http.Close();
+
+    private async Task ServeAsync()
     {
         while (_http.IsListening)
         {
             HttpListenerContext context;
-            try { context = await _http.GetContextAsync(); }
-            catch (Exception e) when (e is HttpListenerException or ObjectDisposedException or InvalidOperationException) { return; }
+            try
+            {
+                context = await _http.GetContextAsync();
+            }
+            catch (Exception e) when (e is HttpListenerException or ObjectDisposedException or InvalidOperationException)
+            {
+                return;
+            }
             string path = context.Request.Url!.AbsolutePath;
             Asked.Enqueue(path);
             var (status, type, body) = path switch
@@ -68,6 +76,4 @@ sealed class FakeModelServer : IDisposable
             catch (Exception e) when (e is HttpListenerException or ObjectDisposedException) { }
         }
     }
-
-    public void Dispose() => _http.Close();
 }

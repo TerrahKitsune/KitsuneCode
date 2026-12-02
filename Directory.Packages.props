@@ -6,6 +6,7 @@
     <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.14" />
     <PackageVersion Include="ReverseMarkdown" Version="5.0.0" />
+    <PackageVersion Include="StyleCop.Analyzers" Version="1.3.180" />
     <PackageVersion Include="Terminal.Gui" Version="2.5.0" />
     <PackageVersion Include="Terminal.Gui.Editor" Version="2.5.7" />
     <PackageVersion Include="xunit.v3" Version="4.0.2" />

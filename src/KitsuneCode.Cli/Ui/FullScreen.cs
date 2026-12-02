@@ -9,45 +9,17 @@ using Terminal.Gui.App;
 namespace KitsuneCode.Cli.Ui;
 
 /// <summary><c>kc [--continue | --session &lt;id&gt;] [--agent &lt;name or .json file&gt;] [--model &lt;id&gt;]</c>: the full-screen view.</summary>
-static class FullScreen
+internal static class FullScreen
 {
     public const string Usage = "Usage: kc [--continue | --session <id>] [--agent <name or .json file>] [--model <provider/key>] [--driver ansi|windows|dotnet]";
-
-    /// <summary>What the command line asked for. Throws <see cref="UsageException"/> for a bad one.</summary>
-    internal sealed record Options(string? Session, string? Agent, string? Model, string? Driver, bool ResumeLatest)
-    {
-        public static Options Parse(string[] args)
-        {
-            string? session = null, agent = null, model = null, driver = null;
-            bool resumeLatest = false;
-            for (int i = 0; i < args.Length; i++)
-            {
-                string arg = args[i];
-                string? value = null;
-                if (arg is "--session" or "--agent" or "--model" or "--driver")
-                {
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith("--")) throw new UsageException($"{arg} needs a value.");
-                    value = args[++i];
-                }
-                switch (arg)
-                {
-                    case "--continue": resumeLatest = true; break;
-                    case "--session": session = value; break;
-                    case "--agent": agent = value; break;
-                    case "--model": model = value; break;
-                    case "--driver": driver = value; break;
-                    default: throw new UsageException($"unknown argument {arg}.");
-                }
-            }
-            if (resumeLatest && session is not null) throw new UsageException("give --session or --continue, not both.");
-            return new Options(session, agent, model, driver, resumeLatest);
-        }
-    }
 
     public static int Run(KitsunePaths paths, string[] args)
     {
         Options options;
-        try { options = Options.Parse(args); }
+        try
+        {
+            options = Options.Parse(args);
+        }
         catch (UsageException e)
         {
             Console.Error.WriteLine($"kc: {e.Message}\n{Usage}");
@@ -92,7 +64,10 @@ static class FullScreen
             try
             {
                 config = ConfigLoader.Load(paths);
-                if (agentFile is not null) config = AgentFile.Add(config, agentFile, out _);
+                if (agentFile is not null)
+                {
+                    config = AgentFile.Add(config, agentFile, out _);
+                }
             }
             catch (ConfigException e)
             {
@@ -109,13 +84,20 @@ static class FullScreen
         string source = "startup";
         try
         {
-            if (resumeLatest) session = store.ListSessions(folder).FirstOrDefault()?.Id ?? throw new SessionException($"No session to continue in {folder}.");
+            if (resumeLatest)
+            {
+                session = store.ListSessions(folder).FirstOrDefault()?.Id ?? throw new SessionException($"No session to continue in {folder}.");
+            }
+
             if (session is not null)
             {
                 host.Open(session, agent, model);
                 source = "resume";
             }
-            else host.OpenNew(folder, agent, model);
+            else
+            {
+                host.OpenNew(folder, agent, model);
+            }
         }
         catch (Exception e) when (e is SessionException or ConfigException)
         {
@@ -123,12 +105,65 @@ static class FullScreen
             return e is ConfigException or Core.Storage.SessionLockedException ? ExitCode.Usage : ExitCode.Failure;
         }
 
-        if (!initialized) app.Init(driver);
+        if (!initialized)
+        {
+            app.Init(driver);
+        }
+
         using var window = new ChatWindow(app, host, sink);
         host.EnableControl(session => window.ControlTargetFor(session, pending), events);
         window.ShowSession();
         window.Start(source);
         app.Run(window);
         return ExitCode.Ok;
+    }
+
+    /// <summary>What the command line asked for. Throws <see cref="UsageException"/> for a bad one.</summary>
+    internal sealed record Options(string? Session, string? Agent, string? Model, string? Driver, bool ResumeLatest)
+    {
+        public static Options Parse(string[] args)
+        {
+            string? session = null, agent = null, model = null, driver = null;
+            bool resumeLatest = false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                string? value = null;
+                if (arg is "--session" or "--agent" or "--model" or "--driver")
+                {
+                    if (i + 1 >= args.Length || args[i + 1].StartsWith("--"))
+                    {
+                        throw new UsageException($"{arg} needs a value.");
+                    }
+
+                    value = args[++i];
+                }
+                switch (arg)
+                {
+                    case "--continue":
+                        resumeLatest = true;
+                        break;
+                    case "--session":
+                        session = value;
+                        break;
+                    case "--agent":
+                        agent = value;
+                        break;
+                    case "--model":
+                        model = value;
+                        break;
+                    case "--driver":
+                        driver = value;
+                        break;
+                    default: throw new UsageException($"unknown argument {arg}.");
+                }
+            }
+            if (resumeLatest && session is not null)
+            {
+                throw new UsageException("give --session or --continue, not both.");
+            }
+
+            return new Options(session, agent, model, driver, resumeLatest);
+        }
     }
 }

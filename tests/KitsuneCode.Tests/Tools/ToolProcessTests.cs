@@ -74,7 +74,11 @@ public class ToolProcessTests
         Assert.Contains(Server, agent.EnvRemove);
         Assert.Contains(Header, agent.EnvRemove);
 
-        foreach (var name in new[] { Provider, Server, Header }) Environment.SetEnvironmentVariable(name, "not-for-children");
+        foreach (var name in new[] { Provider, Server, Header })
+        {
+            Environment.SetEnvironmentVariable(name, "not-for-children");
+        }
+
         try
         {
             var bash = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()).Single(t => t.Name == "bash");
@@ -86,7 +90,10 @@ public class ToolProcessTests
         }
         finally
         {
-            foreach (var name in new[] { Provider, Server, Header }) Environment.SetEnvironmentVariable(name, null);
+            foreach (var name in new[] { Provider, Server, Header })
+            {
+                Environment.SetEnvironmentVariable(name, null);
+            }
         }
     }
 }

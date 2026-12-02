@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace KitsuneCode.Server.Endpoints;
 
-static class SessionEndpoints
+internal static class SessionEndpoints
 {
     public static void MapSessionEndpoints(this IEndpointRouteBuilder app)
     {
@@ -14,12 +14,12 @@ static class SessionEndpoints
     }
 
     /// <summary>The live sessions, in one folder or in all of them.</summary>
-    static async Task<Ok<SessionListResponse>> List(string? folder, SessionControl control, CancellationToken cancellationToken)
+    private static async Task<Ok<SessionListResponse>> List(string? folder, SessionControl control, CancellationToken cancellationToken)
     {
         var live = await control.ListLiveAsync(folder, cancellationToken);
         return TypedResults.Ok(new SessionListResponse([.. live.Select(SessionStatusResponse.From)]));
     }
 
-    static async Task<Ok<SessionStatusResponse>> Status(string id, SessionControl control, CancellationToken cancellationToken) =>
+    private static async Task<Ok<SessionStatusResponse>> Status(string id, SessionControl control, CancellationToken cancellationToken) =>
         TypedResults.Ok(SessionStatusResponse.From(await control.StatusAsync(id, cancellationToken)));
 }

@@ -22,10 +22,22 @@ public static partial class EnvReference
         lookup ??= Environment.GetEnvironmentVariable;
         return Pattern().Replace(text, match =>
         {
-            if (match.Groups[3].Success) return SecretRef.Parse($"{{file:{match.Groups[3].Value}}}").Resolve();
+            if (match.Groups[3].Success)
+            {
+                return SecretRef.Parse($"{{file:{match.Groups[3].Value}}}").Resolve();
+            }
+
             string name = match.Groups[1].Value;
-            if (lookup(name) is { Length: > 0 } value) return value;
-            if (match.Groups[2].Success) return match.Groups[2].Value;
+            if (lookup(name) is { Length: > 0 } value)
+            {
+                return value;
+            }
+
+            if (match.Groups[2].Success)
+            {
+                return match.Groups[2].Value;
+            }
+
             throw new SecretException($"Environment variable {name} is not set, and {match.Value} has no default.");
         });
     }

@@ -3,7 +3,7 @@ using KitsuneCode.Core.Config;
 namespace KitsuneCode.Tests.Config;
 
 /// <summary>What first-run setup no longer writes: a provider with a model, the way the window's bootstrap adds them.</summary>
-static class TestProviders
+internal static class TestProviders
 {
     public static void Bootstrap(KitsunePaths paths)
     {

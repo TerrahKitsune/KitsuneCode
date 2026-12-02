@@ -10,32 +10,9 @@ namespace KitsuneCode.Tests.Providers;
 
 public class OpenAIProviderTests
 {
-    static readonly ModelRef Local = new("local", "llama", "local");
-    static readonly ProviderConfig Llama = new() { Type = ProviderType.OpenAI, BaseUrl = "http://127.0.0.1:9931/v1" };
-
-    static ChatRequest Request(IReadOnlyList<Message>? messages = null, PreserveReasoning preserve = PreserveReasoning.CurrentTurn,
-        bool thinkTags = false, string? effort = null, ModelRef? model = null) =>
-        new(model ?? Local, new ModelConfig { Provider = "llama", Id = "local", PreserveReasoning = preserve, ThinkTags = thinkTags, MaxOutputTokens = 1000 },
-            "system prompt", messages ?? [User("hi")], [], effort);
-
-    static Message User(string text) => new() { SessionId = "s", Role = Role.User, AgentHash = "a", Model = Local, Parts = { new TextPart { Text = text } } };
-
-    static Message Assistant(string reasoning, string text, ModelRef? model = null, params ToolCallPart[] calls)
-    {
-        var m = new Message { SessionId = "s", Role = Role.Assistant, AgentHash = "a", Model = model ?? Local };
-        m.Parts.Add(new ReasoningPart { Text = reasoning });
-        m.Parts.Add(new TextPart { Text = text });
-        m.Parts.AddRange(calls);
-        return m;
-    }
-
-    static async Task<List<ProviderEvent>> Collect(FakeHttp http, ChatRequest request)
-    {
-        var provider = new OpenAIProvider("llama", Llama, http.Client());
-        var events = new List<ProviderEvent>();
-        await foreach (var e in provider.StreamAsync(request, CancellationToken.None)) events.Add(e);
-        return events;
-    }
+    private static readonly ModelRef Local = new("local", "llama", "local");
+    private static readonly ProviderConfig Llama = new() { Type = ProviderType.OpenAI, BaseUrl = "http://127.0.0.1:9931/v1" };
+    private static readonly ToolDefinition Ping = new("ping", "Pings.", System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement);
 
     [Fact]
     public async Task Replays_reasoning_and_text()
@@ -88,22 +65,6 @@ public class OpenAIProviderTests
         Assert.Equal("system prompt", (string?)body["messages"]![0]!["content"]);
     }
 
-    static JsonArray SentMessages(PreserveReasoning preserve, ModelRef? earlierModel = null)
-    {
-        var call = new ToolCallPart { CallId = "c1", Tool = "read", Input = JsonDocument.Parse("""{"filePath":"x"}""").RootElement, Output = "contents", Status = ToolStatus.Ok };
-        var history = new List<Message>
-        {
-            User("first"), Assistant("OLD", "first answer", earlierModel),
-            User("second"), Assistant("CURRENT", "", null, call),
-        };
-        var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
-        Collect(http, Request(history, preserve)).GetAwaiter().GetResult();
-        return JsonNode.Parse(http.Bodies[0])!["messages"]!.AsArray();
-    }
-
-    static string?[] ReasoningSent(JsonArray messages) =>
-        [.. messages.Where(m => (string?)m!["role"] == "assistant").Select(m => (string?)m!["reasoning_content"])];
-
     [Fact]
     public void PreserveReasoning_currentTurn_sends_only_the_turn_in_progress()
     {
@@ -120,7 +81,7 @@ public class OpenAIProviderTests
     {
         var call = new ToolCallPart { CallId = "c1", Tool = "read", RawInput = """{"path": "a""", Output = "The arguments for read were not valid JSON", Status = ToolStatus.Error };
         var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
-        await Collect(http, Request([User("go"), Assistant("", "", null, call)]));
+        await Collect(http, Request([User("go"), Assistant(string.Empty, string.Empty, null, call)]));
         var messages = JsonNode.Parse(http.Bodies[0])!["messages"]!.AsArray();
         Assert.Equal("{}", (string?)messages[2]!["tool_calls"]![0]!["function"]!["arguments"]);
     }
@@ -130,7 +91,7 @@ public class OpenAIProviderTests
     {
         var call = new ToolCallPart { CallId = "c1", Tool = "read", Input = JsonDocument.Parse("""{"filePath":"x"}""").RootElement, Output = "contents", Status = ToolStatus.Ok };
         var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
-        await Collect(http, Request([User("go"), Assistant("", "", null, call), User("also this")]));
+        await Collect(http, Request([User("go"), Assistant(string.Empty, string.Empty, null, call), User("also this")]));
         var messages = JsonNode.Parse(http.Bodies[0])!["messages"]!.AsArray();
         Assert.Equal(["system", "user", "assistant", "tool", "user"], messages.Select(m => (string?)m!["role"]));
         Assert.Equal("also this", (string?)messages[4]!["content"]);
@@ -183,8 +144,10 @@ public class OpenAIProviderTests
     [Fact]
     public async Task Context_overflow_is_recognised()
     {
-        var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Respond(HttpStatusCode.BadRequest,
-            """{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}}"""), Request()));
+        var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(
+            new FakeHttp().Respond(HttpStatusCode.BadRequest,
+                """{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}}"""),
+            Request()));
         Assert.Equal(ProviderErrorKind.ContextOverflow, error.Kind);
     }
 
@@ -268,12 +231,14 @@ public class OpenAIProviderTests
         var seen = new List<ProviderEvent>();
         var error = await Assert.ThrowsAsync<ProviderException>(async () =>
         {
-            await foreach (var e in provider.StreamAsync(Request(), CancellationToken.None)) seen.Add(e);
+            await foreach (var e in provider.StreamAsync(Request(), CancellationToken.None))
+            {
+                seen.Add(e);
+            }
         });
         Assert.Equal(ProviderErrorKind.StreamDropped, error.Kind);
         Assert.NotEmpty(seen.OfType<ReasoningChunk>());
     }
-    static readonly ToolDefinition Ping = new("ping", "Pings.", System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement);
 
     [Fact]
     public async Task A_request_that_forbids_tool_calls_keeps_the_tools_and_says_tool_choice_none()
@@ -287,17 +252,6 @@ public class OpenAIProviderTests
         var plain = new FakeHttp().Fixture("llama/reasoning-text.sse");
         await Collect(plain, Request() with { Tools = [Ping] });
         Assert.Null(System.Text.Json.Nodes.JsonNode.Parse(plain.Bodies[0])!["tool_choice"]);
-    }
-
-    static string Chunk(string delta, string? finish = null) =>
-        $"data: {{\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{(finish is null ? "null" : $"\"{finish}\"")}}}]}}\n\n";
-
-    static async Task<(List<ToolCallBegun> Begun, Dictionary<int, string> Arguments)> ToolCalls(params string[] chunks)
-    {
-        var events = await Collect(new FakeHttp().Sse(string.Concat(chunks) + "data: [DONE]\n\n"), Request());
-        var arguments = new Dictionary<int, string>();
-        foreach (var a in events.OfType<ToolCallArguments>()) arguments[a.Index] = arguments.GetValueOrDefault(a.Index, "") + a.Fragment;
-        return ([.. events.OfType<ToolCallBegun>()], arguments);
     }
 
     [Fact]
@@ -364,5 +318,73 @@ public class OpenAIProviderTests
 
         Assert.Equal("thinking on", string.Concat(events.OfType<ReasoningChunk>().Select(e => e.Text)));
         Assert.Equal("hi", string.Concat(events.OfType<TextChunk>().Select(e => e.Text)));
+    }
+
+    private static ChatRequest Request(
+        IReadOnlyList<Message>? messages = null,
+        PreserveReasoning preserve = PreserveReasoning.CurrentTurn,
+        bool thinkTags = false,
+        string? effort = null,
+        ModelRef? model = null) =>
+        new(
+            model ?? Local,
+            new ModelConfig { Provider = "llama", Id = "local", PreserveReasoning = preserve, ThinkTags = thinkTags, MaxOutputTokens = 1000 },
+            "system prompt",
+            messages ?? [User("hi")],
+            [],
+            effort);
+
+    private static Message User(string text) => new() { SessionId = "s", Role = Role.User, AgentHash = "a", Model = Local, Parts = { new TextPart { Text = text } } };
+
+    private static Message Assistant(string reasoning, string text, ModelRef? model = null, params ToolCallPart[] calls)
+    {
+        var m = new Message { SessionId = "s", Role = Role.Assistant, AgentHash = "a", Model = model ?? Local };
+        m.Parts.Add(new ReasoningPart { Text = reasoning });
+        m.Parts.Add(new TextPart { Text = text });
+        m.Parts.AddRange(calls);
+        return m;
+    }
+
+    private static async Task<List<ProviderEvent>> Collect(FakeHttp http, ChatRequest request)
+    {
+        var provider = new OpenAIProvider("llama", Llama, http.Client());
+        var events = new List<ProviderEvent>();
+        await foreach (var e in provider.StreamAsync(request, CancellationToken.None))
+        {
+            events.Add(e);
+        }
+
+        return events;
+    }
+
+    private static JsonArray SentMessages(PreserveReasoning preserve, ModelRef? earlierModel = null)
+    {
+        var call = new ToolCallPart { CallId = "c1", Tool = "read", Input = JsonDocument.Parse("""{"filePath":"x"}""").RootElement, Output = "contents", Status = ToolStatus.Ok };
+        var history = new List<Message>
+        {
+            User("first"), Assistant("OLD", "first answer", earlierModel),
+            User("second"), Assistant("CURRENT", string.Empty, null, call),
+        };
+        var http = new FakeHttp().Fixture("llama/reasoning-text.sse");
+        Collect(http, Request(history, preserve)).GetAwaiter().GetResult();
+        return JsonNode.Parse(http.Bodies[0])!["messages"]!.AsArray();
+    }
+
+    private static string?[] ReasoningSent(JsonArray messages) =>
+        [.. messages.Where(m => (string?)m!["role"] == "assistant").Select(m => (string?)m!["reasoning_content"])];
+
+    private static string Chunk(string delta, string? finish = null) =>
+        $"data: {{\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{(finish is null ? "null" : $"\"{finish}\"")}}}]}}\n\n";
+
+    private static async Task<(List<ToolCallBegun> Begun, Dictionary<int, string> Arguments)> ToolCalls(params string[] chunks)
+    {
+        var events = await Collect(new FakeHttp().Sse(string.Concat(chunks) + "data: [DONE]\n\n"), Request());
+        var arguments = new Dictionary<int, string>();
+        foreach (var a in events.OfType<ToolCallArguments>())
+        {
+            arguments[a.Index] = arguments.GetValueOrDefault(a.Index, string.Empty) + a.Fragment;
+        }
+
+        return ([.. events.OfType<ToolCallBegun>()], arguments);
     }
 }

@@ -8,7 +8,7 @@ public class ModelFormTests
     [Fact]
     public void Adding_with_nothing_typed_is_valid_and_leaves_everything_unset()
     {
-        var result = ModelForm.Check("qwen", "", "", "", "", "");
+        var result = ModelForm.Check("qwen", string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
 
         Assert.True(result.Valid);
         var entry = result.Entry!;
@@ -23,13 +23,13 @@ public class ModelFormTests
     [Fact]
     public void Typed_values_are_taken_and_the_default_level_is_the_first_when_left_blank()
     {
-        var entry = ModelForm.Check("m", " 8000 ", "2048", "Yes", "low, high", "").Entry!;
+        var entry = ModelForm.Check("m", " 8000 ", "2048", "Yes", "low, high", string.Empty).Entry!;
 
         Assert.Equal((8000, 2048, true), (entry.ContextWindow, entry.MaxOutputTokens, entry.Vision));
         Assert.Equal(["low", "high"], entry.ReasoningLevels);
         Assert.Equal("low", entry.ReasoningEffort);
-        Assert.Equal("high", ModelForm.Check("m", "", "", "no", "low,high", "high").Entry!.ReasoningEffort);
-        Assert.Equal(false, ModelForm.Check("m", "", "", "no", "", "").Entry!.Vision);
+        Assert.Equal("high", ModelForm.Check("m", string.Empty, string.Empty, "no", "low,high", "high").Entry!.ReasoningEffort);
+        Assert.Equal(false, ModelForm.Check("m", string.Empty, string.Empty, "no", string.Empty, string.Empty).Entry!.Vision);
     }
 
     [Theory]
@@ -53,7 +53,7 @@ public class ModelFormTests
     [Fact]
     public void Several_errors_are_all_reported_at_once()
     {
-        var result = ModelForm.Check("m", "x", "y", "z", "", "");
+        var result = ModelForm.Check("m", "x", "y", "z", string.Empty, string.Empty);
         Assert.Equal(["context", "output", "vision"], result.Errors.Keys.Order());
     }
 }

@@ -1,0 +1,30 @@
+namespace KitsuneCode.Core.Storage;
+
+public sealed class SessionInfo
+{
+    public required string Id { get; init; }
+    public required string Folder { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset LastUsedAt { get; set; } = DateTimeOffset.UtcNow;
+    public string? LastAgent { get; set; }
+    public string? LastModel { get; set; }
+    public string? ReasoningEffort { get; set; }
+    public int? LivePid { get; set; }
+
+    /// <summary>Messages and their text size, filled by listings.</summary>
+    public int MessageCount { get; set; }
+    public long Size { get; set; }
+
+    /// <summary>True once a real (non-synthetic) message was sent in the session, so notes like the /cd one don't start it and /clear doesn't un-start it.</summary>
+    public bool Started { get; set; }
+
+    /// <summary>The session that started this one as a child with the session tools, or null for a session a person started.</summary>
+    public string? ParentId { get; set; }
+
+    /// <summary>The title, or a placeholder for a session without one.</summary>
+    public string DisplayTitle => Display(Title);
+
+    /// <summary><paramref name="title"/>, or a placeholder when a session has none.</summary>
+    public static string Display(string title) => title.Length > 0 ? title : "(untitled)";
+}

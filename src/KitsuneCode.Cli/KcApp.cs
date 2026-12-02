@@ -8,8 +8,11 @@ using KitsuneCode.Core.Storage;
 namespace KitsuneCode.Cli;
 
 /// <summary>The <c>kc</c> entry point: puts the process in its job, makes sure the config folder exists, dispatches.</summary>
-static class KcApp
+internal static class KcApp
 {
+    public static string Version =>
+        typeof(KcApp).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
+
     public static async Task<int> RunAsync(string[] args)
     {
         JobObject.EnterSessionJob();
@@ -37,8 +40,15 @@ static class KcApp
         if (Help.RequestedTopic(args) is { } command)
         {
             string? topic = Help.For(command);
-            if (topic is null) Console.Error.WriteLine($"kc: no help for '{command}'. See kc --help.");
-            else Console.WriteLine(topic);
+            if (topic is null)
+            {
+                Console.Error.WriteLine($"kc: no help for '{command}'. See kc --help.");
+            }
+            else
+            {
+                Console.WriteLine(topic);
+            }
+
             return topic is null ? ExitCode.Usage : ExitCode.Ok;
         }
         try
@@ -52,20 +62,36 @@ static class KcApp
         }
     }
 
-    static async Task<int> DispatchAsync(KitsunePaths paths, string[] args)
+    private static async Task<int> DispatchAsync(KitsunePaths paths, string[] args)
     {
-        if (args.Length == 0 || args[0].StartsWith("--")) return Ui.FullScreen.Run(paths, args);
-        if (args is ["run", ..]) return await Headless.RunCommand.RunAsync(paths, args[1..]);
-        if (args is ["status" or "read" or "stats" or "send" or "wait" or "pending" or "answer" or "agent" or "model" or "effort" or "cancel" or "end" or "events", ..] || args is ["sessions", ..] && args.Contains("--live"))
+        if (args.Length == 0 || args[0].StartsWith("--"))
+        {
+            return Ui.FullScreen.Run(paths, args);
+        }
+
+        if (args is ["run", ..])
+        {
+            return await Headless.RunCommand.RunAsync(paths, args[1..]);
+        }
+
+        if (args is ["status" or "read" or "stats" or "send" or "wait" or "pending" or "answer" or "agent" or "model" or "effort" or "cancel" or "end" or "events", ..] || (args is ["sessions", ..] && args.Contains("--live")))
+        {
             return await Commands.ControlCommands.RunAsync(paths, args);
+        }
+
         // Like the control commands, these write UTF-8 whatever the console's code page is, so the · between agent and model arrives as one character.
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
-        if (args is ["providers" or "models", ..]) return Commands.ProviderCommands.Run(paths, args);
-        if (args is ["sessions" or "projects" or "export" or "compact", ..]) return await Commands.SessionCommands.RunAsync(paths, args);
+        if (args is ["providers" or "models", ..])
+        {
+            return Commands.ProviderCommands.Run(paths, args);
+        }
+
+        if (args is ["sessions" or "projects" or "export" or "compact", ..])
+        {
+            return await Commands.SessionCommands.RunAsync(paths, args);
+        }
+
         Console.Error.WriteLine("kc: unknown command. See kc --help.");
         return ExitCode.Usage;
     }
-
-    public static string Version =>
-        typeof(KcApp).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
 }

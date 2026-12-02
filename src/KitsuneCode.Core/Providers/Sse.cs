@@ -2,9 +2,6 @@ using System.Runtime.CompilerServices;
 
 namespace KitsuneCode.Core.Providers;
 
-/// <summary>A server-sent event's joined <c>data:</c> lines.</summary>
-public sealed record SseEvent(string Data);
-
 public static class Sse
 {
     /// <summary>How long a stream may say nothing before it counts as dropped. Generous: a long prompt can take minutes to process before the first token.</summary>
@@ -25,21 +22,46 @@ public static class Sse
         {
             silence.CancelAfter(idle);
             string? line;
-            try { line = await reader.ReadLineAsync(silence.Token); }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw new IOException($"The server sent nothing for {idle.TotalSeconds:0.##} seconds."); }
-            if (line is null) yield break;
+            try
+            {
+                line = await reader.ReadLineAsync(silence.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new IOException($"The server sent nothing for {idle.TotalSeconds:0.##} seconds.");
+            }
+            if (line is null)
+            {
+                yield break;
+            }
+
             if (line.Length == 0)
             {
-                if (data.Count > 0) yield return new SseEvent(string.Join("\n", data));
+                if (data.Count > 0)
+                {
+                    yield return new SseEvent(string.Join("\n", data));
+                }
+
                 data.Clear();
                 continue;
             }
-            if (line.StartsWith(':')) continue;
+            if (line.StartsWith(':'))
+            {
+                continue;
+            }
+
             int colon = line.IndexOf(':');
             string field = colon < 0 ? line : line[..colon];
-            string value = colon < 0 ? "" : line[(colon + 1)..];
-            if (value.StartsWith(' ')) value = value[1..];
-            if (field == "data") data.Add(value);
+            string value = colon < 0 ? string.Empty : line[(colon + 1)..];
+            if (value.StartsWith(' '))
+            {
+                value = value[1..];
+            }
+
+            if (field == "data")
+            {
+                data.Add(value);
+            }
         }
     }
 }

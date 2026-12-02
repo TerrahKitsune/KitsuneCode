@@ -5,7 +5,7 @@ namespace KitsuneCode.Tests.Config;
 /// <summary>What <see cref="AgentStore"/> writes to an agent's file, and what it refuses.</summary>
 public class AgentStoreTests
 {
-    const string Build = """
+    private const string Build = """
         {
           "name": "build",
           "description": "Builds things",
@@ -14,10 +14,6 @@ public class AgentStoreTests
           "repeatLimit": 5
         }
         """;
-
-    static LoadedConfig Config(TempDir dir) => ConfigLoader.Load(new KitsunePaths(dir.Path));
-
-    static AgentConfig Load(TempDir dir) => Config(dir).Agent("build");
 
     [Fact]
     public void Setting_changing_and_removing_entries_loads_back()
@@ -31,13 +27,15 @@ public class AgentStoreTests
         AgentStore.SetTool(file, "mcp__files__*", Permission.Off);
         AgentStore.SetTool(file, "mcp__files__read", Permission.Deny);
 
-        Assert.Equal(new Dictionary<string, Permission>
-        {
-            ["bash"] = Permission.Allow,
-            ["mcp__files__*"] = Permission.Off,
-            ["write"] = Permission.Ask,
-            ["mcp__files__read"] = Permission.Deny,
-        }, Load(dir).Tools);
+        Assert.Equal(
+            new Dictionary<string, Permission>
+            {
+                ["bash"] = Permission.Allow,
+                ["mcp__files__*"] = Permission.Off,
+                ["write"] = Permission.Ask,
+                ["mcp__files__read"] = Permission.Deny,
+            },
+            Load(dir).Tools);
     }
 
     [Fact]
@@ -209,6 +207,7 @@ public class AgentStoreTests
         using var dir = new TempDir();
         dir.File("agents/build.json", """{ "name": "build" }""");
         var config = Config(dir);
+
         // Written after loading, as a file added since kc last read the config.
         dir.File("agents/stray.jsonc", "{ \"name\": \"other\" }");
         var before = Directory.GetFiles(dir.Combine("agents")).Order().ToList();
@@ -247,4 +246,8 @@ public class AgentStoreTests
         Assert.False(AgentStore.CopyLosesComments(file));
         Assert.Throws<FileNotFoundException>(() => AgentStore.Copy(config, "build", "copy", null));
     }
+
+    private static LoadedConfig Config(TempDir dir) => ConfigLoader.Load(new KitsunePaths(dir.Path));
+
+    private static AgentConfig Load(TempDir dir) => Config(dir).Agent("build");
 }

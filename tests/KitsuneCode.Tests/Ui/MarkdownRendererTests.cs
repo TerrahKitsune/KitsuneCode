@@ -5,7 +5,7 @@ namespace KitsuneCode.Tests.Ui;
 
 public class MarkdownRendererTests
 {
-    const string Example = """
+    private const string Example = """
         # Heading One
 
         ## Heading Two
@@ -38,10 +38,6 @@ public class MarkdownRendererTests
 
         The end.
         """;
-
-    static List<string> Text(string markdown, int width = 60) => [.. MarkdownRenderer.Render(markdown, width).Select(l => l.Text)];
-
-    static TextStyle StyleAt(StyledLine line, int column) => line.Spans.First(s => column >= s.Start && column < s.Start + s.Length).Attr.Style;
 
     [Fact]
     public void A_link_reference_definition_does_not_break_the_spans_of_the_text_after_it()
@@ -76,7 +72,7 @@ public class MarkdownRendererTests
     {
         var rows = Text("```\na\n\nb\n```");
 
-        Assert.Equal(["a", "", "b"], rows.Select(r => r.TrimEnd()).ToList());
+        Assert.Equal(["a", string.Empty, "b"], rows.Select(r => r.TrimEnd()).ToList());
     }
 
     [Fact]
@@ -191,4 +187,8 @@ public class MarkdownRendererTests
         Assert.Equal(["| a | b |"], Text("| a | b |"));
         Assert.Equal(["half **bold"], Text("half **bold"));
     }
+
+    private static List<string> Text(string markdown, int width = 60) => [.. MarkdownRenderer.Render(markdown, width).Select(l => l.Text)];
+
+    private static TextStyle StyleAt(StyledLine line, int column) => line.Spans.First(s => column >= s.Start && column < s.Start + s.Length).Attr.Style;
 }

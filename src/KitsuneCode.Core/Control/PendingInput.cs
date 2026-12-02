@@ -8,24 +8,6 @@ using ModelContextProtocol.Protocol;
 
 namespace KitsuneCode.Core.Control;
 
-/// <summary>One thing a session waits for the user to answer, as <c>kc pending</c> lists it.</summary>
-public sealed record PendingInfo(string Id, string Kind, JsonObject Details, DateTimeOffset Since)
-{
-    public const string Permission = "permission";
-    public const string Elicitation = "elicitation";
-    public const string Question = "question";
-
-    public JsonObject ToJson() => new()
-    {
-        ["id"] = Id, ["kind"] = Kind, ["since"] = Timestamps.Utc(Since),
-        ["details"] = Details.DeepClone(),
-    };
-
-    public static PendingInfo FromJson(JsonObject json) => new(
-        (string)json["id"]!, (string)json["kind"]!, json["details"]!.AsObject().DeepClone().AsObject(),
-        Timestamps.ParseUtc((string)json["since"]!));
-}
-
 /// <summary>
 /// What a session is waiting for the user to answer: permission requests, MCP elicitations and <c>question</c> calls.
 /// Each is listed with an id and can be answered through <see cref="Answer"/> as well as at the window's dialog; the
@@ -37,21 +19,13 @@ public sealed class PendingInput
     public const string WaitingForPermission = "waiting for permission";
     public const string WaitingForElicitation = "waiting for elicitation";
     public const string WaitingForAnswer = "waiting for an answer";
-    const int FinishedKept = 200;
+    private const int FinishedKept = 200;
 
-    readonly Lock _gate = new();
-    readonly List<Item> _open = [];
-    readonly HashSet<string> _finished = [];
-    readonly Queue<string> _finishedOrder = new();
-    int _next;
-
-    sealed class Item(PendingInfo info, Action<JsonObject> apply)
-    {
-        public PendingInfo Info { get; } = info;
-        public Action<JsonObject> Apply { get; } = apply;
-        int _claimed;
-        public bool Claim() => Interlocked.Exchange(ref _claimed, 1) == 0;
-    }
+    private readonly Lock _gate = new();
+    private readonly List<Item> _open = [];
+    private readonly HashSet<string> _finished = [];
+    private readonly Queue<string> _finishedOrder = new();
+    private int _next;
 
     /// <summary>What the oldest open request makes the session wait for, or null when nothing waits.</summary>
     public string? Waiting
@@ -60,19 +34,17 @@ public sealed class PendingInput
         {
             lock (_gate)
             {
-                return _open.Count == 0 ? null : _open[0].Info.Kind switch
-                {
-                    PendingInfo.Permission => WaitingForPermission,
-                    PendingInfo.Elicitation => WaitingForElicitation,
-                    _ => WaitingForAnswer,
-                };
+                return _open.Count == 0 ? null : _open[0].Info.Kind switch { PendingInfo.Permission => WaitingForPermission, PendingInfo.Elicitation => WaitingForElicitation, _ => WaitingForAnswer, };
             }
         }
     }
 
     public IReadOnlyList<PendingInfo> List()
     {
-        lock (_gate) return [.. _open.Select(i => i.Info)];
+        lock (_gate)
+        {
+            return [.. _open.Select(i => i.Info)];
+        }
     }
 
     /// <summary>Answers an open request. Throws <see cref="SessionException"/> for an unknown id, an id already answered, or an answer that doesn't fit.</summary>
@@ -83,12 +55,21 @@ public sealed class PendingInput
         {
             item = _open.FirstOrDefault(i => i.Info.Id == id);
             if (item is null)
+            {
                 throw new SessionException(_finished.Contains(id) ? $"{id} was already answered." : $"No pending input {id}.");
+            }
         }
         item.Apply(answer);
     }
 
-    Item Open(string kind, JsonObject details, Action<JsonObject> apply)
+    // ---- wrapping the ways of asking
+    public IPermissionPrompt WrapPermission(IPermissionPrompt? window) => new PermissionAsk(this, window);
+
+    public IElicitationHandler WrapElicitation(IElicitationHandler? window) => new ElicitationAsk(this, window);
+
+    public IQuestionAsker WrapQuestions(IQuestionAsker? window) => new QuestionAsk(this, window);
+
+    private Item Open(string kind, JsonObject details, Action<JsonObject> apply)
     {
         lock (_gate)
         {
@@ -98,14 +79,21 @@ public sealed class PendingInput
         }
     }
 
-    void Close(Item item)
+    private void Close(Item item)
     {
         lock (_gate)
         {
-            if (!_open.Remove(item)) return;
+            if (!_open.Remove(item))
+            {
+                return;
+            }
+
             _finished.Add(item.Info.Id);
             _finishedOrder.Enqueue(item.Info.Id);
-            if (_finishedOrder.Count > FinishedKept) _finished.Remove(_finishedOrder.Dequeue());
+            if (_finishedOrder.Count > FinishedKept)
+            {
+                _finished.Remove(_finishedOrder.Dequeue());
+            }
         }
     }
 
@@ -114,14 +102,18 @@ public sealed class PendingInput
     /// window) or from <see cref="Answer"/>, whichever comes first. When the answer comes from outside, the window's
     /// ask is cancelled so its dialog closes. A cancelled run ends the request with <paramref name="onCancel"/>.
     /// </summary>
-    async Task<T> AskAsync<T>(string kind, JsonObject details, Func<CancellationToken, Task<T>>? window, Func<JsonObject, T> parse, T onCancel, CancellationToken cancellationToken)
+    private async Task<T> AskAsync<T>(string kind, JsonObject details, Func<CancellationToken, Task<T>>? window, Func<JsonObject, T> parse, T onCancel, CancellationToken cancellationToken)
     {
         var remote = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         Item? item = null;
         item = Open(kind, details, answer =>
         {
             var value = parse(answer);
-            if (!item!.Claim()) throw new SessionException($"{item.Info.Id} was already answered.");
+            if (!item!.Claim())
+            {
+                throw new SessionException($"{item.Info.Id} was already answered.");
+            }
+
             Close(item);
             remote.TrySetResult(value);
         });
@@ -138,24 +130,34 @@ public sealed class PendingInput
                 return await remote.Task;
             }
             if (first == asked)
+            {
                 return item.Claim() ? await asked : await remote.Task;
+            }
+
             item.Claim();
             return onCancel;
         }
         finally
         {
             Close(item);
-            if (asked is not null) _ = asked.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+            if (asked is not null)
+            {
+                _ = asked.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+            }
         }
     }
 
-    // ---- wrapping the ways of asking
+    private sealed class Item(PendingInfo info, Action<JsonObject> apply)
+    {
+        private int _claimed;
 
-    public IPermissionPrompt WrapPermission(IPermissionPrompt? window) => new PermissionAsk(this, window);
-    public IElicitationHandler WrapElicitation(IElicitationHandler? window) => new ElicitationAsk(this, window);
-    public IQuestionAsker WrapQuestions(IQuestionAsker? window) => new QuestionAsk(this, window);
+        public PendingInfo Info { get; } = info;
+        public Action<JsonObject> Apply { get; } = apply;
 
-    sealed class PermissionAsk(PendingInput owner, IPermissionPrompt? window) : IPermissionPrompt
+        public bool Claim() => Interlocked.Exchange(ref _claimed, 1) == 0;
+    }
+
+    private sealed class PermissionAsk(PendingInput owner, IPermissionPrompt? window) : IPermissionPrompt
     {
         public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
         {
@@ -167,14 +169,20 @@ public sealed class PendingInput
                 ["input"] = request.Input.ValueKind == JsonValueKind.Undefined ? null : JsonNode.Parse(request.Input.GetRawText()),
                 ["repeatedCalls"] = request.RepeatedCalls,
             };
+
             // Nothing to remember (a repeated call, a write in .git): there is no such thing as always.
             bool nothingToRemember = request.RepeatedCalls is not null || request.Remembers is null;
-            return owner.AskAsync(PendingInfo.Permission, details, window is null ? null : ct => window.AskAsync(request, ct),
-                answer => PendingAnswers.ParsePermission(answer, nothingToRemember), PermissionAnswer.Deny, cancellationToken);
+            return owner.AskAsync(
+                PendingInfo.Permission,
+                details,
+                window is null ? null : ct => window.AskAsync(request, ct),
+                answer => PendingAnswers.ParsePermission(answer, nothingToRemember),
+                PermissionAnswer.Deny,
+                cancellationToken);
         }
     }
 
-    sealed class ElicitationAsk(PendingInput owner, IElicitationHandler? window) : IElicitationHandler
+    private sealed class ElicitationAsk(PendingInput owner, IElicitationHandler? window) : IElicitationHandler
     {
         public async ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken)
         {
@@ -183,27 +191,37 @@ public sealed class PendingInput
                 ["server"] = server, ["message"] = request.Message,
                 ["schema"] = JsonSerializer.SerializeToNode(request.RequestedSchema),
             };
-            return await owner.AskAsync(PendingInfo.Elicitation, details,
+            return await owner.AskAsync(
+                PendingInfo.Elicitation,
+                details,
                 window is null ? null : async ct => await window.ElicitAsync(server, request, ct),
-                PendingAnswers.ParseElicitation, new ElicitResult { Action = "cancel" }, cancellationToken);
+                PendingAnswers.ParseElicitation,
+                new ElicitResult { Action = "cancel" },
+                cancellationToken);
         }
     }
 
-    sealed class QuestionAsk(PendingInput owner, IQuestionAsker? window) : IQuestionAsker
+    private sealed class QuestionAsk(PendingInput owner, IQuestionAsker? window) : IQuestionAsker
     {
         public Task<IReadOnlyList<QuestionAnswer>?> AskAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken)
         {
             var details = new JsonObject
             {
-                ["questions"] = new JsonArray([.. questions.Select(q => (JsonNode)new JsonObject
+                ["questions"] = new JsonArray([
+                    .. questions.Select(q => (JsonNode)new JsonObject
                 {
                     ["question"] = q.Text, ["header"] = q.Header, ["multiSelect"] = q.MultiSelect,
                     ["options"] = new JsonArray([.. q.Options.Select(o => (JsonNode)new JsonObject { ["label"] = o.Label, ["description"] = o.Description })]),
-                })]),
+                })
+                ]),
             };
-            return owner.AskAsync<IReadOnlyList<QuestionAnswer>?>(PendingInfo.Question, details,
+            return owner.AskAsync<IReadOnlyList<QuestionAnswer>?>(
+                PendingInfo.Question,
+                details,
                 window is null ? null : ct => window.AskAsync(questions, ct),
-                answer => PendingAnswers.ParseQuestion(questions, answer), null, cancellationToken);
+                answer => PendingAnswers.ParseQuestion(questions, answer),
+                null,
+                cancellationToken);
         }
     }
 }

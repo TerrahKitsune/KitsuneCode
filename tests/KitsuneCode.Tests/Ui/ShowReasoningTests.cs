@@ -8,9 +8,7 @@ namespace KitsuneCode.Tests.Ui;
 /// <summary>An agent's <c>showReasoning</c>: the latest reasoning block is the open one.</summary>
 public class ShowReasoningTests
 {
-    static readonly JsonElement NoInput = JsonDocument.Parse("{}").RootElement;
-
-    static List<Block> Reasoning(List<Block> blocks) => [.. blocks.Where(b => b.Kind == BlockKind.Reasoning)];
+    private static readonly JsonElement NoInput = JsonDocument.Parse("{}").RootElement;
 
     [Fact]
     public void A_new_reasoning_block_starts_open_and_closes_the_earlier_ones()
@@ -24,7 +22,7 @@ public class ShowReasoningTests
         Assert.Equal("first thought", Reasoning(blocks).Single().Body.ToString());
 
         builder.Apply(new ToolStarted("c1", "press", NoInput));
-        builder.Apply(new ToolFinished("c1", "press", "ok", "", false, 1));
+        builder.Apply(new ToolFinished("c1", "press", "ok", string.Empty, false, 1));
         Assert.True(Reasoning(blocks).Single().Expanded); // still the latest reasoning
         Assert.False(blocks.Single(b => b.Kind == BlockKind.Tool).Expanded);
 
@@ -58,4 +56,6 @@ public class ShowReasoningTests
         Assert.True(loaded.Agents["shown"].ShowReasoning);
         Assert.False(loaded.Agents["plain"].ShowReasoning);
     }
+
+    private static List<Block> Reasoning(List<Block> blocks) => [.. blocks.Where(b => b.Kind == BlockKind.Reasoning)];
 }

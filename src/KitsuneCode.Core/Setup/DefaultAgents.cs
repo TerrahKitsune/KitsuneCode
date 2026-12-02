@@ -49,6 +49,8 @@ public static class DefaultAgents
         - Be concise.
         """;
 
+    private static readonly JsonSerializerOptions Relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     /// <param name="skillsDir">The skills folder to name; the user's default one when null.</param>
     public static string BuildJson(string? skillsDir = null) => $$"""
         {
@@ -98,7 +100,5 @@ public static class DefaultAgents
 
         """;
 
-    static readonly JsonSerializerOptions Relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
-    static string Quote(string text) => JsonSerializer.Serialize(text.ReplaceLineEndings("\n"), Relaxed);
+    private static string Quote(string text) => JsonSerializer.Serialize(text.ReplaceLineEndings("\n"), Relaxed);
 }

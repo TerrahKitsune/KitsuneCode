@@ -6,15 +6,6 @@ namespace KitsuneCode.Tests.Agent;
 
 public class EnvironmentBlockTests
 {
-    static void Git(string folder, params string[] args)
-    {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in args) start.ArgumentList.Add(arg);
-        using var process = Process.Start(start)!;
-        process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-    }
-
     [Fact]
     public void A_git_that_takes_too_long_is_not_reported_as_missing()
     {
@@ -107,14 +98,6 @@ public class EnvironmentBlockTests
         Assert.Contains("\nModel: You are Qwen 3.8 27B, running on llama.cpp.\nGit: ", h.Provider.Requests[0].SystemPrompt);
         Assert.Contains("\nModel: You are Claude Opus 5.5, running on Anthropic.\nGit: ", h.Provider.Requests[1].SystemPrompt);
         Assert.DoesNotContain("Qwen", h.Provider.Requests[1].SystemPrompt);
-    }
-
-    static SessionHarness Unnamed(string? loadedModel, bool lookupFails = false)
-    {
-        var h = new SessionHarness(paths => SessionHarness.AddModel(paths, "other", """{ "id": "other" }"""));
-        h.Provider.LoadedModel = loadedModel;
-        h.Provider.LookupFails = lookupFails;
-        return h;
     }
 
     [Fact]
@@ -218,5 +201,26 @@ public class EnvironmentBlockTests
             await quiet.RunAsync("x", CancellationToken.None);
             Assert.Equal("p", h.Provider.Requests[1].SystemPrompt);
         }
+    }
+
+    private static void Git(string folder, params string[] args)
+    {
+        var start = new ProcessStartInfo("git") { WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var arg in args)
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        using var process = Process.Start(start)!;
+        process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+    }
+
+    private static SessionHarness Unnamed(string? loadedModel, bool lookupFails = false)
+    {
+        var h = new SessionHarness(paths => SessionHarness.AddModel(paths, "other", """{ "id": "other" }"""));
+        h.Provider.LoadedModel = loadedModel;
+        h.Provider.LookupFails = lookupFails;
+        return h;
     }
 }

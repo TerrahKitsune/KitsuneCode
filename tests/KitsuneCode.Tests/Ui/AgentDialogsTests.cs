@@ -16,9 +16,7 @@ namespace KitsuneCode.Tests.Ui;
 [Collection("ui")]
 public class AgentDialogsTests
 {
-    static Dictionary<string, Permission> Tools(string json) => JsonSerializer.Deserialize<Dictionary<string, Permission>>(json, ConfigLoader.JsonOptions)!;
-
-    static readonly (string, IReadOnlyList<string>)[] FilesServer = [("files", ["mcp__files__read", "mcp__files__write", "mcp__files__list_dir"])];
+    private static readonly (string, IReadOnlyList<string>)[] FilesServer = [("files", ["mcp__files__read", "mcp__files__write", "mcp__files__list_dir"])];
 
     [Fact]
     public void The_rows_are_the_built_in_group_then_each_server_with_its_tools_then_the_hand_written_patterns_with_effective_values()
@@ -31,23 +29,24 @@ public class AgentDialogsTests
         var rows = AgentDialogs.Rows(tools, ["read", "bash", "glob"], [.. FilesServer, ("web", ["mcp__web__fetch"]), ("idle", [])]);
 
         Assert.Equal(
-        [
-            new(ToolRowKind.Heading, "Built-in"),
-            new(ToolRowKind.BuiltIn, "read", "allow", "read"),
-            new(ToolRowKind.BuiltIn, "bash", "ask", "bash"),
-            new(ToolRowKind.BuiltIn, "glob", "ask", "glob"),
-            new(ToolRowKind.Server, "files", "ask", "mcp__files__*"),
-            new(ToolRowKind.McpTool, "mcp__files__read", "inherit (ask, mcp__files__*)", "mcp__files__read"),
-            new(ToolRowKind.McpTool, "mcp__files__write", "deny", "mcp__files__write"),
-            new(ToolRowKind.McpTool, "mcp__files__list_dir", "inherit (allow, mcp__files__list_*)", "mcp__files__list_dir"),
-            new(ToolRowKind.Server, "web", "inherit (deny, mcp__*)", "mcp__web__*"),
-            new(ToolRowKind.McpTool, "mcp__web__fetch", "inherit (deny, mcp__*)", "mcp__web__fetch"),
-            new(ToolRowKind.Server, "idle", "inherit (deny, mcp__*)", "mcp__idle__*"),
-            new(ToolRowKind.Heading, "Hand-written patterns (edit the file to change them)"),
-            new(ToolRowKind.Pattern, "mcp__files__list_*", "allow", "mcp__files__list_*"),
-            new(ToolRowKind.Pattern, "mcp__*", "deny", "mcp__*"),
-            new(ToolRowKind.Pattern, "*", "ask", "*"),
-        ], rows);
+            [
+                new(ToolRowKind.Heading, "Built-in"),
+                new(ToolRowKind.BuiltIn, "read", "allow", "read"),
+                new(ToolRowKind.BuiltIn, "bash", "ask", "bash"),
+                new(ToolRowKind.BuiltIn, "glob", "ask", "glob"),
+                new(ToolRowKind.Server, "files", "ask", "mcp__files__*"),
+                new(ToolRowKind.McpTool, "mcp__files__read", "inherit (ask, mcp__files__*)", "mcp__files__read"),
+                new(ToolRowKind.McpTool, "mcp__files__write", "deny", "mcp__files__write"),
+                new(ToolRowKind.McpTool, "mcp__files__list_dir", "inherit (allow, mcp__files__list_*)", "mcp__files__list_dir"),
+                new(ToolRowKind.Server, "web", "inherit (deny, mcp__*)", "mcp__web__*"),
+                new(ToolRowKind.McpTool, "mcp__web__fetch", "inherit (deny, mcp__*)", "mcp__web__fetch"),
+                new(ToolRowKind.Server, "idle", "inherit (deny, mcp__*)", "mcp__idle__*"),
+                new(ToolRowKind.Heading, "Hand-written patterns (edit the file to change them)"),
+                new(ToolRowKind.Pattern, "mcp__files__list_*", "allow", "mcp__files__list_*"),
+                new(ToolRowKind.Pattern, "mcp__*", "deny", "mcp__*"),
+                new(ToolRowKind.Pattern, "*", "ask", "*"),
+            ],
+            rows);
     }
 
     [Fact]
@@ -70,6 +69,7 @@ public class AgentDialogsTests
         Assert.Equal(value, AgentDialogs.Rows(Tools(tools), [], FilesServer).Single(r => r.Kind == ToolRowKind.Server).Value);
 
     [Theory]
+
     // built-in tools: allow, ask, deny (removes the entry); off and inherit do nothing
     [InlineData("{}", "BuiltIn", "read", "allow", "read", "allow")]
     [InlineData("""{ "read": "allow" }""", "BuiltIn", "read", "ask", "read", "ask")]
@@ -78,24 +78,27 @@ public class AgentDialogsTests
     [InlineData("""{ "read": "allow", "*": "deny" }""", "BuiltIn", "read", "deny", "read", null)]
     [InlineData("""{ "read": "allow" }""", "BuiltIn", "read", "off", null, null)]
     [InlineData("""{ "read": "allow" }""", "BuiltIn", "read", "inherit", null, null)]
+
     // servers: allow, ask, deny (written) and off; inherit does nothing
     [InlineData("{}", "Server", "mcp__files__*", "allow", "mcp__files__*", "allow")]
     [InlineData("{}", "Server", "mcp__files__*", "ask", "mcp__files__*", "ask")]
     [InlineData("""{ "mcp__files__*": "allow" }""", "Server", "mcp__files__*", "deny", "mcp__files__*", "deny")]
     [InlineData("""{ "mcp__files__*": "allow" }""", "Server", "mcp__files__*", "off", "mcp__files__*", "off")]
     [InlineData("""{ "mcp__files__*": "allow" }""", "Server", "mcp__files__*", "inherit", null, null)]
+
     // MCP tools: allow, ask, deny (written) and inherit (removes the entry); off does nothing
     [InlineData("""{ "mcp__files__*": "allow" }""", "McpTool", "mcp__files__read", "deny", "mcp__files__read", "deny")]
     [InlineData("{}", "McpTool", "mcp__files__read", "ask", "mcp__files__read", "ask")]
     [InlineData("""{ "mcp__files__read": "ask" }""", "McpTool", "mcp__files__read", "allow", "mcp__files__read", "allow")]
     [InlineData("""{ "mcp__files__read": "ask" }""", "McpTool", "mcp__files__read", "inherit", "mcp__files__read", null)]
     [InlineData("""{ "mcp__files__read": "ask" }""", "McpTool", "mcp__files__read", "off", null, null)]
+
     // headings and patterns are read-only
     [InlineData("""{ "mcp__*": "allow" }""", "Pattern", "mcp__*", "deny", null, null)]
     [InlineData("{}", "Heading", "", "allow", null, null)]
     public void Each_key_writes_its_value_to_the_rows_key_and_a_key_that_does_not_apply_writes_nothing(string tools, string kind, string key, string action, string? writtenKey, string? writtenValue)
     {
-        var write = AgentDialogs.Write(new ToolRow(Enum.Parse<ToolRowKind>(kind), key, "", key), action, Tools(tools));
+        var write = AgentDialogs.Write(new ToolRow(Enum.Parse<ToolRowKind>(kind), key, string.Empty, key), action, Tools(tools));
 
         Assert.Equal(writtenKey is null ? null : (writtenKey, writtenValue is null ? null : JsonSerializer.Deserialize<Permission>($"\"{writtenValue}\"", ConfigLoader.JsonOptions)), write);
     }
@@ -106,7 +109,7 @@ public class AgentDialogsTests
     [InlineData("""{ "mcp__files__*": "off" }""", "Server", "mcp__files__*", "off")]
     [InlineData("{}", "McpTool", "mcp__files__read", "inherit")]
     public void A_key_that_would_leave_the_file_as_it_is_writes_nothing(string tools, string kind, string key, string action) =>
-        Assert.Null(AgentDialogs.Write(new ToolRow(Enum.Parse<ToolRowKind>(kind), key, "", key), action, Tools(tools)));
+        Assert.Null(AgentDialogs.Write(new ToolRow(Enum.Parse<ToolRowKind>(kind), key, string.Empty, key), action, Tools(tools)));
 
     [Fact]
     public void Reloading_the_config_reads_an_agent_loaded_by_path_again_instead_of_dropping_it()
@@ -124,36 +127,6 @@ public class AgentDialogsTests
 
         Assert.Equal(Permission.Ask, host.Config.Agent("mine").Tools["grep"]);
         Assert.Contains("build", host.Config.Agents.Keys);
-    }
-
-    // A dialog the menu opens runs inside the call that delivered its keys, so the test runs as steps on the UI thread, as McpDialogsTests does.
-    static void Press(IApplication app, params Key[] keys) =>
-        app.AddTimeout(TimeSpan.FromMilliseconds(1), () => { foreach (var key in keys) app.InjectKey(key); return false; });
-
-    static Dialog? Top(IApplication app) => app.TopRunnableView as Dialog;
-
-    static IReadOnlyList<string> Rows(IApplication app) =>
-        Top(app)?.SubViews.OfType<ListView>().FirstOrDefault()?.Source?.ToList().Cast<object>().Select(r => r.ToString()!).ToList() ?? [];
-
-    static void RunSteps(IApplication app, (Func<bool> When, Action Then)[] steps)
-    {
-        Exception? failure = null;
-        int next = 0, ticks = 0;
-        app.AddTimeout(TimeSpan.FromMilliseconds(50), () =>
-        {
-            try
-            {
-                if (++ticks > 400) throw new TimeoutException($"step {next + 1} never came about; on screen: {Top(app)?.Title} {string.Join(" | ", Rows(app))}");
-                if (next < steps.Length && steps[next].When()) steps[next++].Then();
-                if (next < steps.Length || Top(app) is not null) return true;
-            }
-            catch (Exception e) { failure = e; }
-            app.AddTimeout(TimeSpan.FromMilliseconds(20), () => { if (Top(app) is { } open) { open.RequestStop(); return true; } app.RequestStop(); return false; });
-            return false;
-        });
-        using var window = new Window();
-        app.Run(window);
-        if (failure is not null) throw new Xunit.Sdk.XunitException("UI steps failed: " + failure);
     }
 
     [Fact]
@@ -178,7 +151,11 @@ public class AgentDialogsTests
         int sessionAgent = -1, mine = -1;
         RunSteps(app,
         [
-            (() => true, () => app.AddTimeout(TimeSpan.FromMilliseconds(1), () => { picked = dialogs.Menu(); return false; })),
+            (() => true, () => app.AddTimeout(TimeSpan.FromMilliseconds(1), () =>
+            {
+                picked = dialogs.Menu();
+                return false;
+            })),
             (() => Top(app)?.Title == "Agent" && Rows(app).Count > 0, () =>
             {
                 var rows = Rows(app);
@@ -203,45 +180,16 @@ public class AgentDialogsTests
                 Assert.Equal(0, applied);
                 Press(app, Key.Esc);
             }),
-            (() => Top(app)?.Title == "Agent", () => { Assert.Equal(1, applied); Press(app, Key.Esc); }),
+            (() => Top(app)?.Title == "Agent", () =>
+            {
+                Assert.Equal(1, applied);
+                Press(app, Key.Esc);
+            }),
         ]);
 
         Assert.Null(picked);
         Assert.Contains("\"glob\": \"ask\"", File.ReadAllText(file));
     }
-
-    static TextField? Field(IApplication app) => Top(app)?.SubViews.OfType<TextField>().FirstOrDefault();
-
-    static int SelectedRow(IApplication app) => Top(app)?.SubViews.OfType<ListView>().FirstOrDefault()?.SelectedItem ?? -1;
-
-    /// <summary>Types over the open text field's prefilled text and presses Enter, once the field has the focus (and <paramref name="after"/> holds).</summary>
-    static (Func<bool>, Action) Enter(IApplication app, string title, string text, Action<string>? check = null, Func<bool>? after = null) =>
-        (() => Top(app)?.Title == title && Field(app) is { HasFocus: true } && (after?.Invoke() ?? true), () =>
-        {
-            check?.Invoke(Field(app)!.Text);
-            Field(app)!.Text = text;
-            Press(app, Key.Enter);
-        });
-
-    static (AgentDialogs Dialogs, IApplication App, List<string> Said, Func<LoadedConfig> Config) Menu(SessionHarness h, AgentSession session)
-    {
-        var config = h.Services().Config;
-        var said = new List<string>();
-        IApplication app = Application.Create();
-        app.Init(null);
-        var dialogs = new AgentDialogs(app, () => config, session, said.Add, () => config = ConfigLoader.Load(h.Paths), () => { });
-        return (dialogs, app, said, () => config);
-    }
-
-    static (Func<bool>, Action) OpenMenu(IApplication app, AgentDialogs dialogs) =>
-        (() => true, () => app.AddTimeout(TimeSpan.FromMilliseconds(1), () => { dialogs.Menu(); return false; }));
-
-    static (Func<bool>, Action) CopyRow(IApplication app, string agent) =>
-        (() => Top(app)?.Title == "Agent" && Rows(app).Count > 0, () =>
-        {
-            int row = Rows(app).ToList().FindIndex(r => r.StartsWith(agent + " "));
-            Press(app, [.. Enumerable.Repeat(Key.CursorUp, Rows(app).Count), .. Enumerable.Repeat(Key.CursorDown, row), new Key('c')]);
-        });
 
     [Fact]
     public void C_copies_the_agent_with_a_name_and_a_random_colour_then_opens_its_tools_and_returns_to_the_list_on_it()
@@ -294,19 +242,29 @@ public class AgentDialogsTests
             OpenMenu(app, dialogs),
             CopyRow(app, "build"),
             Enter(app, "New agent", "Plan"),
-            Enter(app, "New agent", "mine", typed =>
-            {
-                Assert.Equal("Plan", typed);
-                Assert.Equal(["There is an agent named 'plan' already."], said);
-            }, after: () => said.Count == 1),
+            Enter(
+                app,
+                "New agent",
+                "mine",
+                typed =>
+                {
+                    Assert.Equal("Plan", typed);
+                    Assert.Equal(["There is an agent named 'plan' already."], said);
+                },
+                after: () => said.Count == 1),
             (() => Top(app)?.Title == "Colour of mine", () =>
                 Press(app, [.. Enumerable.Repeat(Key.CursorDown, Rows(app).ToList().IndexOf("Type a hex…")), Key.Enter])),
             Enter(app, "Colour of mine", "#12345", prefilled => Assert.Equal("#", prefilled)),
-            Enter(app, "Colour of mine", "#123456", typed =>
-            {
-                Assert.Equal("#12345", typed);
-                Assert.Equal("'#12345' is not a colour: it must be hex, like \"#5fafff\".", said[^1]);
-            }, after: () => said.Count == 2),
+            Enter(
+                app,
+                "Colour of mine",
+                "#123456",
+                typed =>
+                {
+                    Assert.Equal("#12345", typed);
+                    Assert.Equal("'#12345' is not a colour: it must be hex, like \"#5fafff\".", said[^1]);
+                },
+                after: () => said.Count == 2),
             (() => Top(app)?.Title == "Tools of mine", () => Press(app, Key.Esc)),
             (() => Top(app)?.Title == "Agent", () => Press(app, Key.Esc)),
         ]);
@@ -337,4 +295,106 @@ public class AgentDialogsTests
         Assert.Empty(said);
         Assert.Equal(before, Directory.GetFiles(h.Paths.AgentsDir).Order());
     }
+
+    private static Dictionary<string, Permission> Tools(string json) => JsonSerializer.Deserialize<Dictionary<string, Permission>>(json, ConfigLoader.JsonOptions)!;
+
+    // A dialog the menu opens runs inside the call that delivered its keys, so the test runs as steps on the UI thread, as McpDialogsTests does.
+    private static void Press(IApplication app, params Key[] keys) =>
+        app.AddTimeout(TimeSpan.FromMilliseconds(1), () =>
+        {
+            foreach (var key in keys)
+            {
+                app.InjectKey(key);
+            }
+            return false;
+        });
+
+    private static Dialog? Top(IApplication app) => app.TopRunnableView as Dialog;
+
+    private static IReadOnlyList<string> Rows(IApplication app) =>
+        Top(app)?.SubViews.OfType<ListView>().FirstOrDefault()?.Source?.ToList().Cast<object>().Select(r => r.ToString()!).ToList() ?? [];
+
+    private static void RunSteps(IApplication app, (Func<bool> When, Action Then)[] steps)
+    {
+        Exception? failure = null;
+        int next = 0, ticks = 0;
+        app.AddTimeout(TimeSpan.FromMilliseconds(50), () =>
+        {
+            try
+            {
+                if (++ticks > 400)
+                {
+                    throw new TimeoutException($"step {next + 1} never came about; on screen: {Top(app)?.Title} {string.Join(" | ", Rows(app))}");
+                }
+
+                if (next < steps.Length && steps[next].When())
+                {
+                    steps[next++].Then();
+                }
+
+                if (next < steps.Length || Top(app) is not null)
+                {
+                    return true;
+                }
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+            app.AddTimeout(TimeSpan.FromMilliseconds(20), () =>
+            {
+                if (Top(app) is { } open)
+                {
+                    open.RequestStop();
+                    return true;
+                }
+                app.RequestStop();
+                return false;
+            });
+            return false;
+        });
+        using var window = new Window();
+        app.Run(window);
+        if (failure is not null)
+        {
+            throw new Xunit.Sdk.XunitException("UI steps failed: " + failure);
+        }
+    }
+
+    private static TextField? Field(IApplication app) => Top(app)?.SubViews.OfType<TextField>().FirstOrDefault();
+
+    private static int SelectedRow(IApplication app) => Top(app)?.SubViews.OfType<ListView>().FirstOrDefault()?.SelectedItem ?? -1;
+
+    /// <summary>Types over the open text field's prefilled text and presses Enter, once the field has the focus (and <paramref name="after"/> holds).</summary>
+    private static (Func<bool> When, Action Then) Enter(IApplication app, string title, string text, Action<string>? check = null, Func<bool>? after = null) =>
+        (() => Top(app)?.Title == title && Field(app) is { HasFocus: true } && (after?.Invoke() ?? true), () =>
+        {
+            check?.Invoke(Field(app)!.Text);
+            Field(app)!.Text = text;
+            Press(app, Key.Enter);
+        });
+
+    private static (AgentDialogs Dialogs, IApplication App, List<string> Said, Func<LoadedConfig> Config) Menu(SessionHarness h, AgentSession session)
+    {
+        var config = h.Services().Config;
+        var said = new List<string>();
+        IApplication app = Application.Create();
+        app.Init(null);
+        var dialogs = new AgentDialogs(app, () => config, session, said.Add, () => config = ConfigLoader.Load(h.Paths), () => { });
+        return (dialogs, app, said, () => config);
+    }
+
+    private static (Func<bool> When, Action Then) OpenMenu(IApplication app, AgentDialogs dialogs) =>
+        (() => true, () => app.AddTimeout(TimeSpan.FromMilliseconds(1), () =>
+        {
+            dialogs.Menu();
+            return false;
+        }));
+
+    private static (Func<bool> When, Action Then) CopyRow(IApplication app, string agent) =>
+        (() => Top(app)?.Title == "Agent" && Rows(app).Count > 0, () =>
+        {
+            int row = Rows(app).ToList().FindIndex(r => r.StartsWith(agent + " "));
+            Press(app, [.. Enumerable.Repeat(Key.CursorUp, Rows(app).Count), .. Enumerable.Repeat(Key.CursorDown, row), new Key('c')]);
+        });
 }

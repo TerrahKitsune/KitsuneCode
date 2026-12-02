@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
-using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Tools;
 using KitsuneCode.Core.Tools.Sessions;
 using KitsuneCode.Tests.Agent;
 
@@ -13,15 +13,11 @@ namespace KitsuneCode.Tests.Providers;
 /// <summary>The <c>single</c> provider type: one server, and the one model it has loaded.</summary>
 public class SingleProviderTests
 {
-    static CancellationToken Token => TestContext.Current.CancellationToken;
+    private const string Single = """{ "connection": { "type": "single", "baseUrl": "http://127.0.0.1:1/v1" } }""";
 
-    const string Single = """{ "connection": { "type": "single", "baseUrl": "http://127.0.0.1:1/v1" } }""";
-
-    static SessionHarness Harness(string? baseUrl = null) =>
-        new(paths => SessionHarness.EditLlama(paths, _ => baseUrl is null ? Single : Single.Replace("http://127.0.0.1:1/v1", baseUrl)));
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     // ---- the file
-
     [Fact]
     public void A_single_provider_file_with_a_models_table_does_not_load()
     {
@@ -73,25 +69,6 @@ public class SingleProviderTests
         Assert.Same(app.ServerModels["llama"], app.Find("llama/local"));
     }
 
-    // ---- the probe
-
-    static OpenAIProvider Server(FakeHttp http) =>
-        new("llama", new ProviderConfig { Type = ProviderType.Single, BaseUrl = "http://127.0.0.1:9931/v1" }, http.Client());
-
-    static async Task<ModelConfig> ProbeAsync(FakeHttp http)
-    {
-        var app = new AppConfig { Providers = { ["llama"] = new ProviderConfig { Type = ProviderType.Single, BaseUrl = "http://127.0.0.1:9931/v1" } } };
-        var server = Server(http);
-        var model = await SingleModel.ProbeAsync(app, new OneProvider(server), "llama", Token);
-        Assert.Same(model, app.ServerModels["llama"]);
-        return model;
-    }
-
-    sealed class OneProvider(IChatProvider provider) : IProviderFactory
-    {
-        public IChatProvider For(string providerName) => provider;
-    }
-
     [Theory]
     [InlineData("qwen3.8", "qwen3.8")]
     [InlineData("C:\\AI\\models\\Qwen3-8B-Q4_K_M.gguf", "Qwen3-8B-Q4_K_M")]
@@ -100,7 +77,7 @@ public class SingleProviderTests
     {
         var http = new FakeHttp()
             .Respond(HttpStatusCode.OK, new JsonObject { ["data"] = new JsonArray(new JsonObject { ["id"] = listed }, new JsonObject { ["id"] = "second" }) }.ToJsonString())
-            .Respond(HttpStatusCode.NotFound, "");
+            .Respond(HttpStatusCode.NotFound, string.Empty);
 
         var model = await ProbeAsync(http);
 
@@ -168,7 +145,6 @@ public class SingleProviderTests
     }
 
     // ---- the session
-
     [Fact]
     public async Task A_stale_name_resolves_to_the_loaded_model_and_the_request_carries_what_the_server_reported()
     {
@@ -224,10 +200,6 @@ public class SingleProviderTests
         Assert.Equal("- llama/qwen3.8: provider llama; context 65536; no effort levels\n", lines);
     }
 
-    // ---- the session follows the server
-
-    static string[] Notices(SessionHarness h) => [.. h.Sink.Of<Notice>().Select(n => n.Message)];
-
     [Fact]
     public async Task A_model_loaded_between_turns_is_taken_told_once_and_stored_under_its_name()
     {
@@ -250,8 +222,10 @@ public class SingleProviderTests
         await session.RunAsync("and again", Token);
 
         var notice = Assert.Single(Notices(h), n => n.StartsWith("The server of llama"));
-        Assert.Equal("The server of llama now has llama/gemma loaded (was llama/qwen3.8). The conversation holds images and llama/gemma does not take them; they are sent as placeholders. " +
-            "The reasoning level 'high' is not one llama/gemma offers (low); none is sent, so the server's default applies.", notice);
+        Assert.Equal(
+            "The server of llama now has llama/gemma loaded (was llama/qwen3.8). The conversation holds images and llama/gemma does not take them; they are sent as placeholders. " +
+                "The reasoning level 'high' is not one llama/gemma offers (low); none is sent, so the server's default applies.",
+            notice);
         Assert.Null(h.Provider.Requests[1].ReasoningEffort);
         Assert.Equal(["llama/qwen3.8", "llama/gemma", "llama/gemma"], h.Provider.Requests.Select(r => r.Model.Name));
         Assert.Equal(65536, session.ContextWindow);
@@ -326,14 +300,6 @@ public class SingleProviderTests
         Assert.Equal(["The server of llama now has llama/gemma loaded (was llama/qwen3.8)."], Notices(h));
     }
 
-    /// <summary>A single harness with an openai provider <c>o</c> (model <c>o/m</c>) beside it.</summary>
-    static SessionHarness HarnessWithOther()
-    {
-        var h = Harness();
-        SessionHarness.AddProviderFile(h.Paths, "o", """{ "connection": { "type": "openai", "baseUrl": "http://o/v1" }, "models": { "m": { "id": "m", "contextWindow": 4096 } } }""");
-        return h;
-    }
-
     [Fact]
     public async Task Switching_to_a_single_model_by_a_name_its_server_has_not_reported_is_no_swap()
     {
@@ -392,7 +358,10 @@ public class SingleProviderTests
                 Assert.Equal("qwen3.8", h.Provider.Requests[1].Model.Id);
                 Assert.Equal("A Title", session.Info.Title);
             }
-            else Assert.Single(h.Provider.Requests);
+            else
+            {
+                Assert.Single(h.Provider.Requests);
+            }
         }
     }
 
@@ -410,17 +379,6 @@ public class SingleProviderTests
 
         Assert.Equal(["llama/qwen3.8", "o/m", "srv/gemma"], allowed);
         Assert.Equal(["o/gone"], gone);
-    }
-
-    sealed class RecordingLauncher : KitsuneCode.Core.Sessions.IChildLauncher
-    {
-        public List<KitsuneCode.Core.Sessions.ChildStart> Starts { get; } = [];
-        public Task<string> StartAsync(KitsuneCode.Core.Sessions.ChildStart start, CancellationToken cancellationToken)
-        {
-            Starts.Add(start);
-            throw new KitsuneCode.Core.Agent.SessionException("not started in this test");
-        }
-        public bool IsRunning(string sessionId) => false;
     }
 
     [Fact]
@@ -474,7 +432,6 @@ public class SingleProviderTests
     }
 
     // ---- kc itself
-
     [Fact]
     public async Task Kc_providers_lists_the_loaded_model_with_what_the_server_reports_and_an_offline_one_as_offline()
     {
@@ -534,5 +491,50 @@ public class SingleProviderTests
         Assert.Equal(0, run.Exit);
         Assert.Contains("/v1/chat/completions", server.Asked);
         Assert.Contains("\"model\":\"llama/qwen3.8\"", run.Output);
+    }
+
+    private static SessionHarness Harness(string? baseUrl = null) =>
+        new(paths => SessionHarness.EditLlama(paths, _ => baseUrl is null ? Single : Single.Replace("http://127.0.0.1:1/v1", baseUrl)));
+
+    // ---- the probe
+    private static OpenAIProvider Server(FakeHttp http) =>
+        new("llama", new ProviderConfig { Type = ProviderType.Single, BaseUrl = "http://127.0.0.1:9931/v1" }, http.Client());
+
+    private static async Task<ModelConfig> ProbeAsync(FakeHttp http)
+    {
+        var app = new AppConfig { Providers = { ["llama"] = new ProviderConfig { Type = ProviderType.Single, BaseUrl = "http://127.0.0.1:9931/v1" } } };
+        var server = Server(http);
+        var model = await SingleModel.ProbeAsync(app, new OneProvider(server), "llama", Token);
+        Assert.Same(model, app.ServerModels["llama"]);
+        return model;
+    }
+
+    // ---- the session follows the server
+    private static string[] Notices(SessionHarness h) => [.. h.Sink.Of<Notice>().Select(n => n.Message)];
+
+    /// <summary>A single harness with an openai provider <c>o</c> (model <c>o/m</c>) beside it.</summary>
+    private static SessionHarness HarnessWithOther()
+    {
+        var h = Harness();
+        SessionHarness.AddProviderFile(h.Paths, "o", """{ "connection": { "type": "openai", "baseUrl": "http://o/v1" }, "models": { "m": { "id": "m", "contextWindow": 4096 } } }""");
+        return h;
+    }
+
+    private sealed class OneProvider(IChatProvider provider) : IProviderFactory
+    {
+        public IChatProvider For(string providerName) => provider;
+    }
+
+    private sealed class RecordingLauncher : KitsuneCode.Core.Sessions.IChildLauncher
+    {
+        public List<KitsuneCode.Core.Sessions.ChildStart> Starts { get; } = [];
+
+        public Task<string> StartAsync(KitsuneCode.Core.Sessions.ChildStart start, CancellationToken cancellationToken)
+        {
+            Starts.Add(start);
+            throw new KitsuneCode.Core.Agent.SessionException("not started in this test");
+        }
+
+        public bool IsRunning(string sessionId) => false;
     }
 }

@@ -8,8 +8,8 @@ namespace KitsuneCode.Core.Tools.BuiltIn;
 
 public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envRemove, OutputLimits limits) : ITool
 {
-    const int DefaultTimeoutMs = 120000;
-    const int MaxTimeoutMs = 600000;
+    private const int DefaultTimeoutMs = 120000;
+    private const int MaxTimeoutMs = 600000;
 
     public ShellKind Shell => shell.Kind;
 
@@ -17,7 +17,20 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
 
     public string Description => shell.Kind == ShellKind.Bash ? BashDescription : PowerShellDescription;
 
-    string Common => $$"""
+    public JsonElement Parameters { get; } = ToolArgs.Schema("""
+        {
+          "type": "object",
+          "properties": {
+            "command": { "type": "string", "description": "The command to execute" },
+            "timeout": { "type": "integer", "description": "Optional timeout in milliseconds" },
+            "workdir": { "type": "string", "description": "The working directory to run the command in. Defaults to the current directory. Use this instead of 'cd' commands." },
+            "description": { "type": "string", "description": "Clear, concise description of what this command does in 5-10 words. Examples:\nInput: ls\nOutput: Lists files in current directory\n\nInput: git status\nOutput: Shows working tree status\n\nInput: npm install\nOutput: Installs package dependencies\n\nInput: mkdir foo\nOutput: Creates directory 'foo'" }
+          },
+          "required": ["command"]
+        }
+        """);
+
+    private string Common => $$"""
         Before executing the command, please follow these steps:
 
         1. Directory Verification:
@@ -39,9 +52,9 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
           - Put throwaway files in the Scratchpad folder named in the environment, not in the project and not in a temp folder.
         """;
 
-    string BashDescription => OperatingSystem.IsWindows() ? GitBashDescription : LinuxBashDescription;
+    private string BashDescription => OperatingSystem.IsWindows() ? GitBashDescription : LinuxBashDescription;
 
-    string GitBashDescription => $$"""
+    private string GitBashDescription => $$"""
         Executes a given command in Git Bash on Windows (Git for Windows' bash), with optional timeout.
 
         {{Common}}
@@ -49,14 +62,14 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
           - Windows paths work in the forms C:/Users/... and /c/Users/...
         """;
 
-    string LinuxBashDescription => $$"""
+    private string LinuxBashDescription => $$"""
         Executes a given command in bash on Linux, with optional timeout.
 
         {{Common}}
           - When issuing multiple commands, use ';' or '&&' to separate them. DO NOT use newlines (newlines are ok in quoted strings).
         """;
 
-    string PowerShellDescription => $$"""
+    private string PowerShellDescription => $$"""
         Executes a given command in Windows PowerShell 5.1, with optional timeout.
 
         {{Common}}
@@ -68,34 +81,31 @@ public sealed class BashTool(ShellConfig shell, IReadOnlyCollection<string> envR
         - To call a native executable whose path contains spaces, use the call operator: & "path/to/exe" args.
         """;
 
-    public JsonElement Parameters { get; } = ToolArgs.Schema("""
-        {
-          "type": "object",
-          "properties": {
-            "command": { "type": "string", "description": "The command to execute" },
-            "timeout": { "type": "integer", "description": "Optional timeout in milliseconds" },
-            "workdir": { "type": "string", "description": "The working directory to run the command in. Defaults to the current directory. Use this instead of 'cd' commands." },
-            "description": { "type": "string", "description": "Clear, concise description of what this command does in 5-10 words. Examples:\nInput: ls\nOutput: Lists files in current directory\n\nInput: git status\nOutput: Shows working tree status\n\nInput: npm install\nOutput: Installs package dependencies\n\nInput: mkdir foo\nOutput: Creates directory 'foo'" }
-          },
-          "required": ["command"]
-        }
-        """);
-
     public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
         string command = ToolArgs.String(input, "command");
         int timeoutMs = Math.Clamp(ToolArgs.OptionalInt(input, "timeout") ?? DefaultTimeoutMs, 1, MaxTimeoutMs);
         string workdir = ToolArgs.OptionalString(input, "workdir") is { } dir ? ToolPaths.Resolve(dir, context.WorkingFolder) : context.WorkingFolder;
-        if (!Directory.Exists(workdir)) return ToolResult.Error($"Working directory not found: {workdir}");
+        if (!Directory.Exists(workdir))
+        {
+            return ToolResult.Error($"Working directory not found: {workdir}");
+        }
 
         string spill = Path.Combine(context.SessionLogDir, "tool-output", ToolPaths.SafeFileName(context.CallId) + ".full.txt");
         var result = await ShellRunner.RunAsync(shell, command, workdir, TimeSpan.FromMilliseconds(timeoutMs), envRemove, cancellationToken, spill);
         string output = result.Output.TrimEnd('\n');
+
         // When the output outgrew memory the whole of it is in the spill file; the truncator points the model there.
         if (result.TimedOut)
+        {
             return ToolResult.Error($"{output}\n\n(Command timed out after {timeoutMs} ms and was stopped.)".TrimStart()) with { FullOutputPath = result.FullOutputPath };
+        }
+
         if (result.ExitCode != 0)
+        {
             return new ToolResult($"{output}\n\n(Exit code {result.ExitCode})".TrimStart()) { FullOutputPath = result.FullOutputPath };
+        }
+
         return new ToolResult(output.Length == 0 ? "(no output)" : output) { FullOutputPath = result.FullOutputPath };
     }
 }

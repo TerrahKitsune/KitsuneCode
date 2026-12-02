@@ -5,9 +5,7 @@ namespace KitsuneCode.Tests.Mcp;
 /// <summary>What <see cref="McpStore"/> writes to <c>mcp.json</c>, and what it refuses.</summary>
 public class McpStoreTests
 {
-    const string Lua = """{ "servers": { "lua": { "type": "stdio", "command": "kitsune", "args": ["--mcp"], "env": { "A": "b" } } } }""";
-
-    static KitsunePaths Home(TempDir dir) => new(dir.Path);
+    private const string Lua = """{ "servers": { "lua": { "type": "stdio", "command": "kitsune", "args": ["--mcp"], "env": { "A": "b" } } } }""";
 
     [Fact]
     public void Added_servers_load_back_with_what_was_given_and_the_defaults_for_the_rest()
@@ -79,7 +77,9 @@ public class McpStoreTests
         var log = new KitsuneCode.Core.Logging.FileLog(dir.Combine("log.txt"));
 
         using (new FileStream(cache, FileMode.Open, FileAccess.Read, FileShare.Read)) // deleting a file someone holds open fails
+        {
             new McpStore(Home(dir), log).RemoveServer("lua");
+        }
 
         Assert.Empty(ConfigLoader.Load(Home(dir)).Mcp.Servers);
         Assert.Contains("mcp lua: removed, but its tool cache could not be deleted", File.ReadAllText(dir.Combine("log.txt")));
@@ -155,4 +155,6 @@ public class McpStoreTests
             Assert.True(File.Exists(cache));
         }
     }
+
+    private static KitsunePaths Home(TempDir dir) => new(dir.Path);
 }

@@ -14,7 +14,6 @@ namespace KitsuneCode.Core.Control;
 public static class PendingAnswers
 {
     // ---- permission: {"decision":"allow"|"always"|"deny"}
-
     public static JsonObject Permission(string word) => word.ToLowerInvariant() switch
     {
         "allow" or "once" => new JsonObject { ["decision"] = "allow" },
@@ -39,10 +38,20 @@ public static class PendingAnswers
     public static JsonObject Elicitation(string text)
     {
         string trimmed = text.Trim();
-        if (trimmed is "decline" or "cancel") return new JsonObject { ["action"] = trimmed };
+        if (trimmed is "decline" or "cancel")
+        {
+            return new JsonObject { ["action"] = trimmed };
+        }
+
         JsonNode? content;
-        try { content = JsonNode.Parse(trimmed); }
-        catch (JsonException) { content = null; }
+        try
+        {
+            content = JsonNode.Parse(trimmed);
+        }
+        catch (JsonException)
+        {
+            content = null;
+        }
         return content is JsonObject values
             ? new JsonObject { ["action"] = "accept", ["content"] = values }
             : throw new SessionException("An elicitation is answered with decline, cancel, or a JSON object of the form's values.");
@@ -50,10 +59,17 @@ public static class PendingAnswers
 
     public static ElicitResult ParseElicitation(JsonObject answer)
     {
-        string action = answer["action"]?.GetValue<string>() ?? "";
-        if (action is "decline" or "cancel") return new ElicitResult { Action = action };
+        string action = answer["action"]?.GetValue<string>() ?? string.Empty;
+        if (action is "decline" or "cancel")
+        {
+            return new ElicitResult { Action = action };
+        }
+
         if (action != "accept" || answer["content"] is not JsonObject content)
+        {
             throw new SessionException("An elicitation is answered with decline, cancel, or accept with content.");
+        }
+
         return new ElicitResult
         {
             Action = "accept",
@@ -69,24 +85,43 @@ public static class PendingAnswers
     /// </summary>
     public static JsonObject Question(IReadOnlyList<string> values)
     {
-        if (values is ["decline"]) return new JsonObject { ["declined"] = true };
+        if (values is ["decline"])
+        {
+            return new JsonObject { ["declined"] = true };
+        }
+
         var answers = new JsonArray();
         foreach (var value in values)
         {
             if (value.StartsWith("other:", StringComparison.OrdinalIgnoreCase))
+            {
                 answers.Add(new JsonObject { ["chosen"] = new JsonArray(), ["other"] = value[6..] });
+            }
             else
+            {
                 answers.Add(new JsonObject { ["chosen"] = new JsonArray([.. value.Split('|').Select(l => (JsonNode)JsonValue.Create(l.Trim())!)]), ["other"] = null });
+            }
         }
         return new JsonObject { ["answers"] = answers };
     }
 
     public static IReadOnlyList<QuestionAnswer>? ParseQuestion(IReadOnlyList<Question> questions, JsonObject answer)
     {
-        if (answer["declined"]?.GetValue<bool>() == true) return null;
-        if (answer["answers"] is not JsonArray given) throw new SessionException("Questions are answered with one value per question, or decline.");
+        if (answer["declined"]?.GetValue<bool>() == true)
+        {
+            return null;
+        }
+
+        if (answer["answers"] is not JsonArray given)
+        {
+            throw new SessionException("Questions are answered with one value per question, or decline.");
+        }
+
         if (given.Count != questions.Count)
-            throw new SessionException($"The agent asked {questions.Count} question{(questions.Count == 1 ? "" : "s")}; give one value for each, or decline.");
+        {
+            throw new SessionException($"The agent asked {questions.Count} question{(questions.Count == 1 ? string.Empty : "s")}; give one value for each, or decline.");
+        }
+
         var result = new List<QuestionAnswer>();
         for (int i = 0; i < questions.Count; i++)
         {
@@ -94,10 +129,23 @@ public static class PendingAnswers
             var chosen = (given[i]?["chosen"] as JsonArray ?? []).Select(n => n!.GetValue<string>()).ToList();
             string? other = given[i]?["other"]?.GetValue<string>();
             foreach (var label in chosen)
+            {
                 if (!q.Options.Any(o => o.Label == label))
+                {
                     throw new SessionException($"'{label}' is not an option of question {i + 1} ({string.Join(", ", q.Options.Select(o => o.Label))}); give an exact label or other:<text>.");
-            if (!q.MultiSelect && chosen.Count > 1) throw new SessionException($"Question {i + 1} takes one answer.");
-            if (chosen.Count == 0 && string.IsNullOrEmpty(other)) throw new SessionException($"Question {i + 1} needs an answer.");
+                }
+            }
+
+            if (!q.MultiSelect && chosen.Count > 1)
+            {
+                throw new SessionException($"Question {i + 1} takes one answer.");
+            }
+
+            if (chosen.Count == 0 && string.IsNullOrEmpty(other))
+            {
+                throw new SessionException($"Question {i + 1} needs an answer.");
+            }
+
             result.Add(new QuestionAnswer(chosen, other));
         }
         return result;
@@ -111,7 +159,7 @@ public static class PendingAnswers
             case PendingInfo.Permission:
                 return values.Count == 1 ? Permission(values[0]) : throw new SessionException("A permission is answered with allow, always or deny.");
             case PendingInfo.Elicitation:
-                string text = values.Count > 0 ? string.Join(' ', values) : stdin ?? "";
+                string text = values.Count > 0 ? string.Join(' ', values) : stdin ?? string.Empty;
                 return Elicitation(text);
             default:
                 return Question(values);

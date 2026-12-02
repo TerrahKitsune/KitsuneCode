@@ -6,9 +6,9 @@ namespace KitsuneCode.Tests.Agent;
 
 /// <summary><c>/cd</c>: these change the process's working folder, so they run alone and put it back.</summary>
 [Collection("ui")]
-public class ChangeFolderTests : IDisposable
+public sealed class ChangeFolderTests : IDisposable
 {
-    readonly string _processFolder = Directory.GetCurrentDirectory();
+    private readonly string _processFolder = Directory.GetCurrentDirectory();
 
     public void Dispose() => Directory.SetCurrentDirectory(_processFolder);
 
@@ -81,6 +81,7 @@ public class ChangeFolderTests : IDisposable
         Directory.CreateDirectory(repo);
         using var session = h.NewSession("build");
         string before = session.WorkingFolder;
+
         // A context file that cannot be read (here: held open by another process) makes loading the agent from the new folder fail.
         using var held = new FileStream(Path.Combine(repo, "AGENTS.md"), FileMode.Create, FileAccess.ReadWrite, FileShare.None);
 

@@ -11,16 +11,9 @@ namespace KitsuneCode.Tests.Config;
 /// <summary>A model that is gone or disabled falls back to the default; the model list; the CLI.</summary>
 public class ProviderUseTests
 {
-    static CancellationToken Token => TestContext.Current.CancellationToken;
+    private const string Key = "sk-list-KEY-555";
 
-    static void AddOther(KitsunePaths paths)
-    {
-        string llama = Path.Combine(paths.ProvidersDir, "llama.json");
-        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", "\"models\": { \"other\": { \"id\": \"other-id\", \"contextWindow\": 1000 },"));
-    }
-
-    static string Fallback(RecordingSink sink, string model) =>
-        sink.Of<Notice>().Select(n => n.Message).Single(m => m.StartsWith($"Model '{model}' is not available"));
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
     public void An_agents_model_that_is_disabled_or_gone_gives_the_default_model_with_a_notice()
@@ -85,7 +78,10 @@ public class ProviderUseTests
             id = first.Id;
         }
         Assert.Equal("llama/other", h.Store.GetSession(id)!.LastModel);
-        using (var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null)) Assert.Equal("llama/other", resumed.Model.Name);
+        using (var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null))
+        {
+            Assert.Equal("llama/other", resumed.Model.Name);
+        }
 
         var info = h.Store.GetSession(id)!;
         info.LastModel = "other"; // as an older version stored it
@@ -141,28 +137,6 @@ public class ProviderUseTests
         Assert.Contains("/providers", e.Message);
         services.Store.Dispose();
     }
-
-    sealed class Storage_(KitsunePaths paths)
-    {
-        public KitsuneCode.Storage.Sqlite.SqliteSessionStore Store { get; } = new(paths.Database);
-    }
-
-    // ---- the model list
-
-    sealed class FakeServer(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
-    {
-        public List<HttpRequestMessage> Requests { get; } = [];
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            Requests.Add(request);
-            return Task.FromResult(answer(request));
-        }
-    }
-
-    static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
-
-    const string Key = "sk-list-KEY-555";
 
     [Fact]
     public async Task An_openai_list_is_asked_with_a_bearer_key_and_gives_the_ids_in_order()
@@ -224,7 +198,10 @@ public class ProviderUseTests
             Assert.Equal(KitsuneCode.Core.Providers.AnthropicProvider.ApiVersion, request.Headers.GetValues("anthropic-version").Single());
             Assert.Null(request.Headers.Authorization);
         }
-        finally { Environment.SetEnvironmentVariable(name, null); }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, null);
+        }
     }
 
     [Theory]
@@ -260,18 +237,6 @@ public class ProviderUseTests
         var noKey = await ModelLister.ListAsync(new HttpClient(new FakeServer(_ => Json("{}"))), missingKey, Token);
         Assert.Null(noKey.Ids);
         Assert.DoesNotContain(Key, noKey.Problem);
-    }
-
-    // ---- the CLI
-
-    static string Prepare(TempDir dir, bool withOther = false)
-    {
-        string home = dir.Combine("home");
-        var paths = new KitsunePaths(home);
-        Core.Setup.FirstRunSetup.Ensure(paths, () => new ShellConfig { Kind = ShellKind.Bash, Path = "bash" });
-        TestProviders.Bootstrap(paths);
-        if (withOther) new ProviderStore(paths).AddModel("llama", "other", new ModelEntry("o"));
-        return home;
     }
 
     [Fact]
@@ -353,5 +318,48 @@ public class ProviderUseTests
         Assert.Contains("providers and models now live in providers", listed.Error);
         Assert.False(Directory.Exists(Path.Combine(home, "providers")) && Directory.GetFiles(Path.Combine(home, "providers")).Length > 0);
         Assert.Empty(Directory.GetFiles(home, "*.bak*"));
+    }
+
+    private static void AddOther(KitsunePaths paths)
+    {
+        string llama = Path.Combine(paths.ProvidersDir, "llama.json");
+        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", "\"models\": { \"other\": { \"id\": \"other-id\", \"contextWindow\": 1000 },"));
+    }
+
+    private static string Fallback(RecordingSink sink, string model) =>
+        sink.Of<Notice>().Select(n => n.Message).Single(m => m.StartsWith($"Model '{model}' is not available"));
+
+    private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
+
+    // ---- the CLI
+    private static string Prepare(TempDir dir, bool withOther = false)
+    {
+        string home = dir.Combine("home");
+        var paths = new KitsunePaths(home);
+        Core.Setup.FirstRunSetup.Ensure(paths, () => new ShellConfig { Kind = ShellKind.Bash, Path = "bash" });
+        TestProviders.Bootstrap(paths);
+        if (withOther)
+        {
+            new ProviderStore(paths).AddModel("llama", "other", new ModelEntry("o"));
+        }
+
+        return home;
+    }
+
+    private sealed class Storage_(KitsunePaths paths)
+    {
+        public KitsuneCode.Storage.Sqlite.SqliteSessionStore Store { get; } = new(paths.Database);
+    }
+
+    // ---- the model list
+    private sealed class FakeServer(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        public List<HttpRequestMessage> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return Task.FromResult(answer(request));
+        }
     }
 }

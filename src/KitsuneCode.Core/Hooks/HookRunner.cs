@@ -9,12 +9,6 @@ using KitsuneCode.Core.Tools;
 
 namespace KitsuneCode.Core.Hooks;
 
-/// <summary>What the hooks of one event decided, merged.</summary>
-public sealed record HookOutcome(string? AdditionalContext, bool Block, string? Reason)
-{
-    public static readonly HookOutcome None = new(null, false, null);
-}
-
 /// <summary>
 /// Runs an agent's hooks: external commands with one JSON object on stdin and JSON on stdout (Claude Code's
 /// command-hook schema). Exit 0 with empty output adds nothing; exit 2 blocks with stderr as the reason; any other
@@ -23,28 +17,56 @@ public sealed record HookOutcome(string? AdditionalContext, bool Block, string? 
 /// </summary>
 public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? workingFolder = null)
 {
-    static readonly JsonSerializerOptions Compact = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly JsonSerializerOptions Compact = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private static readonly TimeSpan DrainAfterExit = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>Splits a command line into the program and the rest, which is passed on as typed.</summary>
+    public static (string File, string Arguments) SplitCommand(string command)
+    {
+        command = command.Trim();
+        if (command.StartsWith('"'))
+        {
+            int close = command.IndexOf('"', 1);
+            return close < 0 ? (command.Trim('"'), string.Empty) : (command[1..close], command[(close + 1)..].Trim());
+        }
+        int space = command.IndexOfAny([' ', '\t']);
+        return space < 0 ? (command, string.Empty) : (command[..space], command[(space + 1)..].Trim());
+    }
 
     public bool Has(string hookEvent) => agent.Hooks.TryGetValue(hookEvent, out var hooks) && hooks.Count > 0;
 
     /// <summary>Runs the hooks of <paramref name="hookEvent"/> that match <paramref name="toolName"/> (when given).</summary>
     public async Task<HookOutcome> RunAsync(string hookEvent, JsonObject input, string? toolName, CancellationToken cancellationToken)
     {
-        if (!agent.Hooks.TryGetValue(hookEvent, out var hooks)) return HookOutcome.None;
+        if (!agent.Hooks.TryGetValue(hookEvent, out var hooks))
+        {
+            return HookOutcome.None;
+        }
+
         var contexts = new List<string>();
         foreach (var hook in hooks)
         {
-            if (hook.Match is { } match && (toolName is null || !PermissionRules.Wildcard(match).IsMatch(toolName))) continue;
+            if (hook.Match is { } match && (toolName is null || !PermissionRules.Wildcard(match).IsMatch(toolName)))
+            {
+                continue;
+            }
+
             var outcome = await RunOneAsync(hookEvent, hook, input, cancellationToken);
-            if (outcome.AdditionalContext is { Length: > 0 } context) contexts.Add(context);
-            if (outcome.Block) return outcome with { AdditionalContext = Join(contexts) };
+            if (outcome.AdditionalContext is { Length: > 0 } context)
+            {
+                contexts.Add(context);
+            }
+
+            if (outcome.Block)
+            {
+                return outcome with { AdditionalContext = Join(contexts) };
+            }
         }
         return new HookOutcome(Join(contexts), false, null);
     }
 
-    static readonly TimeSpan DrainAfterExit = TimeSpan.FromMilliseconds(500);
-
-    static async Task WriteInputAsync(Process process, string json, CancellationToken cancellationToken)
+    private static async Task WriteInputAsync(Process process, string json, CancellationToken cancellationToken)
     {
         try
         {
@@ -54,17 +76,46 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
     }
 
-    static async Task<string> Completed(Task<string> read)
+    private static async Task<string> Completed(Task<string> read)
     {
-        try { return await read; }
-        catch (OperationCanceledException) { return ""; }
+        try
+        {
+            return await read;
+        }
+        catch (OperationCanceledException)
+        {
+            return string.Empty;
+        }
     }
 
-    static string? Join(List<string> parts) => parts.Count == 0 ? null : string.Join("\n\n", parts);
+    private static string? Join(List<string> parts) => parts.Count == 0 ? null : string.Join("\n\n", parts);
 
-    async Task<HookOutcome> RunOneAsync(string hookEvent, HookConfig hook, JsonObject input, CancellationToken cancellationToken)
+    private static HookOutcome Parse(string hookEvent, JsonObject json)
+    {
+        var specific = json["hookSpecificOutput"] as JsonObject;
+        string? context = Text(specific?["additionalContext"]);
+        if (hookEvent == "PreToolUse" && Text(specific?["permissionDecision"]) == "deny")
+        {
+            return new HookOutcome(context, true, Text(specific?["permissionDecisionReason"]) ?? "Denied by a hook.");
+        }
+
+        if (Text(json["decision"]) == "block")
+        {
+            return new HookOutcome(context, true, Text(json["reason"]) ?? "Blocked by a hook.");
+        }
+
+        return new HookOutcome(context, false, null);
+    }
+
+    /// <summary>A field that is text; a hook that writes another kind of value there said nothing.</summary>
+    private static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static string Shorten(string text) => text.Length <= 500 ? text : text[..500] + "…";
+
+    private async Task<HookOutcome> RunOneAsync(string hookEvent, HookConfig hook, JsonObject input, CancellationToken cancellationToken)
     {
         var watch = Stopwatch.StartNew();
+
         // A PreToolUse hook is a gate: one that can't say yes or no stops the call, instead of letting it through.
         HookOutcome Failed(string why) => hookEvent == "PreToolUse" ? new HookOutcome(null, true, $"Blocked: the PreToolUse hook '{hook.Command}' {why}.") : HookOutcome.None;
         var (file, arguments) = SplitCommand(KitsunePaths.Expand(hook.Command));
@@ -75,11 +126,17 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
         ToolProcess.Prepare(start, agent.EnvRemove);
-        if (workingFolder?.Invoke() is { } folder && Directory.Exists(folder)) start.WorkingDirectory = folder;
+        if (workingFolder?.Invoke() is { } folder && Directory.Exists(folder))
+        {
+            start.WorkingDirectory = folder;
+        }
 
         using var job = JobObject.Create(killOnClose: false);
         using var process = new Process { StartInfo = start };
-        try { process.Start(); }
+        try
+        {
+            process.Start();
+        }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             log.Write($"hook {hookEvent} '{hook.Command}' could not start", e);
@@ -91,6 +148,7 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
         using var stopReading = new CancellationTokenSource();
         var stdout = process.StandardOutput.ReadToEndAsync(stopReading.Token);
         var stderr = process.StandardError.ReadToEndAsync(stopReading.Token);
+
         // Not awaited before the exit: a hook that never reads its input must not hold the run past its timeout.
         var writing = WriteInputAsync(process, input.ToJsonString(Compact), timeout.Token);
         try
@@ -100,12 +158,17 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
         catch (OperationCanceledException)
         {
             job.Terminate();
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+
             stopReading.Cancel();
             cancellationToken.ThrowIfCancellationRequested();
             log.Write($"hook {hookEvent} '{hook.Command}' timed out after {hook.TimeoutMs} ms and was stopped");
             return Failed($"timed out after {hook.TimeoutMs} ms");
         }
+
         // A background child can hold the pipes open: read what is there, then stop.
         await Task.WhenAny(Task.WhenAll(stdout, stderr, writing), Task.Delay(DrainAfterExit, CancellationToken.None));
         stopReading.Cancel();
@@ -113,13 +176,21 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
         string error = (await Completed(stderr)).Trim();
         log.Write($"hook {hookEvent} '{hook.Command}' exit {process.ExitCode} in {watch.ElapsedMilliseconds} ms");
 
-        if (process.ExitCode == 2) return new HookOutcome(null, true, error.Length > 0 ? error : "Blocked by a hook.");
+        if (process.ExitCode == 2)
+        {
+            return new HookOutcome(null, true, error.Length > 0 ? error : "Blocked by a hook.");
+        }
+
         if (process.ExitCode != 0)
         {
             log.Write($"hook {hookEvent} '{hook.Command}' failed: {Shorten(error)}");
             return Failed($"exited with code {process.ExitCode}");
         }
-        if (output.Length == 0) return HookOutcome.None;
+        if (output.Length == 0)
+        {
+            return HookOutcome.None;
+        }
+
         try
         {
             if (JsonNode.Parse(output) is not JsonObject json)
@@ -135,33 +206,4 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
             return Failed("wrote output that isn't JSON");
         }
     }
-
-    static HookOutcome Parse(string hookEvent, JsonObject json)
-    {
-        var specific = json["hookSpecificOutput"] as JsonObject;
-        string? context = Text(specific?["additionalContext"]);
-        if (hookEvent == "PreToolUse" && Text(specific?["permissionDecision"]) == "deny")
-            return new HookOutcome(context, true, Text(specific?["permissionDecisionReason"]) ?? "Denied by a hook.");
-        if (Text(json["decision"]) == "block")
-            return new HookOutcome(context, true, Text(json["reason"]) ?? "Blocked by a hook.");
-        return new HookOutcome(context, false, null);
-    }
-
-    /// <summary>A field that is text; a hook that writes another kind of value there said nothing.</summary>
-    static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
-
-    /// <summary>Splits a command line into the program and the rest, which is passed on as typed.</summary>
-    public static (string File, string Arguments) SplitCommand(string command)
-    {
-        command = command.Trim();
-        if (command.StartsWith('"'))
-        {
-            int close = command.IndexOf('"', 1);
-            return close < 0 ? (command.Trim('"'), "") : (command[1..close], command[(close + 1)..].Trim());
-        }
-        int space = command.IndexOfAny([' ', '\t']);
-        return space < 0 ? (command, "") : (command[..space], command[(space + 1)..].Trim());
-    }
-
-    static string Shorten(string text) => text.Length <= 500 ? text : text[..500] + "…";
 }

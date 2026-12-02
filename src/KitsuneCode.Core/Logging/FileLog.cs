@@ -3,7 +3,7 @@ namespace KitsuneCode.Core.Logging;
 /// <summary>An append-only, timestamped text log. Callers pass secret references, never resolved values.</summary>
 public sealed class FileLog(string path)
 {
-    readonly Lock _gate = new();
+    private readonly Lock _gate = new();
 
     public string Path { get; } = path;
 

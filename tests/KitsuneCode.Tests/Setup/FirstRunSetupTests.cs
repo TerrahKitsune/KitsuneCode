@@ -5,8 +5,6 @@ namespace KitsuneCode.Tests.Setup;
 
 public class FirstRunSetupTests
 {
-    static ShellConfig FakeBash() => new() { Kind = ShellKind.Bash, Path = @"C:\Git\bin\bash.exe" };
-
     [Fact]
     public void Creates_every_file_and_loads_cleanly()
     {
@@ -16,9 +14,15 @@ public class FirstRunSetupTests
         var created = FirstRunSetup.Ensure(paths, FakeBash);
 
         foreach (var path in new[] { paths.ConfigFile, paths.McpFile, Path.Combine(paths.AgentsDir, "build.json"), Path.Combine(paths.AgentsDir, "plan.json"), Path.Combine(paths.AgentsDir, "coordinator.json") })
+        {
             Assert.True(File.Exists(path), path);
+        }
+
         foreach (var path in new[] { paths.SkillsDir, paths.LogsDir })
+        {
             Assert.True(Directory.Exists(path), path);
+        }
+
         Assert.Contains(paths.ConfigFile, created);
         Assert.EndsWith("config.json", paths.ConfigFile);
         Assert.True(Directory.Exists(paths.ProvidersDir));
@@ -61,7 +65,9 @@ public class FirstRunSetupTests
         Assert.Equal(before, Snapshot(paths.Root));
     }
 
-    static Dictionary<string, string> Snapshot(string root) =>
+    private static ShellConfig FakeBash() => new() { Kind = ShellKind.Bash, Path = @"C:\Git\bin\bash.exe" };
+
+    private static Dictionary<string, string> Snapshot(string root) =>
         Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)
             .ToDictionary(p => p, p => File.Exists(p) ? File.ReadAllText(p) + File.GetLastWriteTimeUtc(p).Ticks : "dir");
 }

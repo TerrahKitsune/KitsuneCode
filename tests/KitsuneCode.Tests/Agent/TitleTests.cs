@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
@@ -10,17 +11,6 @@ namespace KitsuneCode.Tests.Agent;
 
 public class TitleTests
 {
-    static SessionHarness Generated(bool interactive = true, string extra = "")
-    {
-        var h = new SessionHarness(paths =>
-        {
-            File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"defaults\":", $"\"titles\": \"generated\", {extra}\"defaults\":"));
-            SessionHarness.AddModel(paths, "other", """{ "id": "other" }""");
-        });
-        h.GenerateTitles = interactive;
-        return h;
-    }
-
     [Fact]
     public async Task Generated_titles_name_the_session_after_the_first_answer()
     {
@@ -187,7 +177,13 @@ public class TitleTests
         using (var connection = new SqliteConnection($"Data Source={db};Pooling=false"))
         {
             connection.Open();
-            void Run(string sql) { using var c = connection.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
+            [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "The test's own constant SQL.")]
+            void Run(string sql)
+            {
+                using var c = connection.CreateCommand();
+                c.CommandText = sql;
+                c.ExecuteNonQuery();
+            }
             Run("ALTER TABLE usage DROP COLUMN purpose");
             Run("ALTER TABLE sessions DROP COLUMN started");
             Run("ALTER TABLE messages DROP COLUMN subagent_id");
@@ -197,10 +193,10 @@ public class TitleTests
             Run("ALTER TABLE sessions DROP COLUMN parent_id");
             Run("DELETE FROM schema_version WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9)");
             string Row(string id, string title) => $"INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at) VALUES ('{id}', 'C:\\f', 'c:\\f', '{title}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')";
-            Run(Row("empty", ""));
+            Run(Row("empty", string.Empty));
             Run(Row("named", "mine"));
-            Run(Row("written", ""));
-            Run(Row("notes", ""));
+            Run(Row("written", string.Empty));
+            Run(Row("notes", string.Empty));
             Run("INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, state, synthetic) VALUES ('n1', 'notes', 1, 'user', 'a', 'local', 'llama', 'local', '2026-01-01T00:00:00Z', 'complete', 1)");
             Run("INSERT INTO messages (id, session_id, seq, role, agent_hash, model_name, provider, model_id, created_at, state) VALUES ('m1', 'written', 1, 'user', 'a', 'local', 'llama', 'local', '2026-01-01T00:00:00Z', 'complete')");
         }
@@ -225,5 +221,16 @@ public class TitleTests
         h.Store.UpdateSession(session.Info);
 
         Assert.Null(h.Store.GetSession(id)!.LivePid);
+    }
+
+    private static SessionHarness Generated(bool interactive = true, string extra = "")
+    {
+        var h = new SessionHarness(paths =>
+        {
+            File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"defaults\":", $"\"titles\": \"generated\", {extra}\"defaults\":"));
+            SessionHarness.AddModel(paths, "other", """{ "id": "other" }""");
+        });
+        h.GenerateTitles = interactive;
+        return h;
     }
 }

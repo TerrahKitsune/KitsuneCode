@@ -27,29 +27,41 @@ public class ConfigWriteTests
         string path = dir.File("big.json", new string('a', Size));
         var reading = true;
         var torn = new List<int>();
-        var reader = Task.Run(() =>
-        {
-            while (Volatile.Read(ref reading))
+        var reader = Task.Run(
+            () =>
             {
-                try
+                while (Volatile.Read(ref reading))
                 {
-                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    using var text = new StreamReader(stream);
-                    int length = text.ReadToEnd().Length;
-                    if (length != Size) torn.Add(length);
+                    try
+                    {
+                        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        using var text = new StreamReader(stream);
+                        int length = text.ReadToEnd().Length;
+                        if (length != Size)
+                        {
+                            torn.Add(length);
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // the instant of the replacement
+                    Thread.Sleep(3); // the replacement needs the file free for an instant
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // the instant of the replacement
-                Thread.Sleep(3); // the replacement needs the file free for an instant
-            }
-        }, TestContext.Current.CancellationToken);
+            },
+            TestContext.Current.CancellationToken);
 
         for (int i = 0; i < 6; i++)
         {
             string content = new string(i % 2 == 0 ? 'b' : 'a', Size);
             for (int attempt = 0; ; attempt++)
             {
-                try { AtomicFile.WriteAllText(path, content); break; }
-                catch (Exception e) when ((e is IOException or UnauthorizedAccessException) && attempt < 2000) { await Task.Delay(5, TestContext.Current.CancellationToken); } // a reader holds the file at this instant
+                try
+                {
+                    AtomicFile.WriteAllText(path, content);
+                    break;
+                }
+                catch (Exception e) when ((e is IOException or UnauthorizedAccessException) && attempt < 2000)
+                {
+                    await Task.Delay(5, TestContext.Current.CancellationToken);
+                } // a reader holds the file at this instant
             }
             await Task.Delay(20, TestContext.Current.CancellationToken);
         }
@@ -66,7 +78,9 @@ public class ConfigWriteTests
         using var dir = new TempDir();
         string path = dir.File("a.json", "old");
         using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) // replacing a file someone holds open fails
+        {
             Assert.ThrowsAny<Exception>(() => AtomicFile.WriteAllText(path, "new"));
+        }
 
         Assert.Equal("old", File.ReadAllText(path));
         Assert.Equal([path], Directory.GetFiles(dir.Path));

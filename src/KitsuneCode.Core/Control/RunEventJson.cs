@@ -48,10 +48,15 @@ public static class RunEventJson
             _ => new JsonObject { ["type"] = e.GetType().Name },
         };
         if (e is ToolFinished { Images.Count: > 0 } finished)
-            json["images"] = new JsonArray([.. finished.Images.Select(i => (JsonNode)new JsonObject
+        {
+            json["images"] = new JsonArray([
+                .. finished.Images.Select(i => (JsonNode)new JsonObject
             {
                 ["path"] = i.Path, ["mimeType"] = i.MimeType, ["width"] = i.Width, ["height"] = i.Height,
-            })]);
+            })
+            ]);
+        }
+
         json["ts"] = Timestamps.Utc(e.Ts);
         return json;
     }

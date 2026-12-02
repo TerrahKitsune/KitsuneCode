@@ -12,13 +12,7 @@ namespace KitsuneCode.Core.Agent;
 /// </summary>
 public sealed class AgentProfile
 {
-    public AgentConfig Config { get; }
-    public string SystemPrompt { get; }
-    public AgentSnapshot Snapshot { get; }
-    public KitsuneCode.Core.Skills.SkillCatalog Skills { get; }
-    public string Name => Config.Name;
-
-    AgentProfile(AgentConfig config, string systemPrompt, AgentSnapshot snapshot, KitsuneCode.Core.Skills.SkillCatalog skills)
+    private AgentProfile(AgentConfig config, string systemPrompt, AgentSnapshot snapshot, KitsuneCode.Core.Skills.SkillCatalog skills)
     {
         Skills = skills;
         Config = config;
@@ -26,11 +20,21 @@ public sealed class AgentProfile
         Snapshot = snapshot;
     }
 
+    public AgentConfig Config { get; }
+    public string SystemPrompt { get; }
+    public AgentSnapshot Snapshot { get; }
+    public KitsuneCode.Core.Skills.SkillCatalog Skills { get; }
+    public string Name => Config.Name;
+
     public static AgentProfile Load(AgentConfig config, string workingFolder)
     {
         var skills = config.Skills.Count > 0 ? KitsuneCode.Core.Skills.SkillCatalog.Load(config.Skills) : KitsuneCode.Core.Skills.SkillCatalog.Empty;
         string prompt = BuildSystemPrompt(config, workingFolder);
-        if (skills.PromptSection() is { } section) prompt = prompt.Length == 0 ? section : prompt + "\n\n" + section;
+        if (skills.PromptSection() is { } section)
+        {
+            prompt = prompt.Length == 0 ? section : prompt + "\n\n" + section;
+        }
+
         var json = JsonSerializer.SerializeToNode(config, ConfigLoader.JsonOptions)!.AsObject();
         json["systemPrompt"] = prompt;
         json.Remove("systemPromptFile");
@@ -40,13 +44,17 @@ public sealed class AgentProfile
         return new AgentProfile(config, prompt, new AgentSnapshot(hash, config.Name, text), skills);
     }
 
-    static string BuildSystemPrompt(AgentConfig config, string workingFolder)
+    private static string BuildSystemPrompt(AgentConfig config, string workingFolder)
     {
         var prompt = new StringBuilder();
         if (config.SystemPromptFile is { } file)
         {
             string path = KitsunePaths.Expand(file);
-            if (!File.Exists(path)) throw new ConfigException(path, null, $"system prompt file of agent '{config.Name}' not found");
+            if (!File.Exists(path))
+            {
+                throw new ConfigException(path, null, $"system prompt file of agent '{config.Name}' not found");
+            }
+
             prompt.Append(File.ReadAllText(path).Trim());
         }
         else if (config.SystemPrompt is { } inline)
@@ -56,8 +64,16 @@ public sealed class AgentProfile
         foreach (var contextFile in config.ContextFiles)
         {
             string path = Path.Combine(workingFolder, KitsunePaths.Expand(contextFile));
-            if (!File.Exists(path)) continue;
-            if (prompt.Length > 0) prompt.Append("\n\n");
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            if (prompt.Length > 0)
+            {
+                prompt.Append("\n\n");
+            }
+
             prompt.Append($"# Instructions from {contextFile}\n\n").Append(File.ReadAllText(path).Trim());
         }
         return prompt.ToString();

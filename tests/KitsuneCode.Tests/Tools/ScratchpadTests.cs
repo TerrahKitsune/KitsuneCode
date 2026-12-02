@@ -11,25 +11,6 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>The session's scratchpad: where it is, what is free in it, who else may reach it, and the temp folder not being free any more.</summary>
 public class ScratchpadTests
 {
-    sealed class CountingPrompt(PermissionAnswer answer) : IPermissionPrompt
-    {
-        public List<PermissionRequest> Asked { get; } = [];
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken) { Asked.Add(request); return Task.FromResult(answer); }
-    }
-
-    static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
-
-    static (GatedToolBox Box, ToolContext Context, TempDir Dir, CountingPrompt Prompt) Setup(string toolsJson, Func<string, bool>? childScratchpad = null, string externalPaths = "ask")
-    {
-        var dir = new TempDir();
-        var agent = JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "t", "tools": {{toolsJson}}, "externalPaths": "{{externalPaths}}", "repeatLimit": 0 }""", ConfigLoader.JsonOptions)!;
-        var prompt = new CountingPrompt(PermissionAnswer.Deny);
-        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker());
-        var box = new GatedToolBox(agent, () => tools, new SessionPermissions(), prompt, childScratchpad: childScratchpad);
-        string work = Directory.CreateDirectory(dir.Combine("work")).FullName, scratch = Directory.CreateDirectory(dir.Combine("logs", "me", "scratch")).FullName;
-        return (box, new ToolContext { WorkingFolder = work, SessionLogDir = dir.Combine("logs", "me"), ScratchDir = scratch, CallId = "c1" }, dir, prompt);
-    }
-
     [Fact]
     public async Task Write_read_and_a_bash_workdir_in_the_scratchpad_do_not_ask()
     {
@@ -94,7 +75,7 @@ public class ScratchpadTests
     [Fact]
     public async Task A_parent_reaches_its_childs_scratchpad_and_a_child_its_parents_or_a_strangers_asks()
     {
-        string childScratch = "";
+        string childScratch = string.Empty;
         var (box, context, dir, prompt) = Setup("""{ "write": "allow", "read": "allow" }""", childScratchpad: path => ToolsPathsInside(path, childScratch));
         using (dir)
         {
@@ -119,10 +100,7 @@ public class ScratchpadTests
         }
     }
 
-    static bool ToolsPathsInside(string path, string folder) => folder.Length > 0 && Core.Tools.BuiltIn.ToolPaths.IsInside(path, folder);
-
     // ---- the session
-
     [Fact]
     public void The_folder_exists_after_start_and_after_resume_and_the_environment_block_names_it()
     {
@@ -189,5 +167,31 @@ public class ScratchpadTests
         var result = await bash.ExecuteAsync(Args(new { command = "echo \"[$TMPDIR]\"" }), context, CancellationToken.None);
 
         Assert.DoesNotContain("kitsunecode/", result.Output.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
+
+    private static (GatedToolBox Box, ToolContext Context, TempDir Dir, CountingPrompt Prompt) Setup(string toolsJson, Func<string, bool>? childScratchpad = null, string externalPaths = "ask")
+    {
+        var dir = new TempDir();
+        var agent = JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "t", "tools": {{toolsJson}}, "externalPaths": "{{externalPaths}}", "repeatLimit": 0 }""", ConfigLoader.JsonOptions)!;
+        var prompt = new CountingPrompt(PermissionAnswer.Deny);
+        var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker());
+        var box = new GatedToolBox(agent, () => tools, new SessionPermissions(), prompt, childScratchpad: childScratchpad);
+        string work = Directory.CreateDirectory(dir.Combine("work")).FullName, scratch = Directory.CreateDirectory(dir.Combine("logs", "me", "scratch")).FullName;
+        return (box, new ToolContext { WorkingFolder = work, SessionLogDir = dir.Combine("logs", "me"), ScratchDir = scratch, CallId = "c1" }, dir, prompt);
+    }
+
+    private static bool ToolsPathsInside(string path, string folder) => folder.Length > 0 && Core.Tools.BuiltIn.ToolPaths.IsInside(path, folder);
+
+    private sealed class CountingPrompt(PermissionAnswer answer) : IPermissionPrompt
+    {
+        public List<PermissionRequest> Asked { get; } = [];
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Asked.Add(request);
+            return Task.FromResult(answer);
+        }
     }
 }

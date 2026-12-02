@@ -16,7 +16,7 @@ public class McpDisposeTests
     {
         OnlyOn.Terminal();
         using var dir = new TempDir();
-        await using var fake = new McpRootsTests.FakeServer(TestContext.Current.CancellationToken);
+        await using var fake = new McpSessionTagsTests.FakeServer(TestContext.Current.CancellationToken);
         var config = new McpConfig { Servers = { ["fake"] = new() { Type = McpTransport.Stdio, Command = "unused" } } };
         var servers = new McpServers(config, dir.Path, new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt"))) { TransportFactory = _ => fake.Transport };
         var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "mcp__fake__*": "allow" } }""", ConfigLoader.JsonOptions)!;
@@ -47,7 +47,7 @@ public class McpDisposeTests
         Assert.True(disposed);
     }
 
-    sealed class SyncDispose(McpServers servers) : IDisposable
+    private sealed class SyncDispose(McpServers servers) : IDisposable
     {
         public void Dispose() => servers.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }

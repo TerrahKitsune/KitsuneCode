@@ -1,18 +1,16 @@
 namespace KitsuneCode.Core.Config;
 
-/// <summary>The checked values of the add-model form, or an error per field.</summary>
-public sealed record ModelFormResult(IReadOnlyDictionary<string, string> Errors, ModelEntry? Entry)
-{
-    public bool Valid => Errors.Count == 0;
-}
-
 /// <summary>
 /// The add-model form's rules, apart from the dialog: blank means unset (kc goes on detecting it); a number is a whole number above 0;
 /// vision is yes or no; the default level must be one of the levels.
 /// </summary>
 public static class ModelForm
 {
-    public const string Context = "context", Output = "output", Vision = "vision", Levels = "levels", Effort = "effort";
+    public const string Context = "context";
+    public const string Output = "output";
+    public const string Vision = "vision";
+    public const string Levels = "levels";
+    public const string Effort = "effort";
 
     public static ModelFormResult Check(string id, string context, string output, string vision, string levels, string effort)
     {
@@ -22,23 +20,52 @@ public static class ModelForm
         switch (vision.Trim().ToLowerInvariant())
         {
             case "": break;
-            case "yes" or "y" or "true": sees = true; break;
-            case "no" or "n" or "false": sees = false; break;
-            default: errors[Vision] = "yes, no, or blank"; break;
+            case "yes" or "y" or "true":
+                sees = true;
+                break;
+            case "no" or "n" or "false":
+                sees = false;
+                break;
+            default:
+                errors[Vision] = "yes, no, or blank";
+                break;
         }
         List<string> levelList = [.. levels.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
-        if (levelList.Count != levelList.Distinct().Count()) errors[Levels] = "each level once";
+        if (levelList.Count != levelList.Distinct().Count())
+        {
+            errors[Levels] = "each level once";
+        }
+
         string? chosen = effort.Trim().Length > 0 ? effort.Trim() : levelList.FirstOrDefault();
-        if (effort.Trim().Length > 0 && levelList.Count == 0) errors[Effort] = "give the reasoning levels first";
-        else if (chosen is not null && levelList.Count > 0 && !levelList.Contains(chosen)) errors[Effort] = $"one of: {string.Join(", ", levelList)}";
-        if (errors.Count > 0) return new ModelFormResult(errors, null);
+        if (effort.Trim().Length > 0 && levelList.Count == 0)
+        {
+            errors[Effort] = "give the reasoning levels first";
+        }
+        else if (chosen is not null && levelList.Count > 0 && !levelList.Contains(chosen))
+        {
+            errors[Effort] = $"one of: {string.Join(", ", levelList)}";
+        }
+
+        if (errors.Count > 0)
+        {
+            return new ModelFormResult(errors, null);
+        }
+
         return new ModelFormResult(errors, new ModelEntry(id, ContextWindow: window, MaxOutputTokens: limit, Vision: sees, ReasoningLevels: levelList, ReasoningEffort: levelList.Count > 0 ? chosen : null));
     }
 
-    static int? Number(string text, string field, Dictionary<string, string> errors)
+    private static int? Number(string text, string field, Dictionary<string, string> errors)
     {
-        if (string.IsNullOrWhiteSpace(text)) return null;
-        if (int.TryParse(text.Trim(), out int n) && n > 0) return n;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        if (int.TryParse(text.Trim(), out int n) && n > 0)
+        {
+            return n;
+        }
+
         errors[field] = "a whole number above 0, or blank";
         return null;
     }

@@ -4,9 +4,10 @@ using System.Text;
 namespace KitsuneCode.Tests.Providers;
 
 /// <summary>An HTTP handler that answers from a queue of canned responses and keeps the request bodies.</summary>
-sealed class FakeHttp : HttpMessageHandler
+internal sealed class FakeHttp : HttpMessageHandler
 {
-    readonly Queue<Func<HttpResponseMessage>> _responses = new();
+    private readonly Queue<Func<HttpResponseMessage>> _responses = new();
+
     public List<string> Bodies { get; } = [];
     public List<HttpRequestMessage> Requests { get; } = [];
 
@@ -31,12 +32,12 @@ sealed class FakeHttp : HttpMessageHandler
         return this;
     }
 
+    public HttpClient Client() => new(this);
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Requests.Add(request);
-        Bodies.Add(request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken));
+        Bodies.Add(request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken));
         return _responses.Count > 0 ? _responses.Dequeue()() : throw new InvalidOperationException("no canned response left");
     }
-
-    public HttpClient Client() => new(this);
 }

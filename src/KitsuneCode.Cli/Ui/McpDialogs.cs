@@ -12,14 +12,19 @@ namespace KitsuneCode.Cli.Ui;
 /// disconnect, add and remove. Changes to <c>mcp.json</c> go through <see cref="McpStore"/> (so a <c>.jsonc</c> file is refused) and reach
 /// the open session at once; connect and disconnect are this session's only and are never written.
 /// </summary>
-sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession session, Action<string> say, Action changed)
+internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession session, Action<string> say, Action changed)
 {
-    static readonly Dictionary<char, string> ServerKeys = new() { ['a'] = "add", ['r'] = "remove", ['c'] = "connect", ['d'] = "disconnect" };
-    static readonly Dictionary<char, string> ToolKeys = new() { ['e'] = "enable", ['d'] = "disable", ['c'] = "connect" };
-    const string AddRow = "+ Add a server";
+    internal const string NotApplied = "The change is saved in mcp.json, but this session has not taken it yet: it was waiting for a server that is connecting. "
+        + "A new session has it, and so does this one after your next change here.";
 
-    readonly McpStore _store = new(paths, session.Log);
-    McpServers Servers => session.Mcp;
+    private const string AddRow = "+ Add a server";
+
+    private static readonly Dictionary<char, string> ServerKeys = new() { ['a'] = "add", ['r'] = "remove", ['c'] = "connect", ['d'] = "disconnect" };
+    private static readonly Dictionary<char, string> ToolKeys = new() { ['e'] = "enable", ['d'] = "disable", ['c'] = "connect" };
+
+    private readonly McpStore _store = new(paths, session.Log);
+
+    private McpServers Servers => session.Mcp;
 
     public void Menu()
     {
@@ -29,76 +34,47 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
             var servers = Servers.Status().OrderBy(s => s.Name, StringComparer.Ordinal).ToList();
             var rows = servers.Select(Row).Append(AddRow).ToList();
             var pick = Dialogs.Pick(app, "MCP servers", "Enter opens a server · a adds one · r removes · c connects or reconnects · d disconnects (this session only) · Esc closes", rows, ServerKeys, selected);
-            if (pick is not var (action, index)) return;
+            if (pick is not var (action, index))
+            {
+                return;
+            }
+
             selected = index;
-            if (action == "add" || (index == servers.Count && action == "open")) { Add(); continue; }
-            if (index == servers.Count) continue;
+            if (action == "add" || (index == servers.Count && action == "open"))
+            {
+                Add();
+                continue;
+            }
+            if (index == servers.Count)
+            {
+                continue;
+            }
+
             string name = servers[index].Name;
             switch (action)
             {
-                case "remove": Remove(name); break;
-                case "connect": Connect(name); break;
-                case "disconnect": Disconnect(name); break;
-                default: ServerMenu(name); break;
+                case "remove":
+                    Remove(name);
+                    break;
+                case "connect":
+                    Connect(name);
+                    break;
+                case "disconnect":
+                    Disconnect(name);
+                    break;
+                default:
+                    ServerMenu(name);
+                    break;
             }
         }
-    }
-
-    static string Row(McpServerStatus s) =>
-        $"{s.Name,-16} {(s.Transport == McpTransport.Http ? "http" : "stdio"),-6} {State(s.State),-13} {s.ToolCount,3} tools{(s.ToolsFromCache ? " (cached)" : "")}{(s.Error is null ? "" : $"  {OneLine(s.Error)}")}";
-
-    static string State(McpServerState state) => state switch
-    {
-        McpServerState.NotStarted => "not started",
-        _ => state.ToString().ToLowerInvariant(),
-    };
-
-    void ServerMenu(string name)
-    {
-        int selected = 0;
-        while (true)
-        {
-            if (!Servers.Status().Any(s => s.Name == name)) return;
-            // What this session applies, which the file only matches once a change has reached the session.
-            var disabled = Servers.DisabledTools(name);
-            var tools = Servers.ReportedTools(name);
-            var status = Servers.Status().Single(s => s.Name == name);
-            if (tools.Count == 0)
-            {
-                if (!Dialogs.Confirm(app, name, $"{name} has not reported any tools yet ({State(status.State)}{(status.Error is null ? "" : $": {OneLine(status.Error)}")}). Connect it now?", "Connect")) return;
-                Connect(name);
-                if (Servers.ReportedTools(name).Count == 0) return;
-                continue;
-            }
-            var rows = tools.Select(t => $"{(disabled.Contains(t.Name) ? "disabled" : "enabled"),-9} {t.Name,-28} {OneLine(t.Description)}").ToList();
-            string help = $"{name}: {State(status.State)}{(status.ToolsFromCache ? ", tools from the cache" : "")}. Enter shows a tool in full · e enables · d disables (saved in mcp.json) · c reconnects · Esc goes back";
-            var pick = Dialogs.Pick(app, $"Tools of {name}", help, rows, ToolKeys, selected);
-            if (pick is not var (action, index)) return;
-            selected = index;
-            switch (action)
-            {
-                case "enable": Change(() => _store.SetToolDisabled(name, tools[index].Name, false)); break;
-                case "disable": Change(() => _store.SetToolDisabled(name, tools[index].Name, true)); break;
-                case "open": ShowTool(tools[index]); break;
-                case "connect": Connect(name); break;
-            }
-        }
-    }
-
-    /// <summary>One tool as its server reported it, read-only: the whole description, then each parameter. Esc goes back.</summary>
-    void ShowTool(McpReportedTool tool)
-    {
-        int width = Math.Max(20, Dialogs.ScreenSize(app).Width * 85 / 100 - 4);
-        Dialogs.Pick(app, tool.Name, "Esc goes back", ToolText(tool, width));
     }
 
     /// <summary>The lines of <see cref="ShowTool"/>, wrapped to <paramref name="width"/>: the description, then each parameter with its type, whether it is required and its description.</summary>
     internal static List<string> ToolText(McpReportedTool tool, int width)
     {
-        List<string> lines = [.. TranscriptView.Wrap(tool.Description is { Length: > 0 } d ? d : "(no description)", width), ""];
+        List<string> lines = [.. TranscriptView.Wrap(tool.Description is { Length: > 0 } d ? d : "(no description)", width), string.Empty];
         var schema = tool.InputSchema;
-        var required = schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array
-            ? names.EnumerateArray().Select(n => n.GetString()).ToHashSet() : [];
+        var required = schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array ? names.EnumerateArray().Select(n => n.GetString()).ToHashSet() : [];
         if (schema.ValueKind != JsonValueKind.Object || !schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object || !properties.EnumerateObject().Any())
         {
             lines.Add("No parameters.");
@@ -109,89 +85,12 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
         {
             lines.Add($"  {parameter.Name}  {TypeOf(parameter.Value)}  {(required.Contains(parameter.Name) ? "required" : "optional")}");
             if (parameter.Value.ValueKind == JsonValueKind.Object && parameter.Value.TryGetProperty("description", out var text) && text.ValueKind == JsonValueKind.String && text.GetString() is { Length: > 0 } description)
+            {
                 lines.AddRange(TranscriptView.Wrap(description, width - 6).Select(l => "      " + l));
+            }
         }
         return lines;
     }
-
-    /// <summary>A parameter's <c>type</c>: a name, or several joined with <c>|</c>; <c>any</c> when the schema names none.</summary>
-    static string TypeOf(JsonElement parameter) =>
-        parameter.ValueKind != JsonValueKind.Object || !parameter.TryGetProperty("type", out var type) ? "any"
-        : type.ValueKind == JsonValueKind.Array ? string.Join("|", type.EnumerateArray().Select(t => t.ToString()))
-        : type.ToString();
-
-    static string OneLine(string? text) => (text ?? "").ReplaceLineEndings(" ").Trim();
-
-    void Add()
-    {
-        string? name = Dialogs.Ask(app, "Add MCP server", "Name (its tools are named mcp__<name>__<tool>):");
-        if (string.IsNullOrWhiteSpace(name)) return;
-        int? type = Dialogs.Choose(app, "Add MCP server", "How kc reaches it (stdio: a program kc starts; http: a server at a URL):", "stdio", "http");
-        if (type is null) return;
-        var server = new McpServerConfig { Type = type == 1 ? McpTransport.Http : McpTransport.Stdio };
-        if (server.Type == McpTransport.Http)
-        {
-            string? url = Dialogs.Ask(app, "Add MCP server", "URL (for example http://127.0.0.1:8770/mcp):");
-            if (url is null) return;
-            server.Url = url.Trim();
-        }
-        else
-        {
-            string? line = Dialogs.Ask(app, "Add MCP server", "Command and its arguments, as on a command line (quote an argument that has spaces):");
-            if (line is null) return;
-            var words = SplitCommandLine(line);
-            server.Command = words.FirstOrDefault();
-            server.Args = [.. words.Skip(1)];
-        }
-        if (Change(() => _store.AddServer(name, server)))
-            say($"Added {name.Trim()}. It starts when an agent that uses its tools runs; c connects it now. env, headers and timeoutMs are set in mcp.json by hand.");
-    }
-
-    void Remove(string name)
-    {
-        bool used = session.OfferedTools.Any(t => t.Name.StartsWith(McpServers.ToolNamePrefix(name), StringComparison.Ordinal));
-        string message = $"Remove {name} from mcp.json?"
-            + (used ? $" The agent {session.Agent.Name} uses it: its tools leave this session's tool definitions and the prompt cache starts over." : "");
-        if (Dialogs.Confirm(app, "Remove MCP server", message, "Remove")) Change(() => _store.RemoveServer(name));
-    }
-
-    void Connect(string name)
-    {
-        var (finished, status) = Dialogs.Wait(app, name, $"Connecting {name}… (Esc cancels)", ct => Servers.ReconnectAsync(name, session.Agent.Config, ct));
-        if (!finished || status is null) { say($"Connecting {name} was cancelled."); return; }
-        if (status.State != McpServerState.Connected) say($"{name} did not connect: {status.Error}");
-    }
-
-    void Disconnect(string name)
-    {
-        var (finished, _) = Dialogs.Wait(app, name, $"Disconnecting {name}…", async ct => { await Servers.DisconnectAsync(name, ct); return true; });
-        if (finished) say($"{name} is disconnected for this session: its tools stay offered, and a call to one says it is offline. c connects it again.");
-    }
-
-    /// <summary>
-    /// Makes a change to <c>mcp.json</c> and brings the open session in line with it. True when both happened. What the store refuses, and a
-    /// change the session has not taken because the user stopped waiting for it, are told to the user.
-    /// </summary>
-    bool Change(Action change)
-    {
-        McpConfig saved;
-        try
-        {
-            change();
-            saved = ConfigLoader.Load(paths).Mcp;
-            changed();
-        }
-        catch (McpStoreException e) { say(e.Message); return false; }
-        catch (ConfigException e) { say(e.Message); return false; }
-        catch (IOException e) { say($"Could not write the file: {e.Message}"); return false; }
-        var (applied, _) = Dialogs.Wait(app, "MCP servers", "Applying the change… (Esc stops waiting)", async ct => { await Servers.ApplyAsync(saved, ct); return true; });
-        if (applied) return true;
-        say(NotApplied);
-        return false;
-    }
-
-    internal const string NotApplied = "The change is saved in mcp.json, but this session has not taken it yet: it was waiting for a server that is connecting. "
-        + "A new session has it, and so does this one after your next change here.";
 
     /// <summary>Words separated by spaces; double or single quotes keep spaces in a word and are removed. A backslash is a path character, not an escape.</summary>
     internal static List<string> SplitCommandLine(string line)
@@ -204,19 +103,242 @@ sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSession sessi
         {
             if (quote is { } open)
             {
-                if (c == open) quote = null;
-                else word.Append(c);
+                if (c == open)
+                {
+                    quote = null;
+                }
+                else
+                {
+                    word.Append(c);
+                }
             }
-            else if (c is '"' or '\'') { quote = c; inWord = true; }
+            else if (c is '"' or '\'')
+            {
+                quote = c;
+                inWord = true;
+            }
             else if (char.IsWhiteSpace(c))
             {
-                if (inWord) words.Add(word.ToString());
+                if (inWord)
+                {
+                    words.Add(word.ToString());
+                }
+
                 word.Clear();
                 inWord = false;
             }
-            else { word.Append(c); inWord = true; }
+            else
+            {
+                word.Append(c);
+                inWord = true;
+            }
         }
-        if (inWord) words.Add(word.ToString());
+        if (inWord)
+        {
+            words.Add(word.ToString());
+        }
+
         return words;
+    }
+
+    private static string Row(McpServerStatus s) =>
+        $"{s.Name,-16} {(s.Transport == McpTransport.Http ? "http" : "stdio"),-6} {State(s.State),-13} {s.ToolCount,3} tools{(s.ToolsFromCache ? " (cached)" : string.Empty)}{(s.Error is null ? string.Empty : $"  {OneLine(s.Error)}")}";
+
+    private static string State(McpServerState state) => state switch
+    {
+        McpServerState.NotStarted => "not started",
+        _ => state.ToString().ToLowerInvariant(),
+    };
+
+    /// <summary>A parameter's <c>type</c>: a name, or several joined with <c>|</c>; <c>any</c> when the schema names none.</summary>
+    private static string TypeOf(JsonElement parameter) =>
+        parameter.ValueKind != JsonValueKind.Object || !parameter.TryGetProperty("type", out var type) ? "any" : type.ValueKind == JsonValueKind.Array ? string.Join("|", type.EnumerateArray().Select(t => t.ToString())) : type.ToString();
+
+    private static string OneLine(string? text) => (text ?? string.Empty).ReplaceLineEndings(" ").Trim();
+
+    private void ServerMenu(string name)
+    {
+        int selected = 0;
+        while (true)
+        {
+            if (!Servers.Status().Any(s => s.Name == name))
+            {
+                return;
+            }
+
+            // What this session applies, which the file only matches once a change has reached the session.
+            var disabled = Servers.DisabledTools(name);
+            var tools = Servers.ReportedTools(name);
+            var status = Servers.Status().Single(s => s.Name == name);
+            if (tools.Count == 0)
+            {
+                if (!Dialogs.Confirm(app, name, $"{name} has not reported any tools yet ({State(status.State)}{(status.Error is null ? string.Empty : $": {OneLine(status.Error)}")}). Connect it now?", "Connect"))
+                {
+                    return;
+                }
+
+                Connect(name);
+                if (Servers.ReportedTools(name).Count == 0)
+                {
+                    return;
+                }
+
+                continue;
+            }
+            var rows = tools.Select(t => $"{(disabled.Contains(t.Name) ? "disabled" : "enabled"),-9} {t.Name,-28} {OneLine(t.Description)}").ToList();
+            string help = $"{name}: {State(status.State)}{(status.ToolsFromCache ? ", tools from the cache" : string.Empty)}. Enter shows a tool in full · e enables · d disables (saved in mcp.json) · c reconnects · Esc goes back";
+            var pick = Dialogs.Pick(app, $"Tools of {name}", help, rows, ToolKeys, selected);
+            if (pick is not var (action, index))
+            {
+                return;
+            }
+
+            selected = index;
+            switch (action)
+            {
+                case "enable":
+                    Change(() => _store.SetToolDisabled(name, tools[index].Name, false));
+                    break;
+                case "disable":
+                    Change(() => _store.SetToolDisabled(name, tools[index].Name, true));
+                    break;
+                case "open":
+                    ShowTool(tools[index]);
+                    break;
+                case "connect":
+                    Connect(name);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>One tool as its server reported it, read-only: the whole description, then each parameter. Esc goes back.</summary>
+    private void ShowTool(McpReportedTool tool)
+    {
+        int width = Math.Max(20, (Dialogs.ScreenSize(app).Width * 85 / 100) - 4);
+        Dialogs.Pick(app, tool.Name, "Esc goes back", ToolText(tool, width));
+    }
+
+    private void Add()
+    {
+        string? name = Dialogs.Ask(app, "Add MCP server", "Name (its tools are named mcp__<name>__<tool>):");
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        int? type = Dialogs.Choose(app, "Add MCP server", "How kc reaches it (stdio: a program kc starts; http: a server at a URL):", "stdio", "http");
+        if (type is null)
+        {
+            return;
+        }
+
+        var server = new McpServerConfig { Type = type == 1 ? McpTransport.Http : McpTransport.Stdio };
+        if (server.Type == McpTransport.Http)
+        {
+            string? url = Dialogs.Ask(app, "Add MCP server", "URL (for example http://127.0.0.1:8770/mcp):");
+            if (url is null)
+            {
+                return;
+            }
+
+            server.Url = url.Trim();
+        }
+        else
+        {
+            string? line = Dialogs.Ask(app, "Add MCP server", "Command and its arguments, as on a command line (quote an argument that has spaces):");
+            if (line is null)
+            {
+                return;
+            }
+
+            var words = SplitCommandLine(line);
+            server.Command = words.FirstOrDefault();
+            server.Args = [.. words.Skip(1)];
+        }
+        if (Change(() => _store.AddServer(name, server)))
+        {
+            say($"Added {name.Trim()}. It starts when an agent that uses its tools runs; c connects it now. env, headers and timeoutMs are set in mcp.json by hand.");
+        }
+    }
+
+    private void Remove(string name)
+    {
+        bool used = session.OfferedTools.Any(t => t.Name.StartsWith(McpServers.ToolNamePrefix(name), StringComparison.Ordinal));
+        string message = $"Remove {name} from mcp.json?"
+            + (used ? $" The agent {session.Agent.Name} uses it: its tools leave this session's tool definitions and the prompt cache starts over." : string.Empty);
+        if (Dialogs.Confirm(app, "Remove MCP server", message, "Remove"))
+        {
+            Change(() => _store.RemoveServer(name));
+        }
+    }
+
+    private void Connect(string name)
+    {
+        var (finished, status) = Dialogs.Wait(app, name, $"Connecting {name}… (Esc cancels)", ct => Servers.ReconnectAsync(name, session.Agent.Config, ct));
+        if (!finished || status is null)
+        {
+            say($"Connecting {name} was cancelled.");
+            return;
+        }
+        if (status.State != McpServerState.Connected)
+        {
+            say($"{name} did not connect: {status.Error}");
+        }
+    }
+
+    private void Disconnect(string name)
+    {
+        var (finished, _) = Dialogs.Wait(app, name, $"Disconnecting {name}…", async ct =>
+        {
+            await Servers.DisconnectAsync(name, ct);
+            return true;
+        });
+        if (finished)
+        {
+            say($"{name} is disconnected for this session: its tools stay offered, and a call to one says it is offline. c connects it again.");
+        }
+    }
+
+    /// <summary>
+    /// Makes a change to <c>mcp.json</c> and brings the open session in line with it. True when both happened. What the store refuses, and a
+    /// change the session has not taken because the user stopped waiting for it, are told to the user.
+    /// </summary>
+    private bool Change(Action change)
+    {
+        McpConfig saved;
+        try
+        {
+            change();
+            saved = ConfigLoader.Load(paths).Mcp;
+            changed();
+        }
+        catch (McpStoreException e)
+        {
+            say(e.Message);
+            return false;
+        }
+        catch (ConfigException e)
+        {
+            say(e.Message);
+            return false;
+        }
+        catch (IOException e)
+        {
+            say($"Could not write the file: {e.Message}");
+            return false;
+        }
+        var (applied, _) = Dialogs.Wait(app, "MCP servers", "Applying the change… (Esc stops waiting)", async ct =>
+        {
+            await Servers.ApplyAsync(saved, ct);
+            return true;
+        });
+        if (applied)
+        {
+            return true;
+        }
+
+        say(NotApplied);
+        return false;
     }
 }

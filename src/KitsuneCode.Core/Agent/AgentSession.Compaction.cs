@@ -24,16 +24,95 @@ public sealed partial class AgentSession
         Be concise and factual, in plain bullet points. Don't call any tools; reply with the summary only.
         """;
 
-    long _contextTokens;
-    long _pendingChars;
+    public const int MaxCompactionFailures = 3;
 
-    Message? LastCompaction => _messages.LastOrDefault(IsCompaction);
+    /// <summary>The usage <see cref="UsageRecord.Purpose"/> of every summary request, so none counts as the conversation's own call.</summary>
+    public const string CompactionPurpose = "compaction";
+
+    public const string ContinueMessage = "Context was compacted. Continue with the task where you left off.";
+
+    /// <summary>The share of the context (by size) that compacting a turn in progress must free, or fewer steps are kept.</summary>
+    private const double MinFreedShare = 0.2;
+    private const string TextOnlyReminder = "Reply with the summary as plain text only. Do not call any tool.";
+
+    private long _contextTokens;
+    private long _pendingChars;
+
+    /// <summary>Set when automatic compaction failed <see cref="MaxCompactionFailures"/> times in a row, so it isn't retried on every step.</summary>
+    private bool _autoCompactionPaused;
+    private int _autoCompactionFailures;
+
+    /// <summary>The message count at which an automatic compaction found nothing to compact; it looks again once the turn has grown.</summary>
+    private int _skippedAtMessages = -1;
+    private bool _skipNoticed;
+
+    /// <summary>The share of the context window at which compaction starts: agent, else model, else defaults.</summary>
+    public double CompactAt => Agent.Config.Compaction.At ?? ModelConfig.CompactAt ?? _services.Config.App.Defaults.CompactAt;
+
+    /// <summary>A rough count of the context the next call sends: the last call's prompt and reply, plus what came since.</summary>
+    public long ContextEstimate => _contextTokens + (_pendingChars / 4);
+
+    /// <summary>The context's size to show: the prompt of the last call; after a compaction (or when the last call is not the last message) the estimate, until the next call says.</summary>
+    public long ContextTokens => _contextTokens > 0 || LastUsage is null ? LastUsage?.PromptTokens ?? 0 : ContextEstimate;
+
+    private Message? LastCompaction => _messages.LastOrDefault(IsCompaction);
+
+    /// <summary>
+    /// Compacts now (<paramref name="trigger"/>: auto, manual or overflow). Returns false when there is nothing new to
+    /// summarize before the kept turns, or the model gave no summary; the history is then left as it is.
+    /// </summary>
+    public Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken) => CompactAsync(trigger, cancellationToken, null);
+
+    private static bool IsCompaction(Message m) => m.Parts.Any(p => p is CompactionPart);
+
+    /// <summary>
+    /// A kept message from before a compaction, without its signed or redacted (Anthropic) thinking: the rebuilt
+    /// history no longer matches what those blocks were produced in, and the API's history check rejects them.
+    /// </summary>
+    private static Message WithoutSignedReasoning(Message m)
+    {
+        if (!m.Parts.Any(p => p is ReasoningPart { Signature: not null } or ReasoningPart { Redacted: not null }))
+        {
+            return m;
+        }
+
+        return CopyWithParts(m, m.Parts.Where(p => p is not ReasoningPart { Signature: not null } and not ReasoningPart { Redacted: not null }));
+    }
+
+    private static Message SummaryMessage(CompactionPart compaction) => new()
+    {
+        SessionId = string.Empty, Role = Role.User, AgentHash = string.Empty, Model = new ModelRef(string.Empty, string.Empty, string.Empty), Synthetic = true,
+        Parts = { new TextPart { Text = $"This conversation was compacted. Summary of the earlier part:\n\n{compaction.Summary}" } },
+    };
+
+    private static long MessageChars(Message m) => m.Parts.Sum(p => p switch
+    {
+        TextPart t => t.Text.Length,
+        ReasoningPart r => r.Text.Length,
+        ToolCallPart c => c.Output.Length + (c.RawInput?.Length ?? c.Input.ToString().Length),
+        _ => 0,
+    });
+
+    /// <summary>Index in <paramref name="context"/> of the first message of the last <paramref name="turns"/> turns (a turn starts at a real user message, not a synthetic note).</summary>
+    private static int KeptTurnsStart(IReadOnlyList<Message> context, int turns)
+    {
+        int seen = 0;
+        for (int i = context.Count - 1; i >= 0; i--)
+        {
+            if (context[i].Role == Role.User && !context[i].Synthetic && context[i].Seq > 0 && ++seen == turns)
+            {
+                return i;
+            }
+        }
+
+        return 0;
+    }
 
     /// <summary>
     /// On resume: a reply that was still streaming when its process died is marked interrupted (kept, not sent again),
     /// and tool calls that never finished get an error result so the history stays well-formed. Nothing is replayed.
     /// </summary>
-    void MarkInterrupted()
+    private void MarkInterrupted()
     {
         bool any = false;
         foreach (var message in _messages)
@@ -51,41 +130,21 @@ public sealed partial class AgentSession
                 call.Output = "Interrupted: KitsuneCode stopped before this tool call finished.";
                 changed = true;
             }
-            if (!changed) continue;
+            if (!changed)
+            {
+                continue;
+            }
+
             _services.Store.UpdateMessage(message);
             any = true;
         }
-        if (any) Notify("The last run of this session was interrupted; its partial reply is kept and marked.");
+        if (any)
+        {
+            Notify("The last run of this session was interrupted; its partial reply is kept and marked.");
+        }
     }
 
-    static bool IsCompaction(Message m) => m.Parts.Any(p => p is CompactionPart);
-
-    /// <summary>
-    /// A kept message from before a compaction, without its signed or redacted (Anthropic) thinking: the rebuilt
-    /// history no longer matches what those blocks were produced in, and the API's history check rejects them.
-    /// </summary>
-    static Message WithoutSignedReasoning(Message m)
-    {
-        if (!m.Parts.Any(p => p is ReasoningPart { Signature: not null } or ReasoningPart { Redacted: not null })) return m;
-        return CopyWithParts(m, m.Parts.Where(p => p is not ReasoningPart { Signature: not null } and not ReasoningPart { Redacted: not null }));
-    }
-
-    static Message SummaryMessage(CompactionPart compaction) => new()
-    {
-        SessionId = "", Role = Role.User, AgentHash = "", Model = new ModelRef("", "", ""), Synthetic = true,
-        Parts = { new TextPart { Text = $"This conversation was compacted. Summary of the earlier part:\n\n{compaction.Summary}" } },
-    };
-
-    /// <summary>The share of the context window at which compaction starts: agent, else model, else defaults.</summary>
-    public double CompactAt => Agent.Config.Compaction.At ?? ModelConfig.CompactAt ?? _services.Config.App.Defaults.CompactAt;
-
-    /// <summary>A rough count of the context the next call sends: the last call's prompt and reply, plus what came since.</summary>
-    public long ContextEstimate => _contextTokens + _pendingChars / 4;
-
-    /// <summary>The context's size to show: the prompt of the last call; after a compaction (or when the last call is not the last message) the estimate, until the next call says.</summary>
-    public long ContextTokens => _contextTokens > 0 || LastUsage is null ? LastUsage?.PromptTokens ?? 0 : ContextEstimate;
-
-    void InitContextEstimate()
+    private void InitContextEstimate()
     {
         var last = _messages.LastOrDefault(m => m.State == MessageState.Complete);
         if (LastUsage is { } usage && last is not null && !IsCompaction(last) && usage.MessageId == last.Id)
@@ -100,38 +159,25 @@ public sealed partial class AgentSession
         }
     }
 
-    static long MessageChars(Message m) => m.Parts.Sum(p => p switch
+    private void Skip(string trigger, string why)
     {
-        TextPart t => t.Text.Length,
-        ReasoningPart r => r.Text.Length,
-        ToolCallPart c => c.Output.Length + (c.RawInput?.Length ?? c.Input.ToString().Length),
-        _ => 0,
-    });
-
-    /// <summary>Set when automatic compaction failed <see cref="MaxCompactionFailures"/> times in a row, so it isn't retried on every step.</summary>
-    bool _autoCompactionPaused;
-    int _autoCompactionFailures;
-
-    public const int MaxCompactionFailures = 3;
-
-    /// <summary>The share of the context (by size) that compacting a turn in progress must free, or fewer steps are kept.</summary>
-    const double MinFreedShare = 0.2;
-
-    /// <summary>The usage <see cref="UsageRecord.Purpose"/> of every summary request, so none counts as the conversation's own call.</summary>
-    public const string CompactionPurpose = "compaction";
-    const string TextOnlyReminder = "Reply with the summary as plain text only. Do not call any tool.";
-
-    /// <summary>The message count at which an automatic compaction found nothing to compact; it looks again once the turn has grown.</summary>
-    int _skippedAtMessages = -1;
-    bool _skipNoticed;
-
-    void Skip(string trigger, string why)
-    {
-        if (trigger != "auto") { Notify(why); return; }
+        if (trigger != "auto")
+        {
+            Notify(why);
+            return;
+        }
         _skippedAtMessages = MessageCount;
+
         // One notice per run; the later ones go to the log.
-        if (_skipNoticed) Log.Write(why);
-        else Notify(why);
+        if (_skipNoticed)
+        {
+            Log.Write(why);
+        }
+        else
+        {
+            Notify(why);
+        }
+
         _skipNoticed = true;
     }
 
@@ -140,10 +186,14 @@ public sealed partial class AgentSession
     /// threshold; after <see cref="MaxCompactionFailures"/> failures in a row automatic compaction pauses for the rest of the run,
     /// with a notice and an error event.
     /// </summary>
-    void CompactionFailed(string trigger, string why)
+    private void CompactionFailed(string trigger, string why)
     {
         Notify(why);
-        if (trigger != "auto" || ++_autoCompactionFailures < MaxCompactionFailures) return;
+        if (trigger != "auto" || ++_autoCompactionFailures < MaxCompactionFailures)
+        {
+            return;
+        }
+
         _autoCompactionPaused = true;
         string stopped = $"Automatic compaction failed {MaxCompactionFailures} times in a row and is paused until the next run; compact by hand with /compact, or the context may overflow.";
         Log.Write(stopped);
@@ -151,20 +201,24 @@ public sealed partial class AgentSession
         Notify(stopped);
     }
 
-    async Task CompactIfNeededAsync(Totals totals, CancellationToken cancellationToken)
+    private async Task CompactIfNeededAsync(Totals totals, CancellationToken cancellationToken)
     {
-        if (_autoCompactionPaused || _skippedAtMessages == MessageCount || ContextWindow is not { } window || ContextEstimate < CompactAt * window) return;
-        try { await CompactAsync("auto", cancellationToken, totals); }
-        catch (ProviderException e) { CompactionFailed("auto", $"Compaction failed: {e.Message}. The history is kept as it is."); }
+        if (_autoCompactionPaused || _skippedAtMessages == MessageCount || ContextWindow is not { } window || ContextEstimate < CompactAt * window)
+        {
+            return;
+        }
+
+        try
+        {
+            await CompactAsync("auto", cancellationToken, totals);
+        }
+        catch (ProviderException e)
+        {
+            CompactionFailed("auto", $"Compaction failed: {e.Message}. The history is kept as it is.");
+        }
     }
 
-    /// <summary>
-    /// Compacts now (<paramref name="trigger"/>: auto, manual or overflow). Returns false when there is nothing new to
-    /// summarize before the kept turns, or the model gave no summary; the history is then left as it is.
-    /// </summary>
-    public Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken) => CompactAsync(trigger, cancellationToken, null);
-
-    async Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken, Totals? totals)
+    private async Task<bool> CompactAsync(string trigger, CancellationToken cancellationToken, Totals? totals)
     {
         // Summarise: whole turns when between turns, else everything but the last steps of the turn.
         var context = Context();
@@ -177,12 +231,21 @@ public sealed partial class AgentSession
 
         string instructions = await CompactionInstructionsAsync(trigger, cancellationToken);
         var toSummarize = context.Take(keepFrom).ToList();
-        ChatRequest SummaryRequest(string text) => new(Model, ModelConfig, SystemPrompt,
-            [.. toSummarize, new Message
+        ChatRequest SummaryRequest(string text) => new(
+            Model,
+            ModelConfig,
+            SystemPrompt,
+            [
+                .. toSummarize, new Message
             {
                 SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true,
                 Parts = { new TextPart { Text = text } },
-            }], _tools.Definitions, EffectiveEffort, Vision, NoToolCalls: true);
+            }
+            ],
+            _tools.Definitions,
+            EffectiveEffort,
+            Vision,
+            NoToolCalls: true);
 
         // The tools stay in the request so the prompt prefix (and the server's cache of it) is the same, but none may be called.
         // A model that calls one anyway gets one more try with a short instruction to answer in text.
@@ -198,9 +261,14 @@ public sealed partial class AgentSession
             totals?.Add(usage);
             _sink.Emit(new UsageReported(usage));
             bool toolCall = finished.Finish == "tool_calls";
+
             // A summary cut off by the output limit would drop the rest of what it had to keep.
             bool cutOff = finished.Finish == "length";
-            if (!toolCall && !cutOff && summary.Length > 0) break;
+            if (!toolCall && !cutOff && summary.Length > 0)
+            {
+                break;
+            }
+
             _services.Store.AddUsage(usage);
             if (toolCall && attempt == 1)
             {
@@ -208,10 +276,7 @@ public sealed partial class AgentSession
                 asked = instructions + "\n\n" + TextOnlyReminder;
                 continue;
             }
-            CompactionFailed(trigger, toolCall
-                ? "Compaction failed: the model called a tool instead of writing the summary, twice. The history is kept as it is."
-                : cutOff ? "Compaction failed: the summary was cut off by the output limit. The history is kept as it is."
-                : "Compaction failed: the model wrote an empty summary. The history is kept as it is.");
+            CompactionFailed(trigger, toolCall ? "Compaction failed: the model called a tool instead of writing the summary, twice. The history is kept as it is." : cutOff ? "Compaction failed: the summary was cut off by the output limit. The history is kept as it is." : "Compaction failed: the model wrote an empty summary. The history is kept as it is.");
             return false;
         }
 
@@ -220,21 +285,33 @@ public sealed partial class AgentSession
             SessionId = Id, Role = Role.Assistant, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = true, SubagentId = SubagentId,
             Finish = finished.Finish, CompletedAt = DateTimeOffset.UtcNow,
         };
-        if (reasoning.Length > 0) marker.Parts.Add(new ReasoningPart { Text = reasoning });
+        if (reasoning.Length > 0)
+        {
+            marker.Parts.Add(new ReasoningPart { Text = reasoning });
+        }
+
         marker.Parts.Add(new CompactionPart
         {
             Summary = summary, Trigger = trigger, PromptSeq = split.PromptIndex is { } p ? context[p].Seq : null,
             KeepFromSeq = keepFrom < context.Count ? context[keepFrom].Seq : context[^1].Seq + 1,
         });
         _services.Store.AppendMessage(marker);
-        lock (_messagesLock) _messages.Add(marker);
+        lock (_messagesLock)
+        {
+            _messages.Add(marker);
+        }
+
         _services.Store.AddUsage(UsageOf(finished, timer, Model, marker.Id, CompactionPurpose));
         Log.Write($"compacted ({trigger}): {context.Count} messages → summary of {summary.Length} chars + {context.Count - keepFrom} kept");
         _sink.Emit(new CompactionHappened(trigger, summary));
 
         // The state follows the marker at once: the hooks below can be cancelled, and the history is compacted either way.
         // A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.
-        if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant) AddUserMessage(ContinueMessage, synthetic: true, source: "compaction");
+        if (_runInProgress && _messages.LastOrDefault(m => !IsCompaction(m))?.Role == Role.Assistant)
+        {
+            AddUserMessage(ContinueMessage, synthetic: true, source: "compaction");
+        }
+
         _autoCompactionFailures = 0;
         _autoCompactionPaused = false;
         _skippedAtMessages = -1;
@@ -248,6 +325,7 @@ public sealed partial class AgentSession
             input["compact_summary"] = summary;
             await Hooks.RunAsync("PostCompact", input, null, cancellationToken);
         }
+
         // The session's SessionStart hooks belong to the session; a sub-agent keeps the context it was given.
         if (!IsSubAgent)
         {
@@ -258,32 +336,48 @@ public sealed partial class AgentSession
     }
 
     /// <summary>After a compaction nothing is known of the context's size but its text.</summary>
-    void ResetContextEstimate()
+    private void ResetContextEstimate()
     {
         _contextTokens = 0;
         _pendingChars = SystemPrompt.Length + Context().Sum(MessageChars);
     }
-
-    public const string ContinueMessage = "Context was compacted. Continue with the task where you left off.";
 
     /// <summary>
     /// Where to cut: when earlier turns can go, the last <c>keepTurns</c> turns are kept whole; otherwise (one long turn is
     /// all there is, or its earlier turns are already summarised) everything but the last <c>keepSteps</c> steps goes into the summary, and the turn's own prompt
     /// is kept verbatim after it. Null when there is nothing new to summarise.
     /// </summary>
-    (int KeepFrom, int? PromptIndex)? FindCompactionSplit(IReadOnlyList<Message> context)
+    private (int KeepFrom, int? PromptIndex)? FindCompactionSplit(IReadOnlyList<Message> context)
     {
         int? previousStart = LastCompaction?.Parts.OfType<CompactionPart>().Single().KeepFromSeq;
         int turnFrom = KeptTurnsStart(context, Math.Max(1, Agent.Config.Compaction.KeepTurns));
-        if (turnFrom <= 0) turnFrom = KeptTurnsStart(context, 1);
+        if (turnFrom <= 0)
+        {
+            turnFrom = KeptTurnsStart(context, 1);
+        }
+
         // Only worth a model call when the kept turns start later than the last compaction's did.
-        if (turnFrom > 0 && (previousStart is null || context[turnFrom].Seq > previousStart)) return (turnFrom, null);
+        if (turnFrom > 0 && (previousStart is null || context[turnFrom].Seq > previousStart))
+        {
+            return (turnFrom, null);
+        }
 
         int prompt = -1;
         for (int i = context.Count - 1; i >= 0 && prompt < 0; i--)
-            if (context[i].Role == Role.User && !context[i].Synthetic && context[i].Seq > 0) prompt = i;
-        if (prompt < 0) return null;
+        {
+            if (context[i].Role == Role.User && !context[i].Synthetic && context[i].Seq > 0)
+            {
+                prompt = i;
+            }
+        }
+
+        if (prompt < 0)
+        {
+            return null;
+        }
+
         var steps = Enumerable.Range(prompt + 1, context.Count - prompt - 1).Where(i => context[i].Role == Role.Assistant).ToList();
+
         // The last KeepSteps steps stay, unless that leaves too little to summarize: a few big tool results can be most of the
         // context, and keeping them whole would free nothing. Then fewer stay, down to the last step.
         int keep = Agent.Config.Compaction.KeepSteps;
@@ -292,7 +386,10 @@ public sealed partial class AgentSession
         for (; kept > 1; kept--)
         {
             long freed = context.Take(steps[steps.Count - kept]).Sum(MessageChars);
-            if (freed >= total * MinFreedShare) break;
+            if (freed >= total * MinFreedShare)
+            {
+                break;
+            }
         }
         int keepFrom = kept > 0 ? steps[steps.Count - kept] : prompt + 1;
         int first = LastCompaction is null ? 0 : 1;
@@ -300,34 +397,32 @@ public sealed partial class AgentSession
         return somethingNew ? (keepFrom, prompt) : null;
     }
 
-    /// <summary>Index in <paramref name="context"/> of the first message of the last <paramref name="turns"/> turns (a turn starts at a real user message, not a synthetic note).</summary>
-    static int KeptTurnsStart(IReadOnlyList<Message> context, int turns)
-    {
-        int seen = 0;
-        for (int i = context.Count - 1; i >= 0; i--)
-            if (context[i].Role == Role.User && !context[i].Synthetic && context[i].Seq > 0 && ++seen == turns) return i;
-        return 0;
-    }
-
-    async Task<string> CompactionInstructionsAsync(string trigger, CancellationToken cancellationToken)
+    private async Task<string> CompactionInstructionsAsync(string trigger, CancellationToken cancellationToken)
     {
         if (Hooks.Has("PreCompact"))
         {
             var input = ContextHookInput("PreCompact");
             input["trigger"] = trigger;
-            if ((await Hooks.RunAsync("PreCompact", input, null, cancellationToken)).AdditionalContext is { } fromHook) return fromHook;
+            if ((await Hooks.RunAsync("PreCompact", input, null, cancellationToken)).AdditionalContext is { } fromHook)
+            {
+                return fromHook;
+            }
         }
         var compaction = Agent.Config.Compaction;
         if (compaction.PromptFile is { } file)
         {
             string path = KitsunePaths.Expand(file);
-            if (!File.Exists(path)) throw new ConfigException(path, null, $"compaction prompt file of agent '{Agent.Name}' not found");
+            if (!File.Exists(path))
+            {
+                throw new ConfigException(path, null, $"compaction prompt file of agent '{Agent.Name}' not found");
+            }
+
             return File.ReadAllText(path).Trim();
         }
         return compaction.Prompt ?? DefaultCompactionPrompt;
     }
 
-    async Task<(string Summary, string Reasoning, CallFinished Finished, CallTimer Timer)> SummarizeAsync(ChatRequest request, CancellationToken cancellationToken, string? provider = null, int? maxAttempts = null)
+    private async Task<(string Summary, string Reasoning, CallFinished Finished, CallTimer Timer)> SummarizeAsync(ChatRequest request, CancellationToken cancellationToken, string? provider = null, int? maxAttempts = null)
     {
         int attempts = Math.Max(1, maxAttempts ?? _services.Config.App.Retries);
         for (int attempt = 1; ; attempt++)
@@ -342,8 +437,12 @@ public sealed partial class AgentSession
                     timer.Token();
                     switch (e)
                     {
-                        case TextChunk t: text.Append(t.Text); break;
-                        case ReasoningChunk r: reasoning.Append(r.Text); break;
+                        case TextChunk t:
+                            text.Append(t.Text);
+                            break;
+                        case ReasoningChunk r:
+                            reasoning.Append(r.Text);
+                            break;
                         case CallFinished f: return (text.ToString().Trim(), reasoning.ToString(), f, timer);
                     }
                 }

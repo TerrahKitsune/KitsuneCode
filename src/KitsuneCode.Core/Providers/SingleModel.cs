@@ -16,7 +16,11 @@ public static class SingleModel
     public static string NameOf(string listedId)
     {
         string name = listedId[(listedId.LastIndexOfAny(['/', '\\']) + 1)..];
-        if (name.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) name = name[..^5];
+        if (name.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase))
+        {
+            name = name[..^5];
+        }
+
         return name.Length > 0 ? name : listedId;
     }
 
@@ -47,19 +51,40 @@ public static class SingleModel
     public static Task ProbeAllAsync(AppConfig app, IProviderFactory providers, CancellationToken cancellationToken) =>
         Task.WhenAll(app.Providers.Where(p => p.Value.Type == ProviderType.Single).Select(p => ProbeAsync(app, providers, p.Key, cancellationToken)));
 
-    static async Task<ModelConfig> AskAsync(IProviderFactory providers, string provider, CancellationToken cancellationToken)
+    private static async Task<ModelConfig> AskAsync(IProviderFactory providers, string provider, CancellationToken cancellationToken)
     {
-        if (providers.For(provider) is not ILoadedModelLookup server) return ModelConfig.Offline(provider);
+        if (providers.For(provider) is not ILoadedModelLookup server)
+        {
+            return ModelConfig.Offline(provider);
+        }
+
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(ProbeLimit);
         string? listed;
-        try { listed = await server.FirstListedModelAsync(timeout.Token); }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested) { return ModelConfig.Offline(provider); }
-        if (listed is null) return ModelConfig.Offline(provider);
+        try
+        {
+            listed = await server.FirstListedModelAsync(timeout.Token);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return ModelConfig.Offline(provider);
+        }
+        if (listed is null)
+        {
+            return ModelConfig.Offline(provider);
+        }
+
         LoadedModelInfo? info;
+
         // A server that is not llama.cpp has no /props: the model is still there, with nothing reported about it.
-        try { info = await server.LoadedModelAsync(timeout.Token, askSlots: true); }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested) { info = null; }
+        try
+        {
+            info = await server.LoadedModelAsync(timeout.Token, askSlots: true);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            info = null;
+        }
         return From(provider, listed, info);
     }
 }

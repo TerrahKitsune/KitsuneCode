@@ -8,7 +8,7 @@ internal sealed class TurnActivity
     /// <summary>Between the things that can be named: the request is out and nothing has come back yet.</summary>
     public const string Waiting = "Working…";
 
-    readonly Dictionary<string, string> _runningTools = [];
+    private readonly Dictionary<string, string> _runningTools = [];
 
     public string Text { get; private set; } = Waiting;
 
@@ -30,12 +30,16 @@ internal sealed class TurnActivity
             RunError { Retryable: true } retry => string.Join(' ', retry.Message.Split(' ').Take(2)),
             _ => null,
         };
-        if (text is null || text == Text) return false;
+        if (text is null || text == Text)
+        {
+            return false;
+        }
+
         Text = text;
         return true;
     }
 
-    string Tools(Action change)
+    private string Tools(Action change)
     {
         change();
         return _runningTools.Count switch

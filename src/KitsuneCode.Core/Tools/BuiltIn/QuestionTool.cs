@@ -4,13 +4,6 @@ using System.Text.Json;
 
 namespace KitsuneCode.Core.Tools.BuiltIn;
 
-public sealed record QuestionOption(string Label, string Description);
-
-public sealed record Question(string Text, string Header, IReadOnlyList<QuestionOption> Options, bool MultiSelect);
-
-/// <summary>What the user picked for one question, and the text they typed under "Other" if any.</summary>
-public sealed record QuestionAnswer(IReadOnlyList<string> Chosen, string? Other);
-
 /// <summary>Puts questions in front of the user. A null result means the user declined to answer.</summary>
 public interface IQuestionAsker
 {
@@ -26,6 +19,7 @@ public sealed class QuestionTool(IQuestionAsker asker) : ITool
     public const string Declined = "The user declined to answer.";
 
     public const string ToolName = "question";
+
     public string Name => ToolName;
 
     public string Description => """
@@ -87,46 +81,82 @@ public sealed class QuestionTool(IQuestionAsker asker) : ITool
     {
         var questions = Parse(input);
         var answers = await asker.AskAsync(questions, cancellationToken);
-        if (answers is null) return new ToolResult(Declined);
+        if (answers is null)
+        {
+            return new ToolResult(Declined);
+        }
+
         return new ToolResult("The user answered:\n" + string.Join("\n", questions.Select((q, i) => $"- \"{q.Text}\" = \"{AnswerText(q, answers[i])}\"")));
     }
 
-    static string AnswerText(Question question, QuestionAnswer answer)
+    private static string AnswerText(Question question, QuestionAnswer answer)
     {
         // A typed answer replaces the single choice; for a multi-select it is one more entry.
-        if (!string.IsNullOrWhiteSpace(answer.Other) && !question.MultiSelect) return answer.Other.Trim();
+        if (!string.IsNullOrWhiteSpace(answer.Other) && !question.MultiSelect)
+        {
+            return answer.Other.Trim();
+        }
+
         var parts = answer.Chosen.ToList();
-        if (!string.IsNullOrWhiteSpace(answer.Other)) parts.Add(answer.Other.Trim());
+        if (!string.IsNullOrWhiteSpace(answer.Other))
+        {
+            parts.Add(answer.Other.Trim());
+        }
+
         return string.Join(", ", parts);
     }
 
-    static List<Question> Parse(JsonElement input)
+    private static List<Question> Parse(JsonElement input)
     {
         if (input.ValueKind != JsonValueKind.Object || !input.TryGetProperty("questions", out var list) || list.ValueKind != JsonValueKind.Array)
+        {
             throw new ToolArgumentException("The required parameter 'questions' is missing; it must be a list of 1 to 4 questions.");
+        }
+
         var items = list.EnumerateArray().ToList();
-        if (items.Count is < 1 or > 4) throw new ToolArgumentException($"Ask 1 to 4 questions per call; got {items.Count}.");
+        if (items.Count is < 1 or > 4)
+        {
+            throw new ToolArgumentException($"Ask 1 to 4 questions per call; got {items.Count}.");
+        }
 
         var questions = new List<Question>();
         for (int i = 0; i < items.Count; i++)
         {
             string at = $"Question {i + 1}";
-            string text = ToolArgs.OptionalString(items[i], "question")?.Trim() ?? "";
-            if (text.Length == 0) throw new ToolArgumentException($"{at} has no 'question' text.");
-            string header = ToolArgs.OptionalString(items[i], "header")?.Trim() ?? "";
+            string text = ToolArgs.OptionalString(items[i], "question")?.Trim() ?? string.Empty;
+            if (text.Length == 0)
+            {
+                throw new ToolArgumentException($"{at} has no 'question' text.");
+            }
+
+            string header = ToolArgs.OptionalString(items[i], "header")?.Trim() ?? string.Empty;
             if (!items[i].TryGetProperty("options", out var optionList) || optionList.ValueKind != JsonValueKind.Array)
+            {
                 throw new ToolArgumentException($"{at} needs 'options': a list of 2 to 4 choices.");
+            }
+
             var options = optionList.EnumerateArray().ToList();
-            if (options.Count is < 2 or > 4) throw new ToolArgumentException($"{at} has {options.Count} options; it needs 2 to 4.");
+            if (options.Count is < 2 or > 4)
+            {
+                throw new ToolArgumentException($"{at} has {options.Count} options; it needs 2 to 4.");
+            }
+
             var parsed = new List<QuestionOption>();
             foreach (var option in options)
             {
-                string label = ToolArgs.OptionalString(option, "label")?.Trim() ?? "";
-                if (label.Length == 0) throw new ToolArgumentException($"{at} has an option with an empty 'label'.");
-                parsed.Add(new QuestionOption(label, ToolArgs.OptionalString(option, "description")?.Trim() ?? ""));
+                string label = ToolArgs.OptionalString(option, "label")?.Trim() ?? string.Empty;
+                if (label.Length == 0)
+                {
+                    throw new ToolArgumentException($"{at} has an option with an empty 'label'.");
+                }
+
+                parsed.Add(new QuestionOption(label, ToolArgs.OptionalString(option, "description")?.Trim() ?? string.Empty));
             }
             if (parsed.Select(o => o.Label).Distinct(StringComparer.OrdinalIgnoreCase).Count() != parsed.Count)
+            {
                 throw new ToolArgumentException($"{at} has options with the same label; the labels must differ.");
+            }
+
             questions.Add(new Question(text, header.Length > 0 ? header : at, parsed, ToolArgs.OptionalBool(items[i], "multiSelect")));
         }
         return questions;

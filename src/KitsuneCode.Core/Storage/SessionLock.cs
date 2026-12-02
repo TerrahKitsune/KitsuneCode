@@ -1,4 +1,3 @@
-using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Core.Storage;
@@ -12,11 +11,12 @@ public sealed class SessionLock : IDisposable
 {
     public const string FileName = "session.lock";
 
-    readonly FileStream _file;
+    private const int ProbeRetries = 20;
+    private const int ProbeRetryDelay = 10;
 
-    SessionLock(FileStream file) => _file = file;
+    private readonly FileStream _file;
 
-    static string FilePath(string sessionLogDir) => Path.Combine(sessionLogDir, FileName);
+    private SessionLock(FileStream file) => _file = file;
 
     /// <summary>
     /// Takes the lock, or returns null when another process (or handle) holds it. The retries ride out an
@@ -27,14 +27,20 @@ public sealed class SessionLock : IDisposable
         Directory.CreateDirectory(sessionLogDir);
         for (int attempt = 1; ; attempt++)
         {
-            try { return new SessionLock(new FileStream(FilePath(sessionLogDir), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)); }
-            catch (IOException) when (attempt < ProbeRetries) { Thread.Sleep(ProbeRetryDelay); }
-            catch (IOException) { return null; }
+            try
+            {
+                return new SessionLock(new FileStream(FilePath(sessionLogDir), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+            }
+            catch (IOException) when (attempt < ProbeRetries)
+            {
+                Thread.Sleep(ProbeRetryDelay);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
         }
     }
-
-    const int ProbeRetries = 20;
-    const int ProbeRetryDelay = 10;
 
     /// <summary>
     /// Whether the lock is held: the live check, answered at once. It opens the file sharing it with other probes, so
@@ -43,15 +49,28 @@ public sealed class SessionLock : IDisposable
     public static bool IsHeld(string sessionLogDir)
     {
         string path = FilePath(sessionLogDir);
-        if (!File.Exists(path)) return false;
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
         try
         {
             using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             return false;
         }
-        catch (FileNotFoundException) { return false; }
-        catch (DirectoryNotFoundException) { return false; }
-        catch (IOException) { return true; }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
     }
 
     /// <summary>The refusal text for a session that is open elsewhere, or null when its lock is free.</summary>
@@ -59,13 +78,9 @@ public sealed class SessionLock : IDisposable
         IsHeld(paths.SessionLogDir(sessionId)) ? OpenElsewhere(sessionId, store.GetSession(sessionId)?.LivePid) : null;
 
     public static string OpenElsewhere(string sessionId, int? pid) =>
-        $"Session {sessionId} is open in another kc{(pid is { } p ? $" (pid {p})" : "")}.";
+        $"Session {sessionId} is open in another kc{(pid is { } p ? $" (pid {p})" : string.Empty)}.";
 
     public void Dispose() => _file.Dispose();
+
+    private static string FilePath(string sessionLogDir) => Path.Combine(sessionLogDir, FileName);
 }
-
-/// <summary>The session is open in another <c>kc</c>.</summary>
-public sealed class SessionLockedException(string message) : SessionException(message);
-
-/// <summary>The session database is from a newer <c>kc</c> than this one and may not be written to.</summary>
-public sealed class SessionDatabaseException(string message) : SessionException(message);

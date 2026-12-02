@@ -8,36 +8,9 @@ namespace KitsuneCode.Tests.Providers;
 /// <summary>What both providers do with a failed connection, an odd error body and a stream that goes quiet.</summary>
 public class ProviderHttpTests
 {
-    static readonly ModelRef Local = new("local", "p", "local");
-
-    static ChatRequest Request() =>
-        new(Local, new ModelConfig { Provider = "p", Id = "local", MaxOutputTokens = 1000 }, "system", [new Message { SessionId = "s", Role = Role.User, AgentHash = "a", Model = Local, Parts = { new TextPart { Text = "hi" } } }], [], null);
+    private static readonly ModelRef Local = new("local", "p", "local");
 
     public static TheoryData<string, string> Providers => new() { { "openai", "http://127.0.0.1:1/v1" }, { "anthropic", "http://127.0.0.1:1/v1" } };
-
-    static IChatProvider Provider(string kind, HttpClient http) => kind == "openai"
-        ? new OpenAIProvider("p", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://127.0.0.1:1/v1" }, http)
-        : new AnthropicProvider("p", new ProviderConfig { Type = ProviderType.Anthropic, BaseUrl = "http://127.0.0.1:1/v1" }, http);
-
-    static async Task<ProviderException> Failure(IChatProvider provider)
-    {
-        try
-        {
-            await foreach (var _ in provider.StreamAsync(Request(), CancellationToken.None)) { }
-        }
-        catch (ProviderException e) { return e; }
-        throw new InvalidOperationException("the call did not fail");
-    }
-
-    /// <summary>A server that takes the request and never answers it.</summary>
-    sealed class SilentServer : HttpMessageHandler
-    {
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            await Task.Delay(Timeout.Infinite, cancellationToken);
-            throw new InvalidOperationException("unreachable");
-        }
-    }
 
     [Fact]
     public async Task A_server_that_never_sends_the_response_headers_is_a_connection_failure_after_the_wait()
@@ -61,8 +34,9 @@ public class ProviderHttpTests
     }
 
     [Theory]
-    [MemberData(nameof(Providers))]
-    public async Task A_connect_timeout_is_a_retryable_connection_error(string kind, string _)
+    [InlineData("openai")]
+    [InlineData("anthropic")]
+    public async Task A_connect_timeout_is_a_retryable_connection_error(string kind)
     {
         var http = new FakeHttp().Throw(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout.", new TimeoutException())).Client();
         var error = await Failure(Provider(kind, http));
@@ -136,7 +110,43 @@ public class ProviderHttpTests
             data: three
             """.ReplaceLineEndings("\n").Select(c => (byte)c).ToArray());
         var events = new List<SseEvent>();
-        await foreach (var e in Sse.ReadAsync(stream, TestContext.Current.CancellationToken)) events.Add(e);
+        await foreach (var e in Sse.ReadAsync(stream, TestContext.Current.CancellationToken))
+        {
+            events.Add(e);
+        }
+
         Assert.Equal(["one\ntwo"], events.Select(e => e.Data));
+    }
+
+    private static ChatRequest Request() =>
+        new(Local, new ModelConfig { Provider = "p", Id = "local", MaxOutputTokens = 1000 }, "system", [new Message { SessionId = "s", Role = Role.User, AgentHash = "a", Model = Local, Parts = { new TextPart { Text = "hi" } } }], [], null);
+
+    private static IChatProvider Provider(string kind, HttpClient http) => kind == "openai"
+        ? new OpenAIProvider("p", new ProviderConfig { Type = ProviderType.OpenAI, BaseUrl = "http://127.0.0.1:1/v1" }, http)
+        : new AnthropicProvider("p", new ProviderConfig { Type = ProviderType.Anthropic, BaseUrl = "http://127.0.0.1:1/v1" }, http);
+
+    private static async Task<ProviderException> Failure(IChatProvider provider)
+    {
+        try
+        {
+            await foreach (var _ in provider.StreamAsync(Request(), CancellationToken.None))
+            {
+            }
+        }
+        catch (ProviderException e)
+        {
+            return e;
+        }
+        throw new InvalidOperationException("the call did not fail");
+    }
+
+    /// <summary>A server that takes the request and never answers it.</summary>
+    private sealed class SilentServer : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
     }
 }

@@ -10,27 +10,6 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>Messages sent during a run join the conversation at the next step boundary.</summary>
 public class SteeringTests
 {
-    sealed class QueueingTool(Action action) : ITool
-    {
-        public string Name => "queue";
-        public string Description => "Queues a message while it runs.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
-        {
-            action();
-            return Task.FromResult(new ToolResult("queued"));
-        }
-    }
-
-    sealed class OnFirstText(Action action) : IRunEventSink
-    {
-        bool _done;
-        public void Emit(RunEvent e)
-        {
-            if (e is TextDelta && !_done) { _done = true; action(); }
-        }
-    }
-
     [Fact]
     public async Task A_message_queued_during_a_tool_call_reaches_the_next_request_after_the_tool_results()
     {
@@ -59,7 +38,11 @@ public class SteeringTests
     {
         using var h = new SessionHarness();
         AgentSession? session = null;
-        h.Tools.Add(new QueueingTool(() => { session!.QueueMessage("one"); session.QueueMessage("two"); }));
+        h.Tools.Add(new QueueingTool(() =>
+        {
+            session!.QueueMessage("one");
+            session.QueueMessage("two");
+        }));
         h.Provider.ToolCall("queue", "{}").Text("done");
         session = h.NewSession();
         using (session)
@@ -121,7 +104,11 @@ public class SteeringTests
     {
         using var h = new SessionHarness();
         using var session = h.NewSession();
-        foreach (var text in new[] { "a", "b", "c", "d" }) session.QueueMessage(text);
+        foreach (var text in new[] { "a", "b", "c", "d" })
+        {
+            session.QueueMessage(text);
+        }
+
         Assert.Equal("d", session.UnqueueNewest()!.Text);
         Assert.Equal("a", session.UnqueueOldest()!.Text);
         Assert.Equal(["b", "c"], session.UnqueueAll().Select(q => q.Text));
@@ -138,14 +125,15 @@ public class SteeringTests
         builder.User("now");
         builder.User("later", queued: true);
         builder.User("later", queued: true);
-        Assert.Equal(["", "queued", "queued"], blocks.Select(b => b.Status));
+        Assert.Equal([string.Empty, "queued", "queued"], blocks.Select(b => b.Status));
         Assert.True(builder.Apply(new QueuedMessageSent("later")));
-        Assert.Equal(["", "", "queued"], blocks.Select(b => b.Status));
+        Assert.Equal([string.Empty, string.Empty, "queued"], blocks.Select(b => b.Status));
         builder.RemoveQueued("later");
         Assert.Equal(2, blocks.Count);
+
         // One that was never drawn as queued (sent while a dialog was open) is drawn when it joins.
         Assert.True(builder.Apply(new QueuedMessageSent("not queued")));
-        Assert.Equal(("User", "not queued", ""), (blocks[^1].Kind.ToString(), blocks[^1].Body.ToString(), blocks[^1].Status));
+        Assert.Equal(("User", "not queued", string.Empty), (blocks[^1].Kind.ToString(), blocks[^1].Body.ToString(), blocks[^1].Status));
     }
 
     [Fact]
@@ -165,10 +153,40 @@ public class SteeringTests
             await second.RunAsync("note", CancellationToken.None, synthetic: true);
         }
         string other = Directory.CreateDirectory(Path.Combine(h.Dir, "other")).FullName;
-        using (var elsewhere = AgentSession.Create(h.Services(), h.Sink, other, null, null)) await elsewhere.RunAsync("three", CancellationToken.None);
+        using (var elsewhere = AgentSession.Create(h.Services(), h.Sink, other, null, null))
+        {
+            await elsewhere.RunAsync("three", CancellationToken.None);
+        }
 
         Assert.Equal(["two", "one"], h.Store.UserPrompts(h.Folder, 10));
         Assert.Equal(["two"], h.Store.UserPrompts(h.Folder, 1));
         Assert.Equal(["three"], h.Store.UserPrompts(other, 10));
+    }
+
+    private sealed class QueueingTool(Action action) : ITool
+    {
+        public string Name => "queue";
+        public string Description => "Queues a message while it runs.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
+        {
+            action();
+            return Task.FromResult(new ToolResult("queued"));
+        }
+    }
+
+    private sealed class OnFirstText(Action action) : IRunEventSink
+    {
+        private bool _done;
+
+        public void Emit(RunEvent e)
+        {
+            if (e is TextDelta && !_done)
+            {
+                _done = true;
+                action();
+            }
+        }
     }
 }

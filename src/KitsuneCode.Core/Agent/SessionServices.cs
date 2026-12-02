@@ -1,0 +1,28 @@
+using KitsuneCode.Core.Config;
+using KitsuneCode.Core.Mcp;
+using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Storage;
+using KitsuneCode.Core.Tools;
+
+namespace KitsuneCode.Core.Agent;
+
+/// <summary>What a session needs from the outside world.</summary>
+public sealed class SessionServices
+{
+    /// <summary>The config as last read; the window replaces it after <c>/providers</c> changes something, and sessions pick the change up the next time they look.</summary>
+    public required LoadedConfig Config { get; set; }
+    public required ISessionStore Store { get; init; }
+    public required IProviderFactory Providers { get; init; }
+    public required Func<AgentProfile, AgentSession, ToolBox> Tools { get; init; }
+    public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
+    public int ProcessId { get; init; } = Environment.ProcessId;
+
+    /// <summary>Answers MCP elicitations; headless declines.</summary>
+    public IElicitationHandler Elicitation { get; init; } = new FixedElicitationAnswer("decline");
+
+    /// <summary>Whether this front end may make the title call (config <c>titles: generated</c>); headless never does.</summary>
+    public bool GenerateTitles { get; init; }
+
+    /// <summary>Starts child sessions for the session tools; without one the tools are not offered.</summary>
+    public Sessions.IChildLauncher? ChildLauncher { get; init; }
+}

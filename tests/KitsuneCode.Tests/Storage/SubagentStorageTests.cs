@@ -8,27 +8,7 @@ namespace KitsuneCode.Tests.Storage;
 /// <summary>Messages tagged with a sub-agent run (<c>subagent_id</c>) stay out of every query for the session's own view.</summary>
 public class SubagentStorageTests
 {
-    static readonly ModelRef Local = new("local", "llama", "local");
-
-    static Message Msg(string session, Role role, string text, string? subagent = null, bool synthetic = false) => new()
-    {
-        SessionId = session, Role = role, AgentHash = "a", Model = Local, SubagentId = subagent, Synthetic = synthetic, Parts = { new TextPart { Text = text } },
-    };
-
-    /// <summary>A session with its own prompt and answer and, between them, a sub-agent run of two tasks.</summary>
-    static SqliteSessionStore Seeded(TempDir dir)
-    {
-        var store = new SqliteSessionStore(dir.Combine("sessions.db"));
-        store.CreateSession(new SessionInfo { Id = "s", Folder = dir.Path });
-        store.AppendMessage(Msg("s", Role.User, "the prompt"));
-        store.AppendMessage(Msg("s", Role.Assistant, "calls subagent"));
-        store.AppendMessage(Msg("s", Role.User, "task one prompt", "call-1#1"));
-        store.AppendMessage(Msg("s", Role.User, "task two prompt", "call-1#2"));
-        store.AppendMessage(Msg("s", Role.Assistant, "task one answer", "call-1#1"));
-        store.AppendMessage(Msg("s", Role.Assistant, "task two answer", "call-1#2"));
-        store.AppendMessage(Msg("s", Role.Assistant, "the answer"));
-        return store;
-    }
+    private static readonly ModelRef Local = new("local", "llama", "local");
 
     [Fact]
     public void Messages_are_the_sessions_own_unless_the_sub_agent_runs_are_asked_for()
@@ -93,5 +73,25 @@ public class SubagentStorageTests
         reopened.AppendMessage(Msg("old", Role.Assistant, "sub", "c#1"));
         Assert.Single(reopened.Messages("old"));
         Assert.Equal(2, reopened.Messages("old", subagents: true).Count);
+    }
+
+    private static Message Msg(string session, Role role, string text, string? subagent = null, bool synthetic = false) => new()
+    {
+        SessionId = session, Role = role, AgentHash = "a", Model = Local, SubagentId = subagent, Synthetic = synthetic, Parts = { new TextPart { Text = text } },
+    };
+
+    /// <summary>A session with its own prompt and answer and, between them, a sub-agent run of two tasks.</summary>
+    private static SqliteSessionStore Seeded(TempDir dir)
+    {
+        var store = new SqliteSessionStore(dir.Combine("sessions.db"));
+        store.CreateSession(new SessionInfo { Id = "s", Folder = dir.Path });
+        store.AppendMessage(Msg("s", Role.User, "the prompt"));
+        store.AppendMessage(Msg("s", Role.Assistant, "calls subagent"));
+        store.AppendMessage(Msg("s", Role.User, "task one prompt", "call-1#1"));
+        store.AppendMessage(Msg("s", Role.User, "task two prompt", "call-1#2"));
+        store.AppendMessage(Msg("s", Role.Assistant, "task one answer", "call-1#1"));
+        store.AppendMessage(Msg("s", Role.Assistant, "task two answer", "call-1#2"));
+        store.AppendMessage(Msg("s", Role.Assistant, "the answer"));
+        return store;
     }
 }

@@ -15,7 +15,7 @@ using KitsuneCode.Core.Tools.Web;
 namespace KitsuneCode.Cli;
 
 /// <summary>Builds the services a session runs on, the same for the full-screen view and headless mode.</summary>
-static class SessionWiring
+internal static class SessionWiring
 {
     public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles = false, IQuestionAsker? questions = null, PendingInput? pending = null, bool remoteAnswersOnly = false)
     {
@@ -31,7 +31,7 @@ static class SessionWiring
         return Build(config, store, http, prompt, elicitation, generateTitles, webClient, searchProvider, questions);
     }
 
-    static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions)
+    private static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions)
     {
         SessionServices services = null!;
         services = new()
@@ -45,22 +45,41 @@ static class SessionWiring
         Tools = (profile, session) =>
         {
             var shell = BuiltInTools.ResolveShell(profile.Config, services.Config.App, ShellDetector.Detect);
+
             // A sub-agent can't ask anyone: it has no question tool, and what its rules would ask about is declined.
             var asker = session.IsSubAgent ? null : questions;
             IPermissionPrompt asks = session.IsSubAgent ? new DenyingPermissionPrompt() : prompt;
             List<ITool> builtIn = [.. BuiltInTools.Create(profile.Config, shell, session.FilesRead, webClient, searchProvider, asker)];
-            if (profile.Config.Skills.Count > 0) builtIn.Add(new SkillTool(profile.Skills));
+            if (profile.Config.Skills.Count > 0)
+            {
+                builtIn.Add(new SkillTool(profile.Skills));
+            }
+
             (int? Context, bool? Vision, IReadOnlyList<string>? Levels) Detected(string name) => name == session.Model.Name
                 ? (session.ContextWindow, session.VisionSource is "server" or "Anthropic" ? session.Vision : null, session.ServerReasoningLevels)
                 : (null, null, null);
+
             // A session that runs as a child is not given the session tools: one level only.
             if (session.Children is { } children && session.ParentSessionId is null)
+            {
                 builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, services.Config, session.Model.Name, () => session.ReasoningEffort, Detected));
+            }
+
             // Neither a sub-agent nor a child session is given the subagent tool.
             if (!session.IsSubAgent && session.ParentSessionId is null)
+            {
                 builtIn.Add(new SubAgentTool(session, services.Config, Detected));
-            return new GatedToolBox(profile.Config, () => builtIn.Concat(session.Mcp.Tools), session.Permissions, asks,
-                ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct), profile.Skills.Folders, session.IsChildScratchpad, session.Notify);
+            }
+
+            return new GatedToolBox(
+                profile.Config,
+                () => builtIn.Concat(session.Mcp.Tools),
+                session.Permissions,
+                asks,
+                ct => session.Mcp.EnsureConnectedAsync(profile.Config, session.Notify, ct),
+                profile.Skills.Folders,
+                session.IsChildScratchpad,
+                session.Notify);
         },
     };
         return services;

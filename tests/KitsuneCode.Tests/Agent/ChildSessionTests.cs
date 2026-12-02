@@ -11,8 +11,11 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>A session started by another one: the parent link, the line that names it, and ending when the parent does.</summary>
 public class ChildSessionTests
 {
-    static CancellationToken Token => TestContext.Current.CancellationToken;
-    static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+    private const string KitsunePathsVariable = KitsuneCode.Core.Config.KitsunePaths.HomeVariable;
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
     public void The_parent_is_stored_with_the_child_and_listed_as_its_child()
@@ -78,38 +81,12 @@ public class ChildSessionTests
         bool parentThere = true;
         var run = new InteractiveRun(session, events, new PendingInput(), new RunLimits(), null, () => parentThere);
 
-        var running = run.RunAsync("", "startup");
+        var running = run.RunAsync(string.Empty, "startup");
         await Task.Delay(500, Token);
         Assert.False(running.IsCompleted);
         parentThere = false;
         Assert.Equal(0, await running.WaitAsync(InteractiveRun.ParentCheckEvery + TimeSpan.FromSeconds(10), Token));
         Assert.Contains(h.Sink.Events, e => e is KitsuneCode.Core.Events.Notice n && n.Message.Contains("has ended"));
-    }
-
-    static Process StartChild(SessionHarness h, string parentId)
-    {
-        var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), "run", "--cli-interactive", "--parent", parentId, "--cwd", h.Folder])
-        {
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
-            WorkingDirectory = h.Folder,
-        };
-        start.Environment[KitsunePathsVariable] = h.Paths.Root;
-        var kc = Process.Start(start)!;
-        kc.StandardInput.Close();
-        return kc;
-    }
-
-    const string KitsunePathsVariable = KitsuneCode.Core.Config.KitsunePaths.HomeVariable;
-
-    static async Task<string> SessionIdAsync(Process kc)
-    {
-        for (int i = 0; i < 200; i++)
-        {
-            string? line = await kc.StandardOutput.ReadLineAsync(Token).AsTask().WaitAsync(Patience, Token);
-            if (line is null) break;
-            if (JsonNode.Parse(line)?["type"]?.GetValue<string>() == "session") return JsonNode.Parse(line)!["id"]!.GetValue<string>();
-        }
-        throw new InvalidOperationException("kc printed no session event");
     }
 
     [Fact]
@@ -133,6 +110,7 @@ public class ChildSessionTests
     public async Task A_child_process_ends_when_the_parent_process_is_killed()
     {
         using var h = new SessionHarness();
+
         // The parent is a kc process of its own, killed hard: nothing of its own cleanup runs.
         var parentProcess = StartKcInteractive(h);
         string parentId = await SessionIdAsync(parentProcess);
@@ -148,7 +126,38 @@ public class ChildSessionTests
         parentProcess.Dispose();
     }
 
-    static Process StartKcInteractive(SessionHarness h)
+    private static Process StartChild(SessionHarness h, string parentId)
+    {
+        var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), "run", "--cli-interactive", "--parent", parentId, "--cwd", h.Folder])
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+            WorkingDirectory = h.Folder,
+        };
+        start.Environment[KitsunePathsVariable] = h.Paths.Root;
+        var kc = Process.Start(start)!;
+        kc.StandardInput.Close();
+        return kc;
+    }
+
+    private static async Task<string> SessionIdAsync(Process kc)
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            string? line = await kc.StandardOutput.ReadLineAsync(Token).AsTask().WaitAsync(Patience, Token);
+            if (line is null)
+            {
+                break;
+            }
+
+            if (JsonNode.Parse(line)?["type"]?.GetValue<string>() == "session")
+            {
+                return JsonNode.Parse(line)!["id"]!.GetValue<string>();
+            }
+        }
+        throw new InvalidOperationException("kc printed no session event");
+    }
+
+    private static Process StartKcInteractive(SessionHarness h)
     {
         var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), "run", "--cli-interactive", "--cwd", h.Folder])
         {

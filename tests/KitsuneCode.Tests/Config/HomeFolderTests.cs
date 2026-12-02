@@ -18,7 +18,7 @@ public class HomeFolderTests
         Assert.True(Directory.Exists(Path.Combine(home, "agents")));
         Assert.False(Directory.Exists(Path.Combine(profile, ".config")));
 
-        Assert.Equal(0, (await KcProcess.RunAsync(profile, "", "sessions", "--live")).Exit);
+        Assert.Equal(0, (await KcProcess.RunAsync(profile, string.Empty, "sessions", "--live")).Exit);
         Assert.True(File.Exists(Path.Combine(profile, ".config", "kitsunecode", "sessions.db")));
     }
 

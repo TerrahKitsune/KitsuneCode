@@ -6,7 +6,7 @@ namespace KitsuneCode.Tests.Config;
 /// <summary>What the add-model form still has to ask: a field is known when the provider's list or the llama.cpp server says it.</summary>
 public class KnownModelTests
 {
-    static readonly IReadOnlyDictionary<ModelField, string> Nothing = new Dictionary<ModelField, string>();
+    private static readonly IReadOnlyDictionary<ModelField, string> Nothing = new Dictionary<ModelField, string>();
 
     [Fact]
     public void A_list_with_all_five_values_needs_no_form_writes_them_and_says_where_they_came_from()

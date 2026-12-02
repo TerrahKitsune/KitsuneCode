@@ -9,34 +9,6 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>A summary request that comes back as a tool call, and what automatic compaction does about failures.</summary>
 public class CompactionRetryTests
 {
-    sealed class PingTool : ITool
-    {
-        public string Name => "ping";
-        public string Description => "Pings.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(new ToolResult("pong"));
-    }
-
-    static SessionHarness TinyWindow()
-    {
-        var h = new SessionHarness(paths =>
-        {
-            File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
-            File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), """
-                { "name": "small", "systemPrompt": "sys", "environment": false, "tools": { "ping": "allow" }, "compaction": { "at": 0.5, "keepTurns": 1 } }
-                """);
-        });
-        h.Tools.Add(new PingTool());
-        return h;
-    }
-
-    static ProviderEvent[] Text(string text, long prompt) =>
-        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
-
-    /// <summary>A reply that calls a tool, which as the answer to a summary request is a failure.</summary>
-    static ProviderEvent[] ToolStep(long prompt) =>
-        [new ToolCallBegun(0, "c", "ping"), new ToolCallArguments(0, "{}"), new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null))];
-
     [Fact]
     public async Task A_summary_that_comes_back_as_a_tool_call_is_asked_again_for_text_only_and_the_tools_stay_in_the_request()
     {
@@ -60,13 +32,18 @@ public class CompactionRetryTests
     {
         using var h = TinyWindow();
         h.Provider.Reply(Text("one", 600));
-        for (int failure = 1; failure <= 3; failure++) h.Provider.Reply(ToolStep(700)).Reply(ToolStep(700)).Reply(ToolStep(600));
+        for (int failure = 1; failure <= 3; failure++)
+        {
+            h.Provider.Reply(ToolStep(700)).Reply(ToolStep(700)).Reply(ToolStep(600));
+        }
+
         h.Provider.Reply(Text("done", 600));
         using var session = h.NewSession("small");
         await session.RunAsync("first", CancellationToken.None);
         var result = await session.RunAsync("second", CancellationToken.None);
 
         Assert.Equal("stop", result.Finish);
+
         // Each failed attempt is two summary calls, retried at the next step boundary; the fourth boundary finds it paused.
         Assert.Equal(6, h.Provider.Requests.Count(r => r.NoToolCalls));
         Assert.Empty(h.Sink.Of<CompactionHappened>());
@@ -92,6 +69,7 @@ public class CompactionRetryTests
 
         Assert.Equal("stop", result.Finish);
         Assert.NotEmpty(h.Sink.Of<CompactionHappened>());
+
         // Failures before and after a success: without the reset the count would reach 3 and the run would have paused.
         Assert.Empty(h.Sink.Of<RunError>());
     }
@@ -140,5 +118,34 @@ public class CompactionRetryTests
         Assert.Equal("stop", result.Finish);
         Assert.Equal("overflow", h.Sink.Of<CompactionHappened>().Single().Trigger);
         Assert.Equal([false, false, false, true, true, false], h.Provider.Requests.Select(r => r.NoToolCalls));
+    }
+
+    private static SessionHarness TinyWindow()
+    {
+        var h = new SessionHarness(paths =>
+        {
+            File.WriteAllText(Path.Combine(paths.ProvidersDir, "llama.json"), File.ReadAllText(Path.Combine(paths.ProvidersDir, "llama.json")).Replace("\"contextWindow\": 131072", "\"contextWindow\": 1000"));
+            File.WriteAllText(Path.Combine(paths.AgentsDir, "small.json"), """
+                { "name": "small", "systemPrompt": "sys", "environment": false, "tools": { "ping": "allow" }, "compaction": { "at": 0.5, "keepTurns": 1 } }
+                """);
+        });
+        h.Tools.Add(new PingTool());
+        return h;
+    }
+
+    private static ProviderEvent[] Text(string text, long prompt) =>
+        [new TextChunk(text), new CallFinished("stop", new ProviderUsage(prompt, 0, 10, null, null, null))];
+
+    /// <summary>A reply that calls a tool, which as the answer to a summary request is a failure.</summary>
+    private static ProviderEvent[] ToolStep(long prompt) =>
+        [new ToolCallBegun(0, "c", "ping"), new ToolCallArguments(0, "{}"), new CallFinished("tool_calls", new ProviderUsage(prompt, 0, 10, null, null, null))];
+
+    private sealed class PingTool : ITool
+    {
+        public string Name => "ping";
+        public string Description => "Pings.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(new ToolResult("pong"));
     }
 }

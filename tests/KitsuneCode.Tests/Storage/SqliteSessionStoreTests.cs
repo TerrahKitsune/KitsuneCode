@@ -8,7 +8,7 @@ namespace KitsuneCode.Tests.Storage;
 
 public class SqliteSessionStoreTests
 {
-    static readonly ModelRef Local = new("local", "llama", "local");
+    private static readonly ModelRef Local = new("local", "llama", "local");
 
     [Fact]
     public void Schema_version_is_recorded_once()
@@ -24,25 +24,6 @@ public class SqliteSessionStoreTests
         Assert.Equal("1,2,3,4,5,6,7,8,9", command.ExecuteScalar());
     }
 
-    /// <summary>Makes a session look two hours old, past the grace an abandoned-session sweep gives a new one.</summary>
-    static void Age(TempDir dir, string id)
-    {
-        using var connection = new SqliteConnection($"Data Source={dir.Combine("sessions.db")};Pooling=false");
-        connection.Open();
-        using var update = connection.CreateCommand();
-        update.CommandText = "UPDATE sessions SET created_at = $created WHERE id = $id";
-        update.Parameters.AddWithValue("$created", KitsuneCode.Core.Timestamps.Utc(DateTimeOffset.UtcNow.AddHours(-2)));
-        update.Parameters.AddWithValue("$id", id);
-        update.ExecuteNonQuery();
-    }
-
-    static void SetLivePid(SqliteSessionStore store, string id, int pid)
-    {
-        var session = store.GetSession(id)!;
-        session.LivePid = pid;
-        store.UpdateSession(session);
-    }
-
     [Fact]
     public void Unstarted_sessions_open_in_no_kc_are_deleted_at_startup_whatever_pid_they_record_and_open_or_used_ones_are_kept()
     {
@@ -54,10 +35,14 @@ public class SqliteSessionStoreTests
         store.CreateSession(new SessionInfo { Id = "unclaimed", Folder = dir.Path });
         store.SaveAgentSnapshot("used", new("abc", "build", "{}"));
         store.AppendMessage(new Message { SessionId = "used", Role = Role.User, AgentHash = "abc", Model = Local, Parts = { new TextPart { Text = "hi" } } });
+
         // A recorded pid proves nothing (it may be reused by another program): the lock decides, and "abandoned" has the pid of this very process.
         SetLivePid(store, "abandoned", Environment.ProcessId);
         SetLivePid(store, "live", 2_000_000_000);
-        foreach (var id in new[] { "abandoned", "live", "used", "unclaimed" }) Age(dir, id);
+        foreach (var id in new[] { "abandoned", "live", "used", "unclaimed" })
+        {
+            Age(dir, id);
+        }
 
         Assert.Equal(["abandoned", "unclaimed"], store.DeleteAbandonedSessions(id => id == "live").Order());
         Assert.Null(store.GetSession("abandoned"));
@@ -89,7 +74,9 @@ public class SqliteSessionStoreTests
     {
         using var dir = new TempDir();
         string path = dir.Combine("sessions.db");
-        using (new SqliteSessionStore(path)) { }
+        using (new SqliteSessionStore(path))
+        {
+        }
         using (var connection = new SqliteConnection($"Data Source={path};Pooling=false"))
         {
             connection.Open();
@@ -109,7 +96,11 @@ public class SqliteSessionStoreTests
     {
         using var dir = new TempDir();
         using var store = new SqliteSessionStore(dir.Combine("sessions.db"));
-        foreach (var id in new[] { "a", "b" }) store.CreateSession(new SessionInfo { Id = id, Folder = dir.Path });
+        foreach (var id in new[] { "a", "b" })
+        {
+            store.CreateSession(new SessionInfo { Id = id, Folder = dir.Path });
+        }
+
         store.SaveAgentSnapshot("a", new("shared", "build", "{\"systemPrompt\":\"x\"}"));
         store.SaveAgentSnapshot("b", new("shared", "build", "{\"systemPrompt\":\"x\"}"));
         store.SaveAgentSnapshot("a", new("only-a", "plan", "{\"systemPrompt\":\"y\"}"));
@@ -222,7 +213,10 @@ public class SqliteSessionStoreTests
         store.CreateSession(new SessionInfo { Id = "a", Folder = dir.Path + "\\Proj\\" });
         store.CreateSession(new SessionInfo { Id = "b", Folder = dir.Path + "\\other" });
         foreach (var id in new[] { "a", "b" })
+        {
             store.AppendMessage(new Message { SessionId = id, Role = Role.User, AgentHash = "a", Model = new ModelRef("local", "llama", "local"), Parts = { new TextPart { Text = "x" } } });
+        }
+
         Assert.Equal(["a"], store.ListSessions((dir.Path + "\\PROJ").ToUpperInvariant()).Select(s => s.Id));
         Assert.Equal(2, store.ListProjects().Count);
         Assert.Equal(1, store.MoveFolder(dir.Path + "\\proj", dir.Path + "\\moved"));
@@ -260,5 +254,24 @@ public class SqliteSessionStoreTests
         Assert.Equal(1234, store.GetSession("s")!.LivePid);
         store.Release("s", 1234);
         Assert.Null(store.GetSession("s")!.LivePid);
+    }
+
+    /// <summary>Makes a session look two hours old, past the grace an abandoned-session sweep gives a new one.</summary>
+    private static void Age(TempDir dir, string id)
+    {
+        using var connection = new SqliteConnection($"Data Source={dir.Combine("sessions.db")};Pooling=false");
+        connection.Open();
+        using var update = connection.CreateCommand();
+        update.CommandText = "UPDATE sessions SET created_at = $created WHERE id = $id";
+        update.Parameters.AddWithValue("$created", KitsuneCode.Core.Timestamps.Utc(DateTimeOffset.UtcNow.AddHours(-2)));
+        update.Parameters.AddWithValue("$id", id);
+        update.ExecuteNonQuery();
+    }
+
+    private static void SetLivePid(SqliteSessionStore store, string id, int pid)
+    {
+        var session = store.GetSession(id)!;
+        session.LivePid = pid;
+        store.UpdateSession(session);
     }
 }

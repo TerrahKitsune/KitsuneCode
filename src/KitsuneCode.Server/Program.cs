@@ -31,7 +31,10 @@ builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(options.Listen));
 builder.Services.AddProblemDetails();
 builder.Services.AddHttpLogging();
 builder.Services.AddHostFiltering(hosts => hosts.AllowedHosts = options.AllowedHosts);
-if (options.ApiKey is { } apiKey) builder.Services.AddApiKeyAuthentication(apiKey);
+if (options.ApiKey is { } apiKey)
+{
+    builder.Services.AddApiKeyAuthentication(apiKey);
+}
 
 builder.Services.AddSingleton(KitsunePaths.FromEnvironment());
 builder.Services.AddSingleton<ISessionStore>(services => new SqliteSessionStore(services.GetRequiredService<KitsunePaths>().Database));
@@ -52,6 +55,10 @@ if (options.ApiKey is not null)
 
 app.MapSessionEndpoints();
 
-foreach (string line in options.StartupLines()) Console.Error.WriteLine(line);
+foreach (string line in options.StartupLines())
+{
+    Console.Error.WriteLine(line);
+}
+
 await app.RunAsync();
 return ExitCode.Ok;

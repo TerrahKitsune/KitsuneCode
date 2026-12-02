@@ -4,7 +4,7 @@ using KitsuneCode.Core.Control;
 namespace KitsuneCode.Server.Endpoints;
 
 /// <summary>Turns the session errors <see cref="SessionControl"/> throws into problem responses.</summary>
-sealed class SessionErrors : IEndpointFilter
+internal sealed class SessionErrors : IEndpointFilter
 {
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {

@@ -5,10 +5,10 @@ namespace KitsuneCode.Tests.Config;
 /// <summary>Import from opencode's config format.</summary>
 public class OpencodeImportTests
 {
-    const string Placeholder = "YOUR_API_KEY";
+    private const string Placeholder = "YOUR_API_KEY";
 
     // The shape of the user's example, with a comment (opencode.jsonc) and fewer models.
-    const string Example = """
+    private const string Example = """
         {
           // QwenCloud
           "$schema": "https://opencode.ai/config.json",
@@ -39,6 +39,7 @@ public class OpencodeImportTests
         Assert.Equal("https://token-plan.maas.qwencloudapi.com/apps/anthropic/v1", provider.BaseUrl);
         var models = provider.Models.ToDictionary(m => m.Key, m => m.Entry);
         Assert.Equal(["auto", "glm-5.3-real", "qwen4-max"], models.Keys.Order()); // an id field is the key and id
+
         // A model without an image modality leaves vision unset, so kc goes on detecting it.
         Assert.Equal(("auto", 1000000, 393216, null), (models["auto"].Id, models["auto"].ContextWindow, models["auto"].MaxOutputTokens, models["auto"].Vision));
         Assert.Equal((262144, true), (models["qwen4-max"].MaxOutputTokens, models["qwen4-max"].Vision));
@@ -68,9 +69,10 @@ public class OpencodeImportTests
         store.SetDisabled($"{provider.Name}/qwen4-max", false);
         Assert.Equal([$"{provider.Name}/qwen4-max"], ConfigLoader.Load(paths).App.AvailableModels);
         foreach (var file in Directory.GetFiles(dir.Path, "*", SearchOption.AllDirectories))
+        {
             Assert.DoesNotContain(Placeholder, File.ReadAllText(file));
+        }
     }
-
 
     [Theory]
     [InlineData(@"C:\Users\me\example.txt", @"C:\Users\me\example.txt")]
@@ -102,8 +104,11 @@ public class OpencodeImportTests
         Assert.True(app.Models[$"{provider.Name}/qwen4-max"].Vision);
         Assert.Null(app.Models[$"{provider.Name}/glm-5.3-real"].Vision);
         foreach (var file in Directory.GetFiles(paths.Root, "*", SearchOption.AllDirectories))
+        {
             Assert.DoesNotContain("YOUR_API_KEY", File.ReadAllText(file));
+        }
     }
+
     [Fact]
     public void A_pasted_key_is_saved_to_the_key_file_as_in_add_provider()
     {
@@ -194,6 +199,7 @@ public class OpencodeImportTests
         Assert.Equal(["p/picked"], ConfigLoader.Load(paths).App.AvailableModels);
         Assert.DoesNotContain("disabled", File.ReadAllText(dir.Combine("providers", "p.json")));
     }
+
     [Fact]
     public void A_provider_kc_does_not_speak_is_skipped_even_when_it_has_no_base_url()
     {

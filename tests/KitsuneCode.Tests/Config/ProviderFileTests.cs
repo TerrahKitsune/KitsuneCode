@@ -5,19 +5,20 @@ namespace KitsuneCode.Tests.Config;
 /// <summary>Provider files, a config that still has the old shape, and what <see cref="ProviderStore"/> may write.</summary>
 public class ProviderFileTests
 {
-    const string Llama = """
+    private const string Llama = """
         {
           // hand-written
           "connection": { "type": "openai", "baseUrl": "http://127.0.0.1:1/v1", "apiKey": "{env:KITSUNECODE_TEST_KEY}" },
           "models": { "local": { "id": "local", "contextWindow": 131072 }, "big": { "id": "big", "disabled": true } }
         }
         """;
-    const string Cloud = """{ "connection": { "type": "openai", "baseUrl": "https://cloud/v1" }, "models": { "qwen": { "id": "qwen-max" } } }""";
 
-    static KitsunePaths Home(TempDir dir) => new(dir.Path);
+    private const string Cloud = """{ "connection": { "type": "openai", "baseUrl": "https://cloud/v1" }, "models": { "qwen": { "id": "qwen-max" } } }""";
+
+    // ---- pasted keys
+    private const string Pasted = "sk-pasted-KEY-VALUE-987";
 
     // ---- loading
-
     [Fact]
     public void Provider_files_in_both_formats_load_with_their_models_the_disabled_flag_and_the_file_name_as_the_provider()
     {
@@ -64,7 +65,7 @@ public class ProviderFileTests
         var e = Assert.Throws<ConfigException>(() => config.Model("m"));
         Assert.Contains("no model named 'm'", e.Message);
         Assert.Contains("use a/m or b/m", e.Message);
-        Assert.DoesNotContain("use", Assert.Throws<ConfigException>(() => config.Model("nothing")).Message.Replace("no model named", ""));
+        Assert.DoesNotContain("use", Assert.Throws<ConfigException>(() => config.Model("nothing")).Message.Replace("no model named", string.Empty));
         Assert.False(config.App.IsAvailable("m"));
         Assert.True(config.App.IsAvailable("b/m"));
     }
@@ -88,7 +89,6 @@ public class ProviderFileTests
     }
 
     // ---- the old shape
-
     [Theory]
     [InlineData("config.json", "providers")]
     [InlineData("config.jsonc", "providers")]
@@ -106,25 +106,6 @@ public class ProviderFileTests
         Assert.Equal(text, File.ReadAllText(config));
         Assert.False(Directory.Exists(dir.Combine("providers")));
         Assert.Empty(Directory.GetFiles(dir.Path, "*.bak*"));
-    }
-
-    /// <summary>Whether only the current user can reach the file.</summary>
-    static bool OnlyTheCurrentUserCanReach(string path)
-    {
-        if (!OperatingSystem.IsWindows()) return (File.GetUnixFileMode(path) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) == 0;
-        var rules = new FileInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier)).Cast<System.Security.AccessControl.FileSystemAccessRule>().ToList();
-        return rules.Count == 1 && rules[0].AccessControlType == System.Security.AccessControl.AccessControlType.Allow
-            && rules[0].IdentityReference.Equals(System.Security.Principal.WindowsIdentity.GetCurrent().User) && !rules[0].IsInherited;
-    }
-
-    // ---- writing
-
-    static KitsunePaths Managed(TempDir dir)
-    {
-        dir.File("providers/llama.json", Llama.Replace("// hand-written\n", ""));
-        dir.File("providers/cloud.json", Cloud);
-        dir.File("config.json", """{ "defaults": { "model": "llama/local" } }""");
-        return Home(dir);
     }
 
     [Fact]
@@ -150,7 +131,7 @@ public class ProviderFileTests
         store.RemoveModel("cloud/qwen-plus");
         Assert.False(ConfigLoader.Load(paths).App.Models.ContainsKey("cloud/qwen-plus"));
 
-        store.AddProvider("anth", ProviderType.Anthropic, "", "{env:ANTHROPIC_API_KEY}", null);
+        store.AddProvider("anth", ProviderType.Anthropic, string.Empty, "{env:ANTHROPIC_API_KEY}", null);
         Assert.Equal(ProviderType.Anthropic, ConfigLoader.Load(paths).App.Providers["anth"].Type);
         store.RemoveProvider("anth");
         Assert.False(File.Exists(dir.Combine("providers", "anth.json")));
@@ -233,16 +214,13 @@ public class ProviderFileTests
         Assert.Contains("default model", Assert.Throws<ProviderStoreException>(() => store.RemoveModel("llama/local")).Message);
         Assert.Contains("default model", Assert.Throws<ProviderStoreException>(() => store.SetDisabled("llama/local", true)).Message);
         Assert.Contains("default model", Assert.Throws<ProviderStoreException>(() => store.RemoveProvider("llama")).Message);
+
         // any other model may go, even one an agent names
         store.SetDisabled("cloud/qwen", true);
         store.RemoveModel("cloud/qwen");
         store.RemoveProvider("cloud");
         Assert.True(ConfigLoader.Load(Home(dir)).App.IsAvailable("llama/local"));
     }
-
-    // ---- pasted keys
-
-    const string Pasted = "sk-pasted-KEY-VALUE-987";
 
     [Fact]
     public void A_pasted_key_goes_to_a_private_key_file_and_the_provider_file_only_refers_to_it()
@@ -255,7 +233,10 @@ public class ProviderFileTests
         Assert.Equal(Pasted, File.ReadAllText(keyFile));
         Assert.True(OnlyTheCurrentUserCanReach(keyFile));
         foreach (var file in Directory.GetFiles(dir.Path, "*.json", SearchOption.AllDirectories))
+        {
             Assert.DoesNotContain(Pasted, File.ReadAllText(file));
+        }
+
         var reference = ConfigLoader.Load(paths).App.Providers["cloud"].ApiKey!;
         Assert.Equal(SecretKind.File, reference.Kind);
         Assert.Equal(Pasted, reference.Resolve());
@@ -294,7 +275,6 @@ public class ProviderFileTests
     }
 
     // ---- bootstrap
-
     [Fact]
     public void The_bootstrap_sequence_ends_with_a_default_model_that_a_session_can_use()
     {
@@ -309,5 +289,29 @@ public class ProviderFileTests
         Assert.Equal("llama/local", app.DefaultModelName);
         Assert.Equal("llama/local", app.Defaults.Model);
         Assert.Equal(["llama/local"], app.AvailableModels);
+    }
+
+    private static KitsunePaths Home(TempDir dir) => new(dir.Path);
+
+    /// <summary>Whether only the current user can reach the file.</summary>
+    private static bool OnlyTheCurrentUserCanReach(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return (File.GetUnixFileMode(path) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) == 0;
+        }
+
+        var rules = new FileInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier)).Cast<System.Security.AccessControl.FileSystemAccessRule>().ToList();
+        return rules.Count == 1 && rules[0].AccessControlType == System.Security.AccessControl.AccessControlType.Allow
+            && rules[0].IdentityReference.Equals(System.Security.Principal.WindowsIdentity.GetCurrent().User) && !rules[0].IsInherited;
+    }
+
+    // ---- writing
+    private static KitsunePaths Managed(TempDir dir)
+    {
+        dir.File("providers/llama.json", Llama.Replace("// hand-written\n", string.Empty));
+        dir.File("providers/cloud.json", Cloud);
+        dir.File("config.json", """{ "defaults": { "model": "llama/local" } }""");
+        return Home(dir);
     }
 }

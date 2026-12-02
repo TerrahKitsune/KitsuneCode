@@ -4,18 +4,14 @@ using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Tests.Tools;
 
-public class FileToolTests : IDisposable
+public sealed class FileToolTests : IDisposable
 {
-    readonly TempDir _dir = new();
-    readonly FileReadTracker _tracker = new();
+    private readonly TempDir _dir = new();
+    private readonly FileReadTracker _tracker = new();
+
+    private ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
 
     public void Dispose() => _dir.Dispose();
-
-    ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Combine("log"), CallId = "c" };
-
-    static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
-
-    Task<ToolResult> Run(ITool tool, object args) => tool.ExecuteAsync(Args(args), Context, CancellationToken.None);
 
     [Fact]
     public async Task Read_numbers_lines_and_pages()
@@ -114,7 +110,7 @@ public class FileToolTests : IDisposable
     [Fact]
     public async Task Edit_with_empty_oldString_creates_a_file()
     {
-        var result = await Run(new EditTool(_tracker), new { filePath = "new/n.txt", oldString = "", newString = "hello" });
+        var result = await Run(new EditTool(_tracker), new { filePath = "new/n.txt", oldString = string.Empty, newString = "hello" });
         Assert.False(result.IsError);
         Assert.Equal("hello", File.ReadAllText(_dir.Combine("new", "n.txt")));
     }
@@ -140,11 +136,11 @@ public class FileToolTests : IDisposable
     public async Task List_shows_a_tree_and_skips_ignored_folders()
     {
         OnlyOn.Windows();
-        _dir.File("src/app.cs", "");
-        _dir.File("src/sub/deep.cs", "");
-        _dir.File("bin/out.dll", "");
-        _dir.File("readme.md", "");
-        _dir.File("skip/me.txt", "");
+        _dir.File("src/app.cs", string.Empty);
+        _dir.File("src/sub/deep.cs", string.Empty);
+        _dir.File("bin/out.dll", string.Empty);
+        _dir.File("readme.md", string.Empty);
+        _dir.File("skip/me.txt", string.Empty);
         var listing = await Run(new ListTool(), new { ignore = new[] { "skip/" } });
         Assert.Equal($"{_dir.Path}\\\n  src/\n    sub/\n      deep.cs\n    app.cs\n  readme.md\n\n(Skipped folders: bin. Name one in the pattern or path to include it.)", listing.Output);
     }
@@ -186,9 +182,9 @@ public class FileToolTests : IDisposable
     [Fact]
     public async Task Glob_matches_at_any_depth_and_with_folders()
     {
-        _dir.File("a.cs", "");
-        _dir.File("src/b.cs", "");
-        _dir.File("src/c.txt", "");
+        _dir.File("a.cs", string.Empty);
+        _dir.File("src/b.cs", string.Empty);
+        _dir.File("src/c.txt", string.Empty);
         var any = (await Run(new GlobTool(), new { pattern = "*.cs" })).Output.Split('\n').Select(Path.GetFileName).Order();
         Assert.Equal(["a.cs", "b.cs"], any);
         Assert.Equal(_dir.Combine("src", "c.txt"), (await Run(new GlobTool(), new { pattern = "src/*.{txt,md}" })).Output);
@@ -243,7 +239,10 @@ public class FileToolTests : IDisposable
         File.WriteAllText(wide, "één\r\ntwo\r\n", utf16);
         string bom = _dir.Combine("bom.txt");
         File.WriteAllText(bom, "one\n", new System.Text.UTF8Encoding(true));
-        foreach (var path in new[] { wide, bom }) await Run(new ReadTool(_tracker, 51200), new { filePath = path });
+        foreach (var path in new[] { wide, bom })
+        {
+            await Run(new ReadTool(_tracker, 51200), new { filePath = path });
+        }
 
         Assert.False((await Run(new EditTool(_tracker), new { filePath = wide, oldString = "two", newString = "twee" })).IsError);
         Assert.Equal([0xFF, 0xFE], File.ReadAllBytes(wide)[..2]);
@@ -290,4 +289,8 @@ public class FileToolTests : IDisposable
         Assert.Contains("is over the 5 MB limit", result.Output);
         Assert.Equal((1000, 600), (result.Images.Single().Width, result.Images.Single().Height));
     }
+
+    private static JsonElement Args(object args) => JsonSerializer.SerializeToElement(args);
+
+    private Task<ToolResult> Run(ITool tool, object args) => tool.ExecuteAsync(Args(args), Context, CancellationToken.None);
 }

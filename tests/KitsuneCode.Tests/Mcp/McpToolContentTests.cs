@@ -4,17 +4,17 @@ using ModelContextProtocol.Protocol;
 
 namespace KitsuneCode.Tests.Mcp;
 
-public class McpToolContentTests : IDisposable
+public sealed class McpToolContentTests : IDisposable
 {
     // A 3x2 PNG.
-    const string PngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==";
-    static readonly byte[] Png = Convert.FromBase64String(PngBase64);
+    private const string PngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==";
+    private static readonly byte[] Png = Convert.FromBase64String(PngBase64);
 
-    readonly TempDir _dir = new();
+    private readonly TempDir _dir = new();
+
+    private ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Path, CallId = "c1" };
 
     public void Dispose() => _dir.Dispose();
-
-    ToolContext Context => new() { SessionId = "s", WorkingFolder = _dir.Path, SessionLogDir = _dir.Path, CallId = "c1" };
 
     [Fact]
     public void A_data_uri_line_in_the_text_becomes_an_image_and_the_rest_of_the_text_stays()
@@ -28,9 +28,9 @@ public class McpToolContentTests : IDisposable
     }
 
     [Theory]
-    [InlineData("see data:image/png;base64,iVBORw0KGgo= inline")]   // not a line of its own
-    [InlineData("data:text/plain;base64,aGVsbG8=")]                // not an image
-    [InlineData("data:image/png;base64,abc")]                      // not valid base64
+    [InlineData("see data:image/png;base64,iVBORw0KGgo= inline")] // not a line of its own
+    [InlineData("data:text/plain;base64,aGVsbG8=")] // not an image
+    [InlineData("data:image/png;base64,abc")] // not valid base64
     public void Other_data_uris_stay_text(string line)
     {
         var (text, images) = McpToolContent.Read([new TextContentBlock { Text = line }], Context);

@@ -14,9 +14,9 @@ namespace KitsuneCode.Tests.Agent;
 
 public class ResumeAndExportTests
 {
-    static readonly string[] InfoFields = ["id", "seq", "role", "agent", "agentName", "model", "createdAt", "completedAt", "state", "synthetic", "finish", "error"];
-    static readonly string[] UsageFields = ["prompt", "cached", "output", "reasoning", "cacheWrite", "finish", "durationMs", "timeToFirstTokenMs", "timings"];
-    static readonly string[] ToolFields = ["type", "callId", "tool", "input", "rawInput", "output", "status", "startedAt", "durationMs", "hookChanged", "truncated", "fullOutputPath"];
+    private static readonly string[] InfoFields = ["id", "seq", "role", "agent", "agentName", "model", "createdAt", "completedAt", "state", "synthetic", "finish", "error"];
+    private static readonly string[] UsageFields = ["prompt", "cached", "output", "reasoning", "cacheWrite", "finish", "durationMs", "timeToFirstTokenMs", "timings"];
+    private static readonly string[] ToolFields = ["type", "callId", "tool", "input", "rawInput", "output", "status", "startedAt", "durationMs", "hookChanged", "truncated", "fullOutputPath"];
 
     [Fact]
     public void Exporting_an_unknown_session_is_a_session_error_the_commands_report()
@@ -30,8 +30,11 @@ public class ResumeAndExportTests
     {
         using var h = new SessionHarness();
         h.Tools.Add(new GlobTool());
-        h.Provider.Reply(new ReasoningChunk("thinking"), new ToolCallBegun(0, "c1", "glob"), new ToolCallArguments(0, """{"pattern":"*.md"}"""),
-                new CallFinished("tool_calls", new ProviderUsage(50, 5, 7, null, null, """{"predicted_per_second":80.5}""")))
+        h.Provider.Reply(
+            new ReasoningChunk("thinking"),
+            new ToolCallBegun(0, "c1", "glob"),
+            new ToolCallArguments(0, """{"pattern":"*.md"}"""),
+            new CallFinished("tool_calls", new ProviderUsage(50, 5, 7, null, null, """{"predicted_per_second":80.5}""")))
             .Text("found nothing").Text("cut off", finish: "length");
         using var session = h.NewSession("build");
         await session.RunAsync("find markdown", CancellationToken.None);
@@ -44,7 +47,11 @@ public class ResumeAndExportTests
 
         Assert.Equal(1, root.GetProperty("formatVersion").GetInt32());
         var s = root.GetProperty("session");
-        foreach (var field in new[] { "id", "folder", "title", "createdAt", "startedAt", "endedAt", "lastAgent", "lastModel" }) Assert.True(s.TryGetProperty(field, out _), field);
+        foreach (var field in new[] { "id", "folder", "title", "createdAt", "startedAt", "endedAt", "lastAgent", "lastModel" })
+        {
+            Assert.True(s.TryGetProperty(field, out _), field);
+        }
+
         Assert.Equal(("find markdown", "plan"), (s.GetProperty("title").GetString(), s.GetProperty("lastAgent").GetString()));
 
         var agents = root.GetProperty("agents").EnumerateObject().ToList();
@@ -54,16 +61,31 @@ public class ResumeAndExportTests
         var messages = root.GetProperty("messages").EnumerateArray().ToList();
         Assert.Equal(5, messages.Count);
         foreach (var m in messages)
-            foreach (var field in InfoFields) Assert.True(m.GetProperty("info").TryGetProperty(field, out _), field);
+        {
+            foreach (var field in InfoFields)
+            {
+                Assert.True(m.GetProperty("info").TryGetProperty(field, out _), field);
+            }
+        }
+
         foreach (var m in messages.Where(m => m.GetProperty("info").GetProperty("role").GetString() == "assistant"))
-            foreach (var field in UsageFields) Assert.True(m.GetProperty("info").GetProperty("usage").TryGetProperty(field, out _), field);
+        {
+            foreach (var field in UsageFields)
+            {
+                Assert.True(m.GetProperty("info").GetProperty("usage").TryGetProperty(field, out _), field);
+            }
+        }
 
         var toolMessage = messages[1];
         Assert.Equal("tool_calls", toolMessage.GetProperty("info").GetProperty("finish").GetString());
         Assert.Equal(80.5, toolMessage.GetProperty("info").GetProperty("usage").GetProperty("timings").GetProperty("predicted_per_second").GetDouble());
         var parts = toolMessage.GetProperty("parts").EnumerateArray().ToList();
         Assert.Equal(["reasoning", "tool"], parts.Select(p => p.GetProperty("type").GetString()));
-        foreach (var field in ToolFields) Assert.True(parts[1].TryGetProperty(field, out _), field);
+        foreach (var field in ToolFields)
+        {
+            Assert.True(parts[1].TryGetProperty(field, out _), field);
+        }
+
         Assert.Equal(("glob", "ok", "*.md"), (parts[1].GetProperty("tool").GetString(), parts[1].GetProperty("status").GetString(), parts[1].GetProperty("input").GetProperty("pattern").GetString()));
 
         var agentOf = messages.Select(m => m.GetProperty("info").GetProperty("agentName").GetString()).ToList();
@@ -84,7 +106,10 @@ public class ResumeAndExportTests
             var export = SessionExporter.Export(h.Store, "s1");
             Assert.Equal("2026-11-22T09:05:07.000Z", (string?)export["session"]!["createdAt"]);
         }
-        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+        }
     }
 
     [Fact]
@@ -184,20 +209,20 @@ public class ResumeAndExportTests
         Assert.Contains("No sessions.", Kc("sessions", "--all"));
     }
 
-    static IEnumerable<string> PropertyNames(JsonNode? node) => node switch
-    {
-        // What a tool was given is the model's, not the format's.
-        JsonObject o => o.SelectMany(p => (p.Key == "input" ? [] : PropertyNames(p.Value)).Prepend(p.Key)),
-        JsonArray a => a.SelectMany(PropertyNames),
-        _ => [],
-    };
-
     [Fact]
     public async Task Every_field_of_an_export_is_in_the_format_document_and_so_is_every_kind_of_part()
     {
         string? root = AppContext.BaseDirectory;
-        while (root is not null && !File.Exists(Path.Combine(root, "KitsuneCode.sln"))) root = Path.GetDirectoryName(root);
-        if (root is null) Assert.Skip("The source folder isn't next to the test run.");
+        while (root is not null && !File.Exists(Path.Combine(root, "KitsuneCode.sln")))
+        {
+            root = Path.GetDirectoryName(root);
+        }
+
+        if (root is null)
+        {
+            Assert.Skip("The source folder isn't next to the test run.");
+        }
+
         string document = File.ReadAllText(Path.Combine(root, "docs", "export-format.md"));
 
         using var h = new SessionHarness();
@@ -215,8 +240,24 @@ public class ResumeAndExportTests
         var missing = PropertyNames(export["messages"]).Concat(PropertyNames(export["auxiliaryCalls"])).Concat(PropertyNames(export["session"]))
             .Concat(export.Select(p => p.Key)).Distinct().Where(name => !document.Contains($"\"{name}\"")).ToList();
         Assert.Empty(missing);
-        foreach (var type in new[] { "text", "reasoning", "tool", "image", "compaction" }) Assert.Contains($"\"type\": \"{type}\"", document);
-        foreach (var status in new[] { "ok", "error", "denied", "running" }) Assert.Contains(status, document);
+        foreach (var type in new[] { "text", "reasoning", "tool", "image", "compaction" })
+        {
+            Assert.Contains($"\"type\": \"{type}\"", document);
+        }
+
+        foreach (var status in new[] { "ok", "error", "denied", "running" })
+        {
+            Assert.Contains(status, document);
+        }
+
         Assert.DoesNotContain("tool_calls | length | error", document);
     }
+
+    private static IEnumerable<string> PropertyNames(JsonNode? node) => node switch
+    {
+        // What a tool was given is the model's, not the format's.
+        JsonObject o => o.SelectMany(p => (p.Key == "input" ? [] : PropertyNames(p.Value)).Prepend(p.Key)),
+        JsonArray a => a.SelectMany(PropertyNames),
+        _ => [],
+    };
 }

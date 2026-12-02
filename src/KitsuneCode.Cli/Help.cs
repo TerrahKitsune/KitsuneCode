@@ -1,7 +1,7 @@
 namespace KitsuneCode.Cli;
 
 /// <summary><c>kc --help</c>: the commands and the exit codes.</summary>
-static class Help
+internal static class Help
 {
     public const string Text = """
         kc: the KitsuneCode agent harness.
@@ -48,20 +48,7 @@ static class Help
         kc <command> --help (or kc help <command>) explains one command and its options.
         """;
 
-    /// <summary>The help of one command, for <c>kc &lt;command&gt; --help</c> and <c>kc help &lt;command&gt;</c>; null when there is none.</summary>
-    public static string? For(string command) => Topics.TryGetValue(command, out var topic) ? topic : null;
-
-    /// <summary>The command whose help the arguments ask for, or null when they ask for none.</summary>
-    public static string? RequestedTopic(string[] args) => args switch
-    {
-        ["help", var command] => command,
-        [var command, "--help" or "-h"] when !command.StartsWith('-') => command,
-        _ => null,
-    };
-
-    public static IReadOnlyCollection<string> Commands => Topics.Keys;
-
-    const string SwitchTopic = """
+    private const string SwitchTopic = """
         kc agent <id> <name>
         kc model <id> <provider/key>
         kc effort <id> <level>
@@ -75,7 +62,7 @@ static class Help
           kc model ses_01ab example/fast
         """;
 
-    static readonly Dictionary<string, string> Topics = new()
+    private static readonly Dictionary<string, string> Topics = new()
     {
         ["run"] = """
             kc run [options] < prompt.txt
@@ -267,5 +254,18 @@ static class Help
             Follow a live session's events as JSON lines, the same events kc run writes, until the session ends or
             you press Ctrl+C.
             """,
+    };
+
+    public static IReadOnlyCollection<string> Commands => Topics.Keys;
+
+    /// <summary>The help of one command, for <c>kc &lt;command&gt; --help</c> and <c>kc help &lt;command&gt;</c>; null when there is none.</summary>
+    public static string? For(string command) => Topics.TryGetValue(command, out var topic) ? topic : null;
+
+    /// <summary>The command whose help the arguments ask for, or null when they ask for none.</summary>
+    public static string? RequestedTopic(string[] args) => args switch
+    {
+        ["help", var command] => command,
+        [var command, "--help" or "-h"] when !command.StartsWith('-') => command,
+        _ => null,
     };
 }

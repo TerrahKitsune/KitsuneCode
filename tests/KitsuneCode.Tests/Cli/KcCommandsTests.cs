@@ -37,22 +37,15 @@ public class KcCommandsTests
         Assert.Equal(text, TerminalTextOf(text));
     }
 
-    static string TerminalTextOf(string text) => KitsuneCode.Cli.TerminalText.Clean(text);
-
-    static KitsunePaths Home(TempDir dir)
-    {
-        var paths = new KitsunePaths(dir.Combine("home"));
-        Config.TestProviders.Bootstrap(paths);
-        return paths;
-    }
-
     [Fact]
     public async Task A_database_from_a_newer_kc_is_a_message_and_an_exit_code_in_every_command()
     {
         using var dir = new TempDir();
         string profile = Directory.CreateDirectory(dir.Combine("profile")).FullName;
         var paths = Home(dir);
-        using (new SqliteSessionStore(paths.Database)) { }
+        using (new SqliteSessionStore(paths.Database))
+        {
+        }
         using (var connection = new SqliteConnection($"Data Source={paths.Database};Pooling=false"))
         {
             connection.Open();
@@ -90,5 +83,14 @@ public class KcCommandsTests
         Assert.Contains("evil", result.Output);
         Assert.DoesNotContain('\u001b', result.Output);
         Assert.DoesNotContain('\u0007', result.Output);
+    }
+
+    private static string TerminalTextOf(string text) => KitsuneCode.Cli.TerminalText.Clean(text);
+
+    private static KitsunePaths Home(TempDir dir)
+    {
+        var paths = new KitsunePaths(dir.Combine("home"));
+        Config.TestProviders.Bootstrap(paths);
+        return paths;
     }
 }

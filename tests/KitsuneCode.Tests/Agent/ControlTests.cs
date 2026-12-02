@@ -1,67 +1,16 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Storage;
-using KitsuneCode.Core.Tools;
 
 namespace KitsuneCode.Tests.Agent;
-
-/// <summary>A tool that holds the run until the test lets it go, so a session can be observed mid-run.</summary>
-sealed class GateTool : ITool
-{
-    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public string Name => "gate";
-    public string Description => "Waits for the test.";
-    public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
-
-    public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
-    {
-        Entered.TrySetResult();
-        await Release.Task.WaitAsync(cancellationToken);
-        return new ToolResult("released");
-    }
-}
 
 /// <summary>The session-control API and the control pipe, against an in-process session on a scripted model.</summary>
 public class ControlTests
 {
-    /// <summary>A live session with its control pipe open, the way the full-screen view runs one.</summary>
-    sealed class LiveSession : IDisposable
-    {
-        public SessionControl Control { get; }
-        public AgentSession Session { get; }
-        public SessionController Controller { get; }
-        public ControlServer Server { get; }
-        public EventBroadcaster Events { get; }
-
-        public LiveSession(SessionHarness h)
-        {
-            Events = new EventBroadcaster(h.Sink);
-            Session = AgentSession.Create(h.Services(), Events, h.Folder, null, null);
-            Controller = new SessionController(Session);
-            Server = new ControlServer(Session.Id, ControlTarget.ForController(Controller), Events);
-            Control = new SessionControl(h.Paths, h.Store);
-        }
-
-        public string Id => Session.Id;
-
-        public async Task FinishRunAsync()
-        {
-            if (Controller.CurrentRun is { } run) await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-        }
-
-        public void Dispose()
-        {
-            Server.Dispose();
-            Session.Dispose();
-        }
-    }
-
-    static CancellationToken Timeout => new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token;
+    private static CancellationToken Timeout => new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token;
 
     [Fact]
     public async Task Status_over_the_pipe_reports_the_idle_session_and_a_running_one()
@@ -144,10 +93,16 @@ public class ControlTests
 
         // Written by the follower's task and read by this one.
         var heard = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        var following = Task.Run(async () =>
-        {
-            await foreach (var line in live.Control.EventsAsync(live.Id, Timeout)) heard.Enqueue(line);
-        }, TestContext.Current.CancellationToken);
+        var following = Task.Run(
+            async () =>
+            {
+                await foreach (var line in live.Control.EventsAsync(live.Id, Timeout))
+                {
+                    heard.Enqueue(line);
+                }
+            },
+            TestContext.Current.CancellationToken);
+
         // Notices ping the follower until it hears one, so it is subscribed before the turn starts.
         for (int i = 0; i < 200 && heard.IsEmpty; i++)
         {
@@ -157,8 +112,13 @@ public class ControlTests
         Assert.False(heard.IsEmpty);
         await live.Control.SendAsync(live.Id, "go", Timeout);
         await live.FinishRunAsync();
+
         // The events reach the follower through the pipe after the run has finished: closing the pipe before the last one is written would cut it off.
-        for (int i = 0; i < 400 && !heard.Any(l => l.Contains("\"type\":\"done\"")); i++) await Task.Delay(25, Timeout);
+        for (int i = 0; i < 400 && !heard.Any(l => l.Contains("\"type\":\"done\"")); i++)
+        {
+            await Task.Delay(25, Timeout);
+        }
+
         live.Server.Dispose();
         await following.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         var lines = heard.ToList();
@@ -178,7 +138,10 @@ public class ControlTests
         using var live = new LiveSession(h);
         var status = (await live.Control.StatusAsync(live.Id, Timeout)).ToJson();
         foreach (var field in new[] { "id", "folder", "title", "agent", "model", "effort", "live", "pid", "state", "contextTokens", "contextWindow", "contextPercent", "messages", "queued", "lastUsedAt" })
+        {
             Assert.True(status.ContainsKey(field), field);
+        }
+
         Assert.Equal(1, SessionStatus.FormatVersion);
 
         var read = live.Control.ReadJson(live.Id, null);
@@ -268,6 +231,7 @@ public class ControlTests
 
         var run = session.RunAsync("go", cancel.Token);
         await Wait.UntilAsync(() => !(h.Provider.Requests.Count == 0), Timeout);
+
         // A plain run ends with its cancel, so the command waits for the session to be gone, which it is once the process lets go of the lock.
         var cancelling = control.CancelAsync(session.Id, Timeout);
         var result = await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -286,16 +250,51 @@ public class ControlTests
         h.Provider.Text("ok");
         using var session = h.NewSession();
         var control = new SessionControl(h.Paths, h.Store);
-        Assert.Equal((true, SessionStatus.Ending), ((await control.StatusAsync(session.Id, Timeout)) is var s ? (s.Live, s.State) : default));
+        Assert.Equal((true, SessionStatus.Ending), (await control.StatusAsync(session.Id, Timeout)) is var s ? (s.Live, s.State) : default);
 
         await session.RunAsync("go", CancellationToken.None);
         h.Store.AppendMessage(new Message
         {
-            SessionId = session.Id, Role = Role.User, AgentHash = "", Model = new ModelRef("", "", ""), Synthetic = true, Source = "output limit",
+            SessionId = session.Id, Role = Role.User, AgentHash = string.Empty, Model = new ModelRef(string.Empty, string.Empty, string.Empty), Synthetic = true, Source = "output limit",
             Parts = { new TextPart { Text = "carry on" } },
         });
         string text = TranscriptText.Render(control.Read(session.Id, null));
         Assert.Contains("kc (output limit):\ncarry on", text);
         Assert.Contains("you:\ngo", text);
+    }
+
+    /// <summary>A live session with its control pipe open, the way the full-screen view runs one.</summary>
+    private sealed class LiveSession : IDisposable
+    {
+        public LiveSession(SessionHarness h)
+        {
+            Events = new EventBroadcaster(h.Sink);
+            Session = AgentSession.Create(h.Services(), Events, h.Folder, null, null);
+            Controller = new SessionController(Session);
+            Server = new ControlServer(Session.Id, ControlTarget.ForController(Controller), Events);
+            Control = new SessionControl(h.Paths, h.Store);
+        }
+
+        public SessionControl Control { get; }
+        public AgentSession Session { get; }
+        public SessionController Controller { get; }
+        public ControlServer Server { get; }
+        public EventBroadcaster Events { get; }
+
+        public string Id => Session.Id;
+
+        public async Task FinishRunAsync()
+        {
+            if (Controller.CurrentRun is { } run)
+            {
+                await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            }
+        }
+
+        public void Dispose()
+        {
+            Server.Dispose();
+            Session.Dispose();
+        }
     }
 }

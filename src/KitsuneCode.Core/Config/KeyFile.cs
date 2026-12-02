@@ -10,13 +10,18 @@ public static class KeyFile
     public static void Write(string path, string key)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
         // The file is created with its permissions, so the key is never in a file others can read, not even for a moment.
-        if (File.Exists(path)) File.Delete(path);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
         using var stream = Create(path);
         stream.Write(new UTF8Encoding(false).GetBytes(key.Trim()));
     }
 
-    static FileStream Create(string path)
+    private static FileStream Create(string path)
     {
         if (OperatingSystem.IsWindows())
         {

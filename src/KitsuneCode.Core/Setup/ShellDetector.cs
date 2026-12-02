@@ -11,6 +11,15 @@ namespace KitsuneCode.Core.Setup;
 /// </summary>
 public static class ShellDetector
 {
+    public interface IShellProbe
+    {
+        IEnumerable<string> PathDirectories { get; }
+        string? RegistryInstallPath { get; }
+        IEnumerable<string> StandardRoots { get; }
+
+        bool FileExists(string path);
+    }
+
     public static string PowerShellPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
 
@@ -21,53 +30,74 @@ public static class ShellDetector
     public static ShellConfig DetectUnix(IEnumerable<string> pathDirectories, Func<string, bool> fileExists)
     {
         foreach (var dir in pathDirectories)
-            if (fileExists(Path.Combine(dir, "bash"))) return new ShellConfig { Kind = ShellKind.Bash, Path = Path.Combine(dir, "bash") };
+        {
+            if (fileExists(Path.Combine(dir, "bash")))
+            {
+                return new ShellConfig { Kind = ShellKind.Bash, Path = Path.Combine(dir, "bash") };
+            }
+        }
+
         return new ShellConfig { Kind = ShellKind.Bash, Path = "/bin/bash" };
     }
-
-    static string[] PathDirectories(char separator) =>
-        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     public static ShellConfig Detect(IShellProbe probe)
     {
         foreach (var root in CandidateRoots(probe))
         {
             string bash = Path.Combine(root, "bin", "bash.exe");
-            if (probe.FileExists(bash)) return new ShellConfig { Kind = ShellKind.Bash, Path = bash };
+            if (probe.FileExists(bash))
+            {
+                return new ShellConfig { Kind = ShellKind.Bash, Path = bash };
+            }
         }
         return new ShellConfig { Kind = ShellKind.PowerShell, Path = PowerShellPath };
     }
 
-    static IEnumerable<string> CandidateRoots(IShellProbe probe)
+    private static string[] PathDirectories(char separator) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static IEnumerable<string> CandidateRoots(IShellProbe probe)
     {
         foreach (var dir in probe.PathDirectories)
         {
-            if (!probe.FileExists(Path.Combine(dir, "git.exe"))) continue;
+            if (!probe.FileExists(Path.Combine(dir, "git.exe")))
+            {
+                continue;
+            }
+
             var full = Path.TrimEndingDirectorySeparator(dir);
             string name = Path.GetFileName(full);
             string? parent = Path.GetDirectoryName(full);
-            if (parent is null) continue;
-            if (name.Equals("cmd", StringComparison.OrdinalIgnoreCase)) yield return parent;
+            if (parent is null)
+            {
+                continue;
+            }
+
+            if (name.Equals("cmd", StringComparison.OrdinalIgnoreCase))
+            {
+                yield return parent;
+            }
             else if (name.Equals("bin", StringComparison.OrdinalIgnoreCase))
             {
                 yield return parent;
                 if (Path.GetFileName(parent).Equals("mingw64", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(parent) is { } root)
+                {
                     yield return root;
+                }
             }
         }
-        if (probe.RegistryInstallPath is { } installed) yield return installed;
-        foreach (var root in probe.StandardRoots) yield return root;
+        if (probe.RegistryInstallPath is { } installed)
+        {
+            yield return installed;
+        }
+
+        foreach (var root in probe.StandardRoots)
+        {
+            yield return root;
+        }
     }
 
-    public interface IShellProbe
-    {
-        IEnumerable<string> PathDirectories { get; }
-        string? RegistryInstallPath { get; }
-        IEnumerable<string> StandardRoots { get; }
-        bool FileExists(string path);
-    }
-
-    sealed class SystemProbe : IShellProbe
+    private sealed class SystemProbe : IShellProbe
     {
         public IEnumerable<string> PathDirectories => ShellDetector.PathDirectories(';');
 

@@ -6,10 +6,10 @@ using KitsuneCode.Core.Events;
 namespace KitsuneCode.Cli.Headless;
 
 /// <summary>Writes each run event as one JSON object per line. Notices go to stderr, which carries diagnostics only.</summary>
-sealed class JsonLinesSink(TextWriter stdout, TextWriter stderr) : IRunEventSink
+internal sealed class JsonLinesSink(TextWriter stdout, TextWriter stderr) : IRunEventSink
 {
-    static readonly JsonSerializerOptions Options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    readonly Lock _gate = new();
+    private static readonly JsonSerializerOptions Options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private readonly Lock _gate = new();
 
     public void Emit(RunEvent e)
     {

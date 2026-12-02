@@ -14,36 +14,17 @@ namespace KitsuneCode.Tests.Providers;
 /// Replays Anthropic streams. No API key was available to record real ones, so the fixtures are written by hand in
 /// the documented SSE format (message_start … message_stop, thinking/signature/input_json deltas, error events).
 /// </summary>
-public class AnthropicProviderTests : IDisposable
+public sealed class AnthropicProviderTests : IDisposable
 {
+    private const string KeyVariable = "KC_TEST_ANTHROPIC_KEY";
+    private const string KeyValue = "sk-ant-test-NEVER-LOGGED-42";
+    private static readonly ModelRef Opus = new("opus", "anthropic", "claude-opus-5-5");
+
     // The key variables these tests set are cleared when the class is done with them.
     public void Dispose()
     {
         Environment.SetEnvironmentVariable(KeyVariable, null);
     }
-
-    static readonly ModelRef Opus = new("opus", "anthropic", "claude-opus-5-5");
-    const string KeyVariable = "KC_TEST_ANTHROPIC_KEY";
-    const string KeyValue = "sk-ant-test-NEVER-LOGGED-42";
-
-    static ProviderConfig Config() => new() { Type = ProviderType.Anthropic, ApiKey = SecretRef.Parse($"{{env:{KeyVariable}}}") };
-
-    static ModelConfig Model(ReasoningLevels? levels = null) =>
-        new() { Provider = "anthropic", Id = "claude-opus-5-5", MaxOutputTokens = 64000, ReasoningLevels = levels };
-
-    static ChatRequest Request(IReadOnlyList<Message>? messages = null, ModelConfig? model = null, string? effort = null, IReadOnlyList<ToolDefinition>? tools = null) =>
-        new(Opus, model ?? Model(), "system prompt", messages ?? [User("hi")], tools ?? [], effort);
-
-    static Message User(string text) => new() { SessionId = "s", Role = Role.User, AgentHash = "a", Model = Opus, Parts = { new TextPart { Text = text } } };
-
-    static async Task<List<ProviderEvent>> Collect(FakeHttp http, ChatRequest request)
-    {
-        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
-        var events = new List<ProviderEvent>();
-        await foreach (var e in new AnthropicProvider("anthropic", Config(), http.Client()).StreamAsync(request, CancellationToken.None)) events.Add(e);
-        return events;
-    }
-
 
     [Fact]
     public async Task Usage_in_message_delta_wins_over_the_rough_count_of_message_start()
@@ -81,7 +62,9 @@ public class AnthropicProviderTests : IDisposable
         config.CacheLifetime = lifetime;
         var http = new FakeHttp().Fixture("anthropic/thinking-text.sse");
         var ping = new ToolDefinition("ping", "Pings.", JsonDocument.Parse("""{"type":"object"}""").RootElement);
-        await foreach (var _ in new AnthropicProvider("anthropic", config, http.Client()).StreamAsync(Request([User("hi")], tools: [ping]), CancellationToken.None)) { }
+        await foreach (var _ in new AnthropicProvider("anthropic", config, http.Client()).StreamAsync(Request([User("hi")], tools: [ping]), CancellationToken.None))
+        {
+        }
 
         var body = JsonNode.Parse(http.Bodies[0])!;
         JsonNode?[] markers = [body["tools"]![0]!["cache_control"], body["system"]![0]!["cache_control"], body["messages"]![0]!["content"]![0]!["cache_control"]];
@@ -159,7 +142,12 @@ public class AnthropicProviderTests : IDisposable
         var handler = new RetryAfterHandler(http, TimeSpan.FromSeconds(7));
         Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
         var provider = new AnthropicProvider("anthropic", Config(), new HttpClient(handler));
-        var limited = await Assert.ThrowsAsync<ProviderException>(async () => { await foreach (var _ in provider.StreamAsync(Request(), CancellationToken.None)) { } });
+        var limited = await Assert.ThrowsAsync<ProviderException>(async () =>
+        {
+            await foreach (var _ in provider.StreamAsync(Request(), CancellationToken.None))
+            {
+            }
+        });
         Assert.Equal((ProviderErrorKind.RateLimited, TimeSpan.FromSeconds(7)), (limited.Kind, limited.RetryAfter));
 
         var overloaded = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Respond((HttpStatusCode)529, """{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"""), Request()));
@@ -168,16 +156,6 @@ public class AnthropicProviderTests : IDisposable
         Assert.Equal("API key rejected for provider anthropic.", auth.Message);
         var tooLong = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Respond(HttpStatusCode.BadRequest, """{"error":{"type":"invalid_request_error","message":"prompt is too long: 1200000 tokens > 1000000 maximum"}}"""), Request()));
         Assert.Equal(ProviderErrorKind.ContextOverflow, tooLong.Kind);
-    }
-
-    sealed class RetryAfterHandler(HttpMessageHandler inner, TimeSpan delay) : DelegatingHandler(inner)
-    {
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var response = await base.SendAsync(request, cancellationToken);
-            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(delay);
-            return response;
-        }
     }
 
     [Fact]
@@ -312,9 +290,20 @@ public class AnthropicProviderTests : IDisposable
         Assert.Equal("sig-omitted-display", (string?)second[1]!["content"]![0]!["signature"]);
         string everything = string.Join("\n", sink.Events.Select(e => e.ToString()))
             + SessionExporter.Export(h.Store, session.Id).ToJsonString()
-            + string.Join("\n", Directory.EnumerateFiles(h.Dir, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".sh")).Select(f => { try { return File.ReadAllText(f); } catch (IOException) { return ""; } }));
+            + string.Join("\n", Directory.EnumerateFiles(h.Dir, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".sh")).Select(f =>
+            {
+                try
+                {
+                    return File.ReadAllText(f);
+                }
+catch (IOException)
+{
+    return string.Empty;
+}
+}));
         Assert.DoesNotContain(KeyValue, everything);
     }
+
     [Fact]
     public async Task A_request_that_forbids_tool_calls_keeps_the_tools_and_says_tool_choice_none()
     {
@@ -330,7 +319,52 @@ public class AnthropicProviderTests : IDisposable
         Assert.Null(System.Text.Json.Nodes.JsonNode.Parse(plain.Bodies[0])!["tool_choice"]);
     }
 
-    static string StopStream(string stopReason) => """
+    [Fact]
+    public async Task A_window_that_ran_out_ends_the_reply_as_length_and_a_refusal_is_an_error_not_a_plain_stop()
+    {
+        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
+        var events = await Collect(new FakeHttp().Sse(StopStream("model_context_window_exceeded")), Request());
+        Assert.Equal("length", Assert.IsType<CallFinished>(events[^1]).Finish);
+
+        var refused = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Sse(StopStream("refusal")), Request()));
+        Assert.Equal(ProviderErrorKind.BadRequest, refused.Kind);
+        Assert.Contains("refusal", refused.Message);
+    }
+
+    [Fact]
+    public async Task The_error_that_input_and_max_tokens_exceed_the_context_limit_is_an_overflow()
+    {
+        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
+        var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(
+            new FakeHttp().Respond(HttpStatusCode.BadRequest,
+                """{"error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000"}}"""),
+            Request()));
+        Assert.Equal(ProviderErrorKind.ContextOverflow, error.Kind);
+    }
+
+    private static ProviderConfig Config() => new() { Type = ProviderType.Anthropic, ApiKey = SecretRef.Parse($"{{env:{KeyVariable}}}") };
+
+    private static ModelConfig Model(ReasoningLevels? levels = null) =>
+        new() { Provider = "anthropic", Id = "claude-opus-5-5", MaxOutputTokens = 64000, ReasoningLevels = levels };
+
+    private static ChatRequest Request(IReadOnlyList<Message>? messages = null, ModelConfig? model = null, string? effort = null, IReadOnlyList<ToolDefinition>? tools = null) =>
+        new(Opus, model ?? Model(), "system prompt", messages ?? [User("hi")], tools ?? [], effort);
+
+    private static Message User(string text) => new() { SessionId = "s", Role = Role.User, AgentHash = "a", Model = Opus, Parts = { new TextPart { Text = text } } };
+
+    private static async Task<List<ProviderEvent>> Collect(FakeHttp http, ChatRequest request)
+    {
+        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
+        var events = new List<ProviderEvent>();
+        await foreach (var e in new AnthropicProvider("anthropic", Config(), http.Client()).StreamAsync(request, CancellationToken.None))
+        {
+            events.Add(e);
+        }
+
+        return events;
+    }
+
+    private static string StopStream(string stopReason) => """
         event: message_start
         data: {"type":"message_start","message":{"id":"msg_01","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":0}}}
 
@@ -352,24 +386,13 @@ public class AnthropicProviderTests : IDisposable
 
         """.Replace("STOP", stopReason);
 
-    [Fact]
-    public async Task A_window_that_ran_out_ends_the_reply_as_length_and_a_refusal_is_an_error_not_a_plain_stop()
+    private sealed class RetryAfterHandler(HttpMessageHandler inner, TimeSpan delay) : DelegatingHandler(inner)
     {
-        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
-        var events = await Collect(new FakeHttp().Sse(StopStream("model_context_window_exceeded")), Request());
-        Assert.Equal("length", Assert.IsType<CallFinished>(events[^1]).Finish);
-
-        var refused = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Sse(StopStream("refusal")), Request()));
-        Assert.Equal(ProviderErrorKind.BadRequest, refused.Kind);
-        Assert.Contains("refusal", refused.Message);
-    }
-
-    [Fact]
-    public async Task The_error_that_input_and_max_tokens_exceed_the_context_limit_is_an_overflow()
-    {
-        Environment.SetEnvironmentVariable(KeyVariable, KeyValue);
-        var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Respond(HttpStatusCode.BadRequest,
-            """{"error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000"}}"""), Request()));
-        Assert.Equal(ProviderErrorKind.ContextOverflow, error.Kind);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await base.SendAsync(request, cancellationToken);
+            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(delay);
+            return response;
+        }
     }
 }

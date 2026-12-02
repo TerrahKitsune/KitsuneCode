@@ -1,11 +1,11 @@
 namespace KitsuneCode.Tests;
 
 /// <summary>A temp folder deleted when the test ends.</summary>
-sealed class TempDir : IDisposable
+internal sealed class TempDir : IDisposable
 {
-    public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kc-tests", Guid.NewGuid().ToString("N")[..12]);
-
     public TempDir() => Directory.CreateDirectory(Path);
+
+    public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kc-tests", Guid.NewGuid().ToString("N")[..12]);
 
     public string File(string relative, string content)
     {
@@ -19,6 +19,10 @@ sealed class TempDir : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(Path, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        try
+        {
+            Directory.Delete(Path, true);
+        }
+        catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 }

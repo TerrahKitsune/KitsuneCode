@@ -6,6 +6,16 @@ namespace KitsuneCode.Core.Tools.BuiltIn;
 /// <summary>Path handling shared by the file tools.</summary>
 public static partial class ToolPaths
 {
+    /// <summary>Folders the search tools skip, as opencode's list tool does.</summary>
+    public static readonly HashSet<string> IgnoredFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "node_modules", "__pycache__", ".git", "dist", "build", "target", "vendor", "bin", "obj", ".idea", ".vscode",
+        ".zig-cache", "zig-out", ".coverage", "coverage", "tmp", "temp", ".cache", "cache", "logs", ".venv", "venv", "env", ".vs",
+    };
+
+    /// <summary>Paths are case-insensitive on Windows and case-sensitive elsewhere.</summary>
+    public static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
     /// <summary>
     /// Makes a tool's path argument absolute: relative paths are taken from the working folder, and Git Bash style
     /// <c>/c/Users/…</c> becomes <c>C:\Users\…</c>.
@@ -13,14 +23,24 @@ public static partial class ToolPaths
     public static string Resolve(string path, string workingFolder)
     {
         path = path.Trim();
+
         // C:file means the current folder of drive C of this process, which is nothing the model or the user can see.
         if (OperatingSystem.IsWindows() && DriveRelative().IsMatch(path))
+        {
             throw new ArgumentException($"{path} is relative to a drive's current folder; write C:\\file or a path from the working folder.");
+        }
+
         if (OperatingSystem.IsWindows() && MsysDrive().Match(path) is { Success: true } m)
+        {
             path = $"{char.ToUpperInvariant(m.Groups[1].Value[0])}:\\{m.Groups[2].Value}";
+        }
+
         // Git Bash's /tmp is the Windows temp folder; a file written there by a command is read back through the same name.
         else if (OperatingSystem.IsWindows() && MsysTmp().IsMatch(path))
+        {
             path = Path.GetTempPath() + path[4..].TrimStart('/');
+        }
+
         return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(workingFolder, path));
     }
 
@@ -38,9 +58,14 @@ public static partial class ToolPaths
     /// <summary>Whether <paramref name="path"/> is <paramref name="folder"/> or under it, after following links.</summary>
     public static bool IsInside(string path, string folder)
     {
-        if (RealPath(path) is not { } real || RealPath(folder) is not { } realFolder) return false;
+        if (RealPath(path) is not { } real || RealPath(folder) is not { } realFolder)
+        {
+            return false;
+        }
+
         string full = Path.TrimEndingDirectorySeparator(real);
         string root = Path.TrimEndingDirectorySeparator(realFolder);
+
         // A drive root keeps its separator ("C:\"), so it is the prefix as it is.
         string prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
         var comparison = PathComparison;
@@ -51,9 +76,6 @@ public static partial class ToolPaths
     public static bool IsInGitFolder(string path) =>
         path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(segment => segment.Equals(".git", PathComparison));
 
-    /// <summary>Paths are case-insensitive on Windows and case-sensitive elsewhere.</summary>
-    public static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
     /// <summary>
     /// The full path with every junction or symbolic link along it resolved, as far as the path exists; null when a link on it can't be resolved
     /// (a loop, an unreadable target), which is not a path anyone can say is inside a folder.
@@ -62,73 +84,43 @@ public static partial class ToolPaths
     {
         string full = Path.GetFullPath(path);
         string? root = Path.GetPathRoot(full);
-        if (root is null) return full;
+        if (root is null)
+        {
+            return full;
+        }
+
         string current = root;
         var parts = full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
         for (int i = 0; i < parts.Length; i++)
         {
             string next = Path.Combine(current, parts[i]);
             FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
-            if (!info.Exists) return Path.Combine([next, .. parts[(i + 1)..]]);
+            if (!info.Exists)
+            {
+                return Path.Combine([next, .. parts[(i + 1)..]]);
+            }
+
             try
             {
                 if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                {
                     next = target.FullName;
+                }
             }
-            catch (IOException) { return null; }
+            catch (IOException)
+            {
+                return null;
+            }
             current = next;
         }
         return current;
-    }
-
-    /// <summary>Folders the search tools skip, as opencode's list tool does.</summary>
-    public static readonly HashSet<string> IgnoredFolders = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "node_modules", "__pycache__", ".git", "dist", "build", "target", "vendor", "bin", "obj", ".idea", ".vscode",
-        ".zig-cache", "zig-out", ".coverage", "coverage", "tmp", "temp", ".cache", "cache", "logs", ".venv", "venv", "env", ".vs",
-    };
-
-    /// <summary>
-    /// The skipped folders a search was told to include by name in its glob patterns: <c>public/vendor/*.js</c> names the <c>vendor</c> of <c>public</c>,
-    /// <c>**/vendor/**</c> and <c>vendor</c> name it at any depth. Where the search starts is its own business: a project that lives under a folder
-    /// called <c>build</c> does not make every <c>build</c> in it searched.
-    /// </summary>
-    public sealed class NamedFolders
-    {
-        readonly HashSet<string> _anywhere = new(StringComparer.OrdinalIgnoreCase);
-        readonly HashSet<string> _anchored = new(StringComparer.OrdinalIgnoreCase);
-
-        public static NamedFolders From(params string?[] patterns)
-        {
-            var named = new NamedFolders();
-            foreach (var pattern in patterns)
-            {
-                var segments = (pattern ?? "").Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).Where(s => s != ".").ToList();
-                bool anchored = segments.Count > 1;
-                var prefix = new List<string>();
-                foreach (var segment in segments)
-                {
-                    if (segment == "**" || segment.AsSpan().IndexOfAny("*?[{") >= 0) { anchored = false; continue; }
-                    if (IgnoredFolders.Contains(segment))
-                    {
-                        if (anchored) named._anchored.Add(string.Join('/', prefix.Append(segment)));
-                        else named._anywhere.Add(segment);
-                    }
-                    prefix.Add(segment);
-                }
-            }
-            return named;
-        }
-
-        /// <summary>Whether the folder with this path from the search root (forward slashes) and this name was named.</summary>
-        public bool Includes(string relativePath, string name) => _anywhere.Contains(name) || _anchored.Contains(relativePath);
     }
 
     /// <summary>The line that tells the model which folders a search left out, or empty when it left none out.</summary>
     public static string SkippedNote(IEnumerable<string> skipped)
     {
         var names = skipped.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
-        return names.Count == 0 ? "" : $"\n\n(Skipped folders: {string.Join(", ", names)}. Name one in the pattern or path to include it.)";
+        return names.Count == 0 ? string.Empty : $"\n\n(Skipped folders: {string.Join(", ", names)}. Name one in the pattern or path to include it.)";
     }
 
     /// <summary>
@@ -150,13 +142,26 @@ public static partial class ToolPaths
                 files = Directory.EnumerateFiles(dir, "*", options).ToList();
                 dirs = Directory.EnumerateDirectories(dir, "*", options).ToList();
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
-            foreach (var file in files) yield return file;
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+            foreach (var file in files)
+            {
+                yield return file;
+            }
+
             foreach (var sub in dirs.Reverse())
             {
                 string name = Path.GetFileName(sub);
-                if (IgnoredFolders.Contains(name) && named?.Includes(Relative(root, sub), name) != true) skipped?.Add(name);
-                else if (skipFolder?.Invoke(sub) != true) pending.Push(sub);
+                if (IgnoredFolders.Contains(name) && named?.Includes(Relative(root, sub), name) != true)
+                {
+                    skipped?.Add(name);
+                }
+                else if (skipFolder?.Invoke(sub) != true)
+                {
+                    pending.Push(sub);
+                }
             }
         }
     }
@@ -171,7 +176,11 @@ public static partial class ToolPaths
     public static Regex Glob(string pattern)
     {
         pattern = pattern.Replace('\\', '/');
-        if (pattern.StartsWith("./")) pattern = pattern[2..];
+        if (pattern.StartsWith("./"))
+        {
+            pattern = pattern[2..];
+        }
+
         bool anyDepth = !pattern.Contains('/');
         var regex = new StringBuilder(anyDepth ? "^(?:.*/)?" : "^");
         int braces = 0;
@@ -185,19 +194,37 @@ public static partial class ToolPaths
                     regex.Append(slash ? "(?:.*/)?" : ".*");
                     i += slash ? 2 : 1;
                     break;
-                case '*': regex.Append("[^/]*"); break;
-                case '?': regex.Append("[^/]"); break;
-                case '{': braces++; regex.Append("(?:"); break;
-                case '}' when braces > 0: braces--; regex.Append(')'); break;
-                case ',' when braces > 0: regex.Append('|'); break;
+                case '*':
+                    regex.Append("[^/]*");
+                    break;
+                case '?':
+                    regex.Append("[^/]");
+                    break;
+                case '{':
+                    braces++;
+                    regex.Append("(?:");
+                    break;
+                case '}' when braces > 0:
+                    braces--;
+                    regex.Append(')');
+                    break;
+                case ',' when braces > 0:
+                    regex.Append('|');
+                    break;
                 case '[':
                     int close = pattern.IndexOf(']', i + 1);
-                    if (close < 0) { regex.Append(@"\["); break; }
+                    if (close < 0)
+                    {
+                        regex.Append(@"\[");
+                        break;
+                    }
                     string set = pattern[(i + 1)..close].Replace(@"\", @"\\");
                     regex.Append('[').Append(set.StartsWith('!') ? "^" + set[1..] : set).Append(']'); // only a leading ! negates
                     i = close;
                     break;
-                default: regex.Append(Regex.Escape(c.ToString())); break;
+                default:
+                    regex.Append(Regex.Escape(c.ToString()));
+                    break;
             }
         }
         return new Regex(regex.Append('$').ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
@@ -212,11 +239,19 @@ public static partial class ToolPaths
             var buffer = new byte[8000];
             int read = stream.Read(buffer, 0, buffer.Length);
             var start = buffer.AsSpan(0, read);
+
             // UTF-16 and UTF-32 text is full of zero bytes; its byte order mark says it is text.
-            if (start.StartsWith((byte[])[0xFF, 0xFE]) || start.StartsWith((byte[])[0xFE, 0xFF]) || start.StartsWith((byte[])[0x00, 0x00, 0xFE, 0xFF])) return false;
+            if (start.StartsWith((byte[])[0xFF, 0xFE]) || start.StartsWith((byte[])[0xFE, 0xFF]) || start.StartsWith((byte[])[0x00, 0x00, 0xFE, 0xFF]))
+            {
+                return false;
+            }
+
             return start.Contains((byte)0);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     [GeneratedRegex(@"^[A-Za-z]:(?![\\/])")]
@@ -227,4 +262,50 @@ public static partial class ToolPaths
 
     [GeneratedRegex("^/([a-zA-Z])/(.*)$")]
     private static partial Regex MsysDrive();
+
+    /// <summary>
+    /// The skipped folders a search was told to include by name in its glob patterns: <c>public/vendor/*.js</c> names the <c>vendor</c> of <c>public</c>,
+    /// <c>**/vendor/**</c> and <c>vendor</c> name it at any depth. Where the search starts is its own business: a project that lives under a folder
+    /// called <c>build</c> does not make every <c>build</c> in it searched.
+    /// </summary>
+    public sealed class NamedFolders
+    {
+        private readonly HashSet<string> _anywhere = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _anchored = new(StringComparer.OrdinalIgnoreCase);
+
+        public static NamedFolders From(params string?[] patterns)
+        {
+            var named = new NamedFolders();
+            foreach (var pattern in patterns)
+            {
+                var segments = (pattern ?? string.Empty).Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).Where(s => s != ".").ToList();
+                bool anchored = segments.Count > 1;
+                var prefix = new List<string>();
+                foreach (var segment in segments)
+                {
+                    if (segment == "**" || segment.AsSpan().IndexOfAny("*?[{") >= 0)
+                    {
+                        anchored = false;
+                        continue;
+                    }
+                    if (IgnoredFolders.Contains(segment))
+                    {
+                        if (anchored)
+                        {
+                            named._anchored.Add(string.Join('/', prefix.Append(segment)));
+                        }
+                        else
+                        {
+                            named._anywhere.Add(segment);
+                        }
+                    }
+                    prefix.Add(segment);
+                }
+            }
+            return named;
+        }
+
+        /// <summary>Whether the folder with this path from the search root (forward slashes) and this name was named.</summary>
+        public bool Includes(string relativePath, string name) => _anywhere.Contains(name) || _anchored.Contains(relativePath);
+    }
 }

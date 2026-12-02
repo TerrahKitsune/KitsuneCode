@@ -6,9 +6,6 @@ namespace KitsuneCode.Tests.Agent;
 [Collection("ui")]
 public class SyntheticNoteTests
 {
-    static Message User(string id, string text, bool synthetic) =>
-        new() { SessionId = id, Role = Role.User, AgentHash = "a", Model = new ModelRef("local", "llama", "local"), Synthetic = synthetic, Parts = { new TextPart { Text = text } } };
-
     [Fact]
     public void Only_a_real_message_starts_a_session_in_the_store()
     {
@@ -43,7 +40,10 @@ public class SyntheticNoteTests
             }
             Assert.Null(h.Store.GetSession(id));
         }
-        finally { Directory.SetCurrentDirectory(processFolder); }
+        finally
+        {
+            Directory.SetCurrentDirectory(processFolder);
+        }
     }
 
     [Fact]
@@ -67,7 +67,10 @@ public class SyntheticNoteTests
             Assert.Equal(id, kept.Id);
             Assert.Equal("a real prompt", kept.Title);
         }
-        finally { Directory.SetCurrentDirectory(processFolder); }
+        finally
+        {
+            Directory.SetCurrentDirectory(processFolder);
+        }
     }
 
     [Fact]
@@ -76,4 +79,7 @@ public class SyntheticNoteTests
         Assert.Equal("(untitled)", new SessionInfo { Id = "s", Folder = "C:\\" }.DisplayTitle);
         Assert.Equal("named", new SessionInfo { Id = "s", Folder = "C:\\", Title = "named" }.DisplayTitle);
     }
+
+    private static Message User(string id, string text, bool synthetic) =>
+        new() { SessionId = id, Role = Role.User, AgentHash = "a", Model = new ModelRef("local", "llama", "local"), Synthetic = synthetic, Parts = { new TextPart { Text = text } } };
 }

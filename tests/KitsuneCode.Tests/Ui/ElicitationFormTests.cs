@@ -5,8 +5,6 @@ namespace KitsuneCode.Tests.Ui;
 
 public class ElicitationFormTests
 {
-    static JsonElement Schema(string json) => JsonDocument.Parse(json).RootElement;
-
     [Fact]
     public void An_optional_string_schema_from_anyOf_has_no_choices()
     {
@@ -15,7 +13,7 @@ public class ElicitationFormTests
     }
 
     [Fact]
-    public void oneOf_with_const_entries_gives_value_and_title()
+    public void OneOf_with_const_entries_gives_value_and_title()
     {
         var choices = DialogElicitation.Choices(Schema("""{ "oneOf": [{ "const": "a", "title": "Apple" }, { "const": "b" }] }"""));
         Assert.Equal([("a", "Apple"), ("b", "b")], choices);
@@ -34,4 +32,6 @@ public class ElicitationFormTests
         var choices = DialogElicitation.Choices(Schema("""{ "anyOf": [{ "const": "a" }, { "type": "null" }] }"""));
         Assert.Equal([("a", "a")], choices);
     }
+
+    private static JsonElement Schema(string json) => JsonDocument.Parse(json).RootElement;
 }

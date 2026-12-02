@@ -5,19 +5,13 @@ namespace KitsuneCode.Tests.Setup;
 
 public class ShellDetectorTests
 {
-    sealed class Probe(string[] pathDirs, string? registry, string[] files) : ShellDetector.IShellProbe
-    {
-        public IEnumerable<string> PathDirectories => pathDirs;
-        public string? RegistryInstallPath => registry;
-        public IEnumerable<string> StandardRoots => [@"C:\Program Files\Git"];
-        public bool FileExists(string path) => files.Contains(path, StringComparer.OrdinalIgnoreCase);
-    }
-
     [Fact]
     public void Git_on_the_path_gives_the_launcher_bash()
     {
         OnlyOn.Windows();
-        var probe = new Probe([@"C:\Windows\System32", @"D:\Tools\Git\cmd"], null,
+        var probe = new Probe(
+            [@"C:\Windows\System32", @"D:\Tools\Git\cmd"],
+            null,
             [@"C:\Windows\System32\bash.exe", @"D:\Tools\Git\cmd\git.exe", @"D:\Tools\Git\bin\bash.exe"]);
         var shell = ShellDetector.Detect(probe);
         Assert.Equal(ShellKind.Bash, shell.Kind);
@@ -27,7 +21,9 @@ public class ShellDetectorTests
     [Fact]
     public void Wsl_bash_alone_is_never_picked()
     {
-        var probe = new Probe([@"C:\Windows\System32", @"C:\Users\u\AppData\Local\Microsoft\WindowsApps"], null,
+        var probe = new Probe(
+            [@"C:\Windows\System32", @"C:\Users\u\AppData\Local\Microsoft\WindowsApps"],
+            null,
             [@"C:\Windows\System32\bash.exe", @"C:\Users\u\AppData\Local\Microsoft\WindowsApps\bash.exe"]);
         var shell = ShellDetector.Detect(probe);
         Assert.Equal(ShellKind.PowerShell, shell.Kind);
@@ -54,10 +50,22 @@ public class ShellDetectorTests
     public void This_machine_finds_git_bash_when_git_is_installed()
     {
         if (!OperatingSystem.IsWindows() || Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\GitForWindows", "InstallPath", null) is null)
+        {
             Assert.Skip("Git for Windows isn't installed here.");
+        }
+
         var shell = ShellDetector.Detect();
         Assert.Equal(ShellKind.Bash, shell.Kind);
         Assert.EndsWith(@"\bin\bash.exe", shell.Path);
         Assert.DoesNotContain("System32", shell.Path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class Probe(string[] pathDirs, string? registry, string[] files) : ShellDetector.IShellProbe
+    {
+        public IEnumerable<string> PathDirectories => pathDirs;
+        public string? RegistryInstallPath => registry;
+        public IEnumerable<string> StandardRoots => [@"C:\Program Files\Git"];
+
+        public bool FileExists(string path) => files.Contains(path, StringComparer.OrdinalIgnoreCase);
     }
 }

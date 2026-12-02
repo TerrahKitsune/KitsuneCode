@@ -1,6 +1,6 @@
-using KitsuneCode.Core;
 using System.Text;
 using KitsuneCode.Cli.Headless;
+using KitsuneCode.Core;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
@@ -15,7 +15,7 @@ using KitsuneCode.Storage.Sqlite;
 namespace KitsuneCode.Cli.Commands;
 
 /// <summary><c>kc sessions</c>, <c>kc projects</c>, <c>kc export</c> and <c>kc compact</c>.</summary>
-static class SessionCommands
+internal static class SessionCommands
 {
     public const string Usage = """
         Usage:
@@ -34,7 +34,10 @@ static class SessionCommands
         {
             using var store = new SqliteSessionStore(paths.Database);
             if (args is ["sessions", ..] && args.Contains("--json"))
+            {
                 return ListSessionsJson(paths, store, [.. args.Where(a => a != "--json")]);
+            }
+
             return args switch
             {
                 ["sessions"] => ListSessions(paths, store, Directory.GetCurrentDirectory()),
@@ -57,13 +60,13 @@ static class SessionCommands
         }
     }
 
-    static int UsageError()
+    private static int UsageError()
     {
         Console.Error.WriteLine(Usage);
         return ExitCode.Usage;
     }
 
-    static int ListSessions(KitsunePaths paths, ISessionStore store, string? folder)
+    private static int ListSessions(KitsunePaths paths, ISessionStore store, string? folder)
     {
         var sessions = store.ListSessions(folder);
         if (sessions.Count == 0)
@@ -73,54 +76,65 @@ static class SessionCommands
         }
         foreach (var s in sessions)
         {
-            string live = s.LivePid is { } pid && SessionLock.IsHeld(paths.SessionLogDir(s.Id)) ? $"  live (pid {pid})" : "";
-            string where = folder is null ? $"  {s.Folder}" : "";
+            string live = s.LivePid is { } pid && SessionLock.IsHeld(paths.SessionLogDir(s.Id)) ? $"  live (pid {pid})" : string.Empty;
+            string where = folder is null ? $"  {s.Folder}" : string.Empty;
             Console.WriteLine($"{s.Id}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.LastAgent} · {s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {TerminalText.Clean(s.DisplayTitle)}{where}{live}");
         }
         return ExitCode.Ok;
     }
 
-    static int ListSessionsJson(KitsunePaths paths, ISessionStore store, string[] args)
+    private static int ListSessionsJson(KitsunePaths paths, ISessionStore store, string[] args)
     {
-        if (args is not (["sessions"] or ["sessions", "--folder", _] or ["sessions", "--all"])) return UsageError();
+        if (args is not (["sessions"] or ["sessions", "--folder", _] or ["sessions", "--all"]))
+        {
+            return UsageError();
+        }
+
         string? folder = args is ["sessions", "--folder", var path] ? Path.GetFullPath(path) : args is ["sessions"] ? Directory.GetCurrentDirectory() : null;
         ControlCommands.WriteJson(Console.Out, new SessionControl(paths, store).ListJson(folder));
         return ExitCode.Ok;
     }
 
-    static string Size(long chars) => chars < 1024 ? $"{chars} B" : chars < 1024 * 1024 ? $"{chars / 1024} KB" : $"{chars / (1024 * 1024)} MB";
+    private static string Size(long chars) => chars < 1024 ? $"{chars} B" : chars < 1024 * 1024 ? $"{chars / 1024} KB" : $"{chars / (1024 * 1024)} MB";
 
-    static int Delete(KitsunePaths paths, ISessionStore store, string id)
+    private static int Delete(KitsunePaths paths, ISessionStore store, string id)
     {
         var session = new SessionAdmin(paths, store).Delete(id);
         Console.WriteLine($"Deleted session {id} ({TerminalText.Clean(session.DisplayTitle)}).");
         return ExitCode.Ok;
     }
 
-    static int Move(KitsunePaths paths, ISessionStore store, string id, string folder)
+    private static int Move(KitsunePaths paths, ISessionStore store, string id, string folder)
     {
         string target = new SessionAdmin(paths, store).Move(id, folder);
         Console.WriteLine($"Moved session {id} to {target}.");
         return ExitCode.Ok;
     }
 
-    static int ListProjects(ISessionStore store)
+    private static int ListProjects(ISessionStore store)
     {
         var projects = store.ListProjects();
-        if (projects.Count == 0) Console.WriteLine("No sessions.");
+        if (projects.Count == 0)
+        {
+            Console.WriteLine("No sessions.");
+        }
+
         foreach (var p in projects)
-            Console.WriteLine($"{p.Folder}  {p.Sessions} sessions  {Timestamps.LocalShort(p.LastUsedAt)}{(Directory.Exists(p.Folder) ? "" : "  missing")}");
+        {
+            Console.WriteLine($"{p.Folder}  {p.Sessions} sessions  {Timestamps.LocalShort(p.LastUsedAt)}{(Directory.Exists(p.Folder) ? string.Empty : "  missing")}");
+        }
+
         return ExitCode.Ok;
     }
 
-    static int MoveProject(KitsunePaths paths, ISessionStore store, string from, string to)
+    private static int MoveProject(KitsunePaths paths, ISessionStore store, string from, string to)
     {
         var (moved, target) = new SessionAdmin(paths, store).MoveProject(from, to);
         Console.WriteLine($"Moved {moved} sessions from {Folders.Normalize(from)} to {target}.");
         return ExitCode.Ok;
     }
 
-    static int Export(ISessionStore store, string id, string? file)
+    private static int Export(ISessionStore store, string id, string? file)
     {
         string json = SessionExporter.ExportText(store, id);
         if (file is null)
@@ -137,7 +151,7 @@ static class SessionCommands
     }
 
     /// <summary>Compacts a stored session now, writing the same JSON-line events as <c>kc run</c>.</summary>
-    static async Task<int> CompactAsync(KitsunePaths paths, ISessionStore store, string id)
+    private static async Task<int> CompactAsync(KitsunePaths paths, ISessionStore store, string id)
     {
         var config = ConfigLoader.Load(paths);
         using var http = ProviderFactory.CreateHttpClient();
@@ -145,7 +159,11 @@ static class SessionCommands
         var sink = new JsonLinesSink(stdout, Console.Error);
         var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer("decline"));
         using var cancel = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            cancel.Cancel();
+        };
         using var session = AgentSession.Resume(services, sink, id, null, null);
         sink.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, true));
         try
@@ -165,6 +183,9 @@ static class SessionCommands
             sink.Emit(new RunDone("error", ExitCode.Failure, new RunTotals(1, 0, 0, 0, 0, null, 0)));
             return ExitCode.Failure;
         }
-        finally { await stdout.FlushAsync(); }
+        finally
+        {
+            await stdout.FlushAsync();
+        }
     }
 }

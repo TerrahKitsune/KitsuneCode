@@ -20,7 +20,11 @@ public class UiSinkTests
         var received = new List<RunEvent>();
         sink.Target = received.Add;
         sink.Emit(new Notice("later"));
-        app.AddTimeout(TimeSpan.FromMilliseconds(200), () => { app.RequestStop(); return false; });
+        app.AddTimeout(TimeSpan.FromMilliseconds(200), () =>
+        {
+            app.RequestStop();
+            return false;
+        });
         app.Run(new Window());
 
         Assert.Equal(["interrupted run", "later"], received.OfType<Notice>().Select(n => n.Message));

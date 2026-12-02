@@ -6,8 +6,8 @@ using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Hooks;
-using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Logging;
+using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Tools;
@@ -15,58 +15,106 @@ using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Core.Agent;
 
-/// <summary>What a session needs from the outside world.</summary>
-public sealed class SessionServices
-{
-    /// <summary>The config as last read; the window replaces it after <c>/providers</c> changes something, and sessions pick the change up the next time they look.</summary>
-    public required LoadedConfig Config { get; set; }
-    public required ISessionStore Store { get; init; }
-    public required IProviderFactory Providers { get; init; }
-    public required Func<AgentProfile, AgentSession, ToolBox> Tools { get; init; }
-    public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
-    public int ProcessId { get; init; } = Environment.ProcessId;
-    /// <summary>Answers MCP elicitations; headless declines.</summary>
-    public IElicitationHandler Elicitation { get; init; } = new FixedElicitationAnswer("decline");
-    /// <summary>Whether this front end may make the title call (config <c>titles: generated</c>); headless never does.</summary>
-    public bool GenerateTitles { get; init; }
-    /// <summary>Starts child sessions for the session tools; without one the tools are not offered.</summary>
-    public Sessions.IChildLauncher? ChildLauncher { get; init; }
-}
-
-/// <summary>How a run ended.</summary>
-public sealed record RunResult(string Finish, int ExitCode, RunTotals Totals);
-
-public static class ExitCode
-{
-    public const int Ok = 0;
-    public const int Failure = 1;
-    public const int Usage = 2;
-    public const int Limit = 3;
-    /// <summary><c>kc wait</c> and <c>kc send --wait</c>: the session stopped to ask for input.</summary>
-    public const int InputPending = 4;
-    /// <summary><c>kc wait</c> and <c>kc send --wait</c>: the timeout ran out first.</summary>
-    public const int Timeout = 5;
-    /// <summary>The run ended because the context is full and compaction can't make room (finish reason <c>context</c>).</summary>
-    public const int Context = 6;
-    public const int Cancelled = 130;
-}
-
-/// <summary>
+/// <content>
 /// One live session: its agent, model and conversation, and the agent loop. Every message is saved as it goes, so a
 /// killed run leaves its record.
-/// </summary>
+/// </content>
 public sealed partial class AgentSession : IDisposable
 {
-    readonly SessionServices _services;
-    readonly IRunEventSink _sink;
-    readonly List<Message> _messages;
+    // ---- hooks
+
+    /// <summary>How many Stop-hook continues in a row (with no tool call in between) a run allows.</summary>
+    public const int MaxStopContinues = 5;
+
+    private static readonly TimeSpan LoadedModelWait = TimeSpan.FromSeconds(5);
+
+    private readonly SessionServices _services;
+    private readonly IRunEventSink _sink;
+    private readonly List<Message> _messages;
+
     /// <summary>Guards the list itself (add, remove, clear, and the readers on other threads), not the messages in it.</summary>
-    readonly object _messagesLock = new();
-    ToolBox _tools = null!;
+    private readonly object _messagesLock = new();
+
+    /// <summary>The session whose <c>subagent</c> call this run is; null for a session.</summary>
+    private readonly AgentSession? _parent;
+
+    // ---- steering: messages sent during a run
+    private readonly List<QueuedMessage> _queued = [];
+
+    private readonly object _loadedModelLock = new();
+
+    private readonly object _environmentLock = new();
+
+    private ToolBox _tools = null!;
+
+    private SessionLock? _lock;
+
+    private bool _disposed;
+
+    /// <summary>
+    /// The name of the <c>single</c> model the user last saw, as its server reported it (or as the session was saved with): a swap is told
+    /// against it. Null while kc has no answer for the name it was given, so the first answer is no swap.
+    /// </summary>
+    private string? _announcedModel;
+
+    /// <summary>True while a run is going (a prompt, a continue or a sub-agent task): a compaction then is mid-turn and the model is told to carry on.</summary>
+    private bool _runInProgress;
+
+    private bool _queueClosed;
+    private bool _dropQueuedAtNextRun;
+
+    private Task? _starting;
+
+    private string? _toolsBuiltFor;
+    private string? _loadedModelName;
+    private bool? _serverVision;
+    private int? _serverContext;
+    private int? _serverSlots;
+    private IReadOnlyList<string>? _serverLevels;
+    private string? _loadedModelFor;
+
+    private AgentSession(SessionServices services, SessionInfo info, IRunEventSink sink, List<Message> messages)
+    {
+        _services = services;
+        _sink = sink;
+        Info = info;
+        _messages = messages;
+        Permissions = new SessionPermissions();
+        Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
+        FilesRead = new FileReadTracker((path, stamp) => services.Store.SaveFileRead(info.Id, path, stamp));
+        if (services.ChildLauncher is { } launcher)
+        {
+            Children = new Sessions.ChildSessions(info.Id, () => WorkingFolder, new Control.SessionControl(services.Config.Paths, services.Store), services.Store, launcher, services.Config.Paths);
+        }
+
+        LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
+
+        // The session waits in its subagent call while sub-agents run, so any elicitation then comes from one of theirs: nobody can answer it.
+        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, new SubAgentElicitation(services.Elicitation, () => Volatile.Read(ref _subAgentsRunning) > 0), Log, services.Config.Paths.McpCacheDir, services.Config.Paths.SessionScratchDir(info.Id))
+        {
+            Notice = Notify,
+        };
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="AgentSession"/> class for a sub-agent run of <paramref name="parent"/>: its own messages and loop on the parent's session row, files, MCP servers and permission answers. No lock, no claim; it ends with its run.</summary>
+    private AgentSession(AgentSession parent, string subagentId, IRunEventSink sink)
+    {
+        _services = parent._services;
+        _sink = sink;
+        Info = parent.Info;
+        _messages = [];
+        Permissions = new SessionPermissions(parent.Permissions);
+        Log = parent.Log;
+        FilesRead = parent.FilesRead;
+        Mcp = parent.Mcp;
+        SubagentId = subagentId;
+        _parent = parent;
+    }
 
     public SessionInfo Info { get; }
     public string Id => Info.Id;
     public string WorkingFolder => Info.Folder;
+
     /// <summary>A session whose folder is gone can be read but not run until it is moved.</summary>
     public bool FolderMissing => !Directory.Exists(WorkingFolder);
     public AgentProfile Agent { get; private set; } = null!;
@@ -78,37 +126,28 @@ public sealed partial class AgentSession : IDisposable
 
     /// <summary>The session's scratchpad (a sub-agent has its spawner's, as it shares the session).</summary>
     public string ScratchDir => _services.Config.Paths.SessionScratchDir(Id);
-
-    /// <summary>Whether <paramref name="path"/> is in the scratchpad of a session this one started: a parent has full access to its children's.</summary>
-    public bool IsChildScratchpad(string path)
-    {
-        string relative = Path.GetRelativePath(_services.Config.Paths.LogsDir, Path.GetFullPath(path));
-        if (Path.IsPathRooted(relative) || relative.StartsWith("..", StringComparison.Ordinal)) return false;
-        string childId = relative.Split(Path.DirectorySeparatorChar, 2)[0];
-        return _services.Store.GetSession(childId)?.ParentId == Id && ToolPaths.IsInside(path, _services.Config.Paths.SessionScratchDir(childId));
-    }
     public IReadOnlyList<Message> Messages => _messages;
-    public int MessageCount { get { lock (_messagesLock) return _messages.Count; } }
 
-    /// <summary>The text of the last answer the model finished writing, or null before there is one. Safe to call while a run goes on.</summary>
-    public string? LastAnswer()
+    public int MessageCount
     {
-        lock (_messagesLock)
-            return _messages.LastOrDefault(m => m.Role == Role.Assistant && m.State != MessageState.Streaming && m.Text.Length > 0)?.Text;
-    }
-    /// <summary>The text of the last reply of the run, or null when that reply wrote none (earlier steps' text is not its answer).</summary>
-    public string? FinalReply()
-    {
-        lock (_messagesLock)
-            return _messages.LastOrDefault(m => m.Role == Role.Assistant && m.State != MessageState.Streaming && !IsCompaction(m))?.Text is { Length: > 0 } text ? text : null;
+        get
+        {
+            lock (_messagesLock)
+            {
+                return _messages.Count;
+            }
+        }
     }
 
     public IReadOnlyList<ToolDefinition> OfferedTools => _tools.Definitions;
+
     /// <summary>Every tool the session holds for its agent, offered or not (not the agent's commands).</summary>
     public IEnumerable<ITool> AvailableTools => _tools.Available;
     public UsageRecord? LastUsage { get; private set; }
+
     /// <summary>"Always allow" answers and the repeat guard, for the life of this session. A sub-agent has its own repeat guard and also honours its parent's answers.</summary>
     public SessionPermissions Permissions { get; }
+
     /// <summary>The files the model has read or written, kept with the session so a resume counts them as read.</summary>
     public FileReadTracker FilesRead { get; }
 
@@ -124,48 +163,135 @@ public sealed partial class AgentSession : IDisposable
 
     public bool IsSubAgent => SubagentId is not null;
 
-    /// <summary>The session whose <c>subagent</c> call this run is; null for a session.</summary>
-    readonly AgentSession? _parent;
-
     public HookRunner Hooks { get; private set; } = null!;
+
     /// <summary>What SessionStart hooks added; sent after the system prompt.</summary>
     public string? HookContext { get; private set; }
 
-    AgentSession(SessionServices services, SessionInfo info, IRunEventSink sink, List<Message> messages)
+    /// <summary>
+    /// The effort sent with the next call: the session's choice, else the agent's, else the model's. On a <c>single</c> provider's model the
+    /// levels are the server's, so only a level picked in the session is sent; without one the server's default applies.
+    /// </summary>
+    public string? EffectiveEffort => IsSingle ? ReasoningEffort : ReasoningEffort ?? Agent.Config.ReasoningEffort ?? ModelConfig.ReasoningEffort;
+
+    /// <summary>Whether the model owes a reply: what it sees ends with a user message or with tool results, not with an answer.</summary>
+    public bool CanContinue => Context().LastOrDefault() is { } last && (last.Role == Role.User || last.ToolCalls.Any());
+
+    public bool HasQueued
     {
-        _services = services;
-        _sink = sink;
-        Info = info;
-        _messages = messages;
-        Permissions = new SessionPermissions();
-        Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
-        FilesRead = new FileReadTracker((path, stamp) => services.Store.SaveFileRead(info.Id, path, stamp));
-        if (services.ChildLauncher is { } launcher)
-            Children = new Sessions.ChildSessions(info.Id, () => WorkingFolder, new Control.SessionControl(services.Config.Paths, services.Store), services.Store, launcher, services.Config.Paths);
-        LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
-        // The session waits in its subagent call while sub-agents run, so any elicitation then comes from one of theirs: nobody can answer it.
-        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, new SubAgentElicitation(services.Elicitation, () => Volatile.Read(ref _subAgentsRunning) > 0), Log, services.Config.Paths.McpCacheDir)
+        get
         {
-            Notice = Notify,
-        };
+            lock (_queued)
+            {
+                return _queued.Count > 0;
+            }
+        }
     }
 
-    /// <summary>A sub-agent run of <paramref name="parent"/>: its own messages and loop on the parent's session row, files, MCP servers and permission answers. No lock, no claim; it ends with its run.</summary>
-    AgentSession(AgentSession parent, string subagentId, IRunEventSink sink)
+    public int QueuedCount
     {
-        _services = parent._services;
-        _sink = sink;
-        Info = parent.Info;
-        _messages = [];
-        Permissions = new SessionPermissions(parent.Permissions);
-        Log = parent.Log;
-        FilesRead = parent.FilesRead;
-        Mcp = parent.Mcp;
-        SubagentId = subagentId;
-        _parent = parent;
+        get
+        {
+            lock (_queued)
+            {
+                return _queued.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Asks the llama.cpp server which model it has loaded, in the background, once per model chosen in the session;
+    /// the environment block is rebuilt when the answer arrives. A model with a configured name needs no answer. A
+    /// failed lookup leaves no name and isn't retried until the model changes.
+    /// </summary>
+    public Task LoadedModelLookup { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
+    /// Whether the current model takes images, from the first of: the model's <c>vision</c> setting, what the llama.cpp server
+    /// reports (<c>/props</c>), Anthropic models (yes), else no. Every image check uses this.
+    /// </summary>
+    public bool Vision => VisionSetting.Value;
+
+    /// <summary>Where <see cref="Vision"/> came from: <c>config</c>, <c>server</c>, <c>Anthropic</c> or <c>default</c> (nothing said).</summary>
+    public string VisionSource => VisionSetting.Source;
+
+    /// <summary>
+    /// The context window in tokens, from the first of: the model's <c>contextWindow</c>, what the llama.cpp server reports
+    /// per slot (<c>/props</c>), else null: unknown, never guessed (automatic compaction waits for a value).
+    /// </summary>
+    public int? ContextWindow
+    {
+        get
+        {
+            lock (_loadedModelLock)
+            {
+                return ModelConfig.ContextWindow ?? _serverContext;
+            }
+        }
+    }
+
+    /// <summary>The reasoning levels the llama.cpp server reported for its loaded model, lowest to highest, or null.</summary>
+    public IReadOnlyList<string>? ServerReasoningLevels
+    {
+        get
+        {
+            lock (_loadedModelLock)
+            {
+                return _serverLevels;
+            }
+        }
+    }
+
+    /// <summary>The levels this session offers and checks: the model entry's <c>reasoningLevels</c> when it has them (an override), else what the server reported, else none.</summary>
+    public IReadOnlyList<string>? ReasoningLevelNames => ModelConfig.ReasoningLevels?.Names ?? ServerReasoningLevels;
+
+    /// <summary>The slot count the llama.cpp server reported, or null.</summary>
+    public int? ServerSlots
+    {
+        get
+        {
+            lock (_loadedModelLock)
+            {
+                return _serverSlots;
+            }
+        }
+    }
+
+    /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
+    public string? Environment { get; private set; }
+
+    /// <summary>The system prompt as sent: the agent's, what SessionStart hooks added, then the environment block.</summary>
+    public string SystemPrompt => string.Join("\n\n", new[] { Agent.SystemPrompt, HookContext, Environment }.Where(p => !string.IsNullOrEmpty(p)));
+
+    private bool IsSingle => _services.Config.App.Providers.TryGetValue(ModelConfig.Provider, out var provider) && provider.Type == ProviderType.Single;
+
+    private (bool Value, string Source) VisionSetting
+    {
+        get
+        {
+            lock (_loadedModelLock)
+            {
+                if (ModelConfig.Vision is { } configured)
+                {
+                    return (configured, IsSingle ? "server" : "config");
+                }
+
+                if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic)
+                {
+                    return (true, "Anthropic");
+                }
+
+                return _serverVision is { } seen ? (seen, "server") : (false, "default");
+            }
+        }
     }
 
     /// <summary>Starts a new session in <paramref name="folder"/>.</summary>
+    /// <param name="services">What the session needs from the outside world.</param>
+    /// <param name="sink">Receives the session's events.</param>
+    /// <param name="folder">The project folder the session works in.</param>
+    /// <param name="agent">The agent to start with; null takes the configured default.</param>
+    /// <param name="model">The model to start with; null takes the agent's.</param>
     /// <param name="parentId">The session that starts this one as a child (the session tools); recorded, and named in the environment block.</param>
     public static AgentSession Create(SessionServices services, IRunEventSink sink, string folder, string? agent, string? model, string? parentId = null)
     {
@@ -176,6 +302,7 @@ public sealed partial class AgentSession : IDisposable
         try
         {
             session.Select(agent ?? services.Config.App.Defaults.Agent, model, effort: null);
+
             // A new session has shown no model yet: the first one its server reports is no swap.
             session._announcedModel = null;
             session.InitContextEstimate();
@@ -191,12 +318,22 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>Opens a stored session; refused when another live process has it.</summary>
+    /// <param name="services">What the session needs from the outside world.</param>
+    /// <param name="sink">Receives the session's events.</param>
+    /// <param name="sessionId">The stored session to open.</param>
+    /// <param name="agent">The agent to switch to; null keeps the one the session last used.</param>
+    /// <param name="model">The model to switch to; null keeps the one the session last used.</param>
     /// <param name="parentId">Set when the session's parent starts it again as its child; a session a person opens has no parent line.</param>
     public static AgentSession Resume(SessionServices services, IRunEventSink sink, string sessionId, string? agent, string? model, string? parentId = null)
     {
         var info = services.Store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
-        if (parentId is not null) info.ParentId = parentId;
+        if (parentId is not null)
+        {
+            info.ParentId = parentId;
+        }
+
         var session = new AgentSession(services, info, sink, []) { ParentSessionId = parentId };
+
         // The history is read under the lock: another kc can't be appending to it meanwhile.
         session.Claim();
         try
@@ -206,8 +343,13 @@ public sealed partial class AgentSession : IDisposable
             session.MarkInterrupted();
             string? saved = info.LastModel;
             session.Select(agent ?? info.LastAgent ?? services.Config.App.Defaults.Agent, model ?? info.LastModel, info.ReasoningEffort);
+
             // The model the session was saved with is the one its user last saw: a server that has another loaded now is a swap.
-            if (session.IsSingle && saved is not null && services.Config.App.SameModel(saved, session.Model.Name)) session._announcedModel ??= saved;
+            if (session.IsSingle && saved is not null && services.Config.App.SameModel(saved, session.Model.Name))
+            {
+                session._announcedModel ??= saved;
+            }
+
             session.InitContextEstimate();
         }
         catch
@@ -218,35 +360,50 @@ public sealed partial class AgentSession : IDisposable
         return session;
     }
 
-    /// <summary>Takes the session lock (so no other kc has the session open) and records this process as the live one.</summary>
-    void Claim()
+    /// <summary>Whether <paramref name="path"/> is in the scratchpad of a session this one started: a parent has full access to its children's.</summary>
+    public bool IsChildScratchpad(string path)
     {
-        _lock = SessionLock.TryAcquire(LogDir) ?? throw new SessionLockedException(SessionLock.OpenElsewhere(Id, Info.LivePid));
-        Directory.CreateDirectory(ScratchDir);
-        Info.LivePid = _services.ProcessId;
-        _services.Store.UpdateSession(Info);
+        string relative = Path.GetRelativePath(_services.Config.Paths.LogsDir, Path.GetFullPath(path));
+        if (Path.IsPathRooted(relative) || relative.StartsWith("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string childId = relative.Split(Path.DirectorySeparatorChar, 2)[0];
+        return _services.Store.GetSession(childId)?.ParentId == Id && ToolPaths.IsInside(path, _services.Config.Paths.SessionScratchDir(childId));
     }
 
-    SessionLock? _lock;
-
-    void ReleaseClaim()
+    /// <summary>The text of the last answer the model finished writing, or null before there is one. Safe to call while a run goes on.</summary>
+    public string? LastAnswer()
     {
-        _services.Store.Release(Id, _services.ProcessId);
-        _lock?.Dispose();
-        _lock = null;
-        Info.LivePid = null;
+        lock (_messagesLock)
+        {
+            return _messages.LastOrDefault(m => m.Role == Role.Assistant && m.State != MessageState.Streaming && m.Text.Length > 0)?.Text;
+        }
     }
 
-    bool _disposed;
+    /// <summary>The text of the last reply of the run, or null when that reply wrote none (earlier steps' text is not its answer).</summary>
+    public string? FinalReply()
+    {
+        lock (_messagesLock)
+        {
+            return _messages.LastOrDefault(m => m.Role == Role.Assistant && m.State != MessageState.Streaming && !IsCompaction(m))?.Text is { Length: > 0 } text ? text : null;
+        }
+    }
 
     public void Dispose()
     {
-        if (IsSubAgent || _disposed) return;
+        if (IsSubAgent || _disposed)
+        {
+            return;
+        }
+
         _disposed = true;
         _titleCancel?.Cancel();
         _titleCancel?.Dispose();
         Mcp.DisposeAsync().AsTask().GetAwaiter().GetResult();
         ReleaseClaim();
+
         // A session in which nothing was ever sent is not kept, nor is its log folder.
         if (_services.Store.GetSession(Id) is { Started: false })
         {
@@ -263,7 +420,6 @@ public sealed partial class AgentSession : IDisposable
     }
 
     // ---- agent, model, effort
-
     public void SwitchAgent(string name) => Select(name, null, ReasoningEffort);
 
     /// <summary>Reads the agent again from the config (after its file changed), keeping the session's model and reasoning effort.</summary>
@@ -273,7 +429,10 @@ public sealed partial class AgentSession : IDisposable
     public void SwitchModel(string name)
     {
         if (!_services.Config.App.IsAvailable(name))
+        {
             throw new SessionException($"Model '{name}' is not available. Models: {string.Join(", ", _services.Config.App.AvailableModels)}.{_services.Config.App.FullNameHint(name)}");
+        }
+
         Select(Agent.Name, name, ReasoningEffort);
     }
 
@@ -287,15 +446,28 @@ public sealed partial class AgentSession : IDisposable
     {
         string expanded = KitsunePaths.Expand(folder.Trim().Trim('"'));
         if (expanded == "~" || expanded.StartsWith("~/") || expanded.StartsWith("~\\"))
+        {
             expanded = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile) + expanded[1..];
+        }
+
         string target = Folders.Normalize(Path.IsPathRooted(expanded) ? expanded : Path.Combine(WorkingFolder, expanded));
-        if (!Directory.Exists(target)) throw new SessionException($"Folder {target} does not exist.");
+        if (!Directory.Exists(target))
+        {
+            throw new SessionException($"Folder {target} does not exist.");
+        }
+
         string old = WorkingFolder;
-        if (Folders.Key(old) == Folders.Key(target)) return target;
+        if (Folders.Key(old) == Folders.Key(target))
+        {
+            return target;
+        }
 
         Directory.SetCurrentDirectory(target);
         Info.Folder = target;
-        try { Select(Agent.Name, Model.Name, ReasoningEffort); }
+        try
+        {
+            Select(Agent.Name, Model.Name, ReasoningEffort);
+        }
         catch
         {
             // The agent can't be loaded from the new folder: the session stays where it was.
@@ -305,7 +477,7 @@ public sealed partial class AgentSession : IDisposable
         }
         AddUserMessage($"Working folder changed from {old} to {target}.", synthetic: true, source: "working folder");
         Log.Write($"working folder changed from {old} to {target}");
-        _ = Mcp.NotifyRootsChangedAsync();
+        _ = Mcp.FolderChangedAsync(CancellationToken.None);
         return target;
     }
 
@@ -313,7 +485,10 @@ public sealed partial class AgentSession : IDisposable
     {
         WaitForLoadedModel();
         if (effort is not null && ReasoningLevelNames is { } levels && !levels.Contains(effort))
+        {
             throw new SessionException($"'{effort}' is not a reasoning level of {Model.Name} ({string.Join(", ", levels)}).");
+        }
+
         ReasoningEffort = effort;
         Info.ReasoningEffort = effort;
         _services.Store.UpdateSession(Info);
@@ -326,18 +501,212 @@ public sealed partial class AgentSession : IDisposable
     /// </summary>
     public void WaitForLoadedModel()
     {
-        if (!LoadedModelLookup.IsCompleted) LoadedModelLookup.Wait(LoadedModelWait);
+        if (!LoadedModelLookup.IsCompleted)
+        {
+            LoadedModelLookup.Wait(LoadedModelWait);
+        }
     }
 
-    static readonly TimeSpan LoadedModelWait = TimeSpan.FromSeconds(5);
+    // ---- the loop
 
     /// <summary>
-    /// The effort sent with the next call: the session's choice, else the agent's, else the model's. On a <c>single</c> provider's model the
-    /// levels are the server's, so only a level picked in the session is sent; without one the server's default applies.
+    /// Runs one turn: the prompt, then model calls and tool calls until the model stops, a limit is hit, the run is
+    /// cancelled or the provider fails. <paramref name="limits"/> overrides the agent's own limits field by field.
     /// </summary>
-    public string? EffectiveEffort => IsSingle ? ReasoningEffort : ReasoningEffort ?? Agent.Config.ReasoningEffort ?? ModelConfig.ReasoningEffort;
+    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null, IReadOnlyList<ToolImage>? images = null)
+    {
+        _runInProgress = true;
+        try
+        {
+            return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, images, null);
+        }
+        finally
+        {
+            _runInProgress = false;
+            _runTotals = null;
+            _runLimits = null;
+        }
+    }
 
-    void Select(string agentName, string? modelName, string? effort)
+    /// <summary>
+    /// Runs the loop on the history as it is, adding no message (<c>/continue</c>): for a turn that stopped (a dropped
+    /// connection, a crash) while the model still owed a reply. See <see cref="CanContinue"/>.
+    /// </summary>
+    public async Task<RunResult> ContinueAsync(CancellationToken cancellationToken)
+    {
+        _runInProgress = true;
+        try
+        {
+            return await RunCoreAsync(null, cancellationToken, false, null, null, null);
+        }
+        finally
+        {
+            _runInProgress = false;
+            _runTotals = null;
+            _runLimits = null;
+        }
+    }
+
+    public void QueueMessage(string text, IReadOnlyList<ToolImage>? images = null)
+    {
+        lock (_queued)
+        {
+            _queued.Add(new QueuedMessage(text, images));
+        }
+    }
+
+    /// <summary>
+    /// Queues a message only while the run can still take it: false once the run is past its last step. A front end that
+    /// doesn't start another turn itself (plain <c>kc run</c>) uses this so a late message is refused instead of dropped.
+    /// </summary>
+    public bool TryQueueMessage(string text, IReadOnlyList<ToolImage>? images = null)
+    {
+        lock (_queued)
+        {
+            if (_queueClosed)
+            {
+                return false;
+            }
+
+            _queued.Add(new QueuedMessage(text, images));
+            return true;
+        }
+    }
+
+    /// <summary>Removes and returns the newest queued message, or null when none is waiting.</summary>
+    public QueuedMessage? UnqueueNewest()
+    {
+        lock (_queued)
+        {
+            if (_queued.Count == 0)
+            {
+                return null;
+            }
+
+            var newest = _queued[^1];
+            _queued.RemoveAt(_queued.Count - 1);
+            return newest;
+        }
+    }
+
+    /// <summary>Removes and returns the oldest queued message, or null when none is waiting.</summary>
+    public QueuedMessage? UnqueueOldest()
+    {
+        lock (_queued)
+        {
+            if (_queued.Count == 0)
+            {
+                return null;
+            }
+
+            var oldest = _queued[0];
+            _queued.RemoveAt(0);
+            return oldest;
+        }
+    }
+
+    /// <summary>Removes and returns every queued message, oldest first.</summary>
+    public IReadOnlyList<QueuedMessage> UnqueueAll()
+    {
+        lock (_queued)
+        {
+            var all = _queued.ToList();
+            _queued.Clear();
+            return all;
+        }
+    }
+
+    /// <summary>
+    /// Runs the SessionStart hooks (source <c>startup</c>, <c>resume</c> or <c>compact</c>). Their context replaces any
+    /// earlier one and is sent after the system prompt from the next call on.
+    /// </summary>
+    public Task StartAsync(string source, CancellationToken cancellationToken)
+    {
+        // A run waits for this, so a message sent right after opening sees the hooks' context in either front end.
+        var starting = StartCoreAsync(source, cancellationToken);
+        _starting = starting.ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return starting;
+    }
+
+    /// <summary>The fields every hook gets.</summary>
+    public JsonObject HookInput(string hookEvent) => new()
+    {
+        ["session_id"] = Id, ["cwd"] = WorkingFolder, ["hook_event_name"] = hookEvent,
+        ["timestamp"] = Timestamps.Utc(DateTimeOffset.UtcNow), ["agent"] = Agent.Name, ["model"] = Model.Name,
+    };
+
+    /// <summary>Reads the environment block again (git state included).</summary>
+    public void RefreshEnvironment()
+    {
+        // Git can be slow, so the lock the UI's getters take is held only to read the model name. Refreshes run one at a time
+        // and read the name inside their turn, so the last one to run always has the newest.
+        lock (_environmentLock)
+        {
+            string? loadedName;
+            lock (_loadedModelLock)
+            {
+                loadedName = _loadedModelName;
+            }
+
+            var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
+            Environment = Agent.Config.Environment
+                ? EnvironmentBlock.Build(
+                    WorkingFolder,
+                    Processes.ShellRunner.DisplayName(shell.Kind),
+                    ModelConfig,
+                    _services.Config.App.Providers[ModelConfig.Provider].Type,
+                    loadedName,
+                    DateTimeOffset.Now,
+                    StartedByLine(),
+                    ScratchDir)
+                : null;
+        }
+    }
+
+    /// <summary>The messages the model sees: complete ones only; incomplete and interrupted replies stay in storage.</summary>
+    public IReadOnlyList<Message> Context()
+    {
+        var marker = LastCompaction;
+        if (marker is null)
+        {
+            return [.. _messages.Where(m => m.State == MessageState.Complete).Select(WithPrunedOutputs)];
+        }
+
+        var compaction = marker.Parts.OfType<CompactionPart>().Single();
+
+        // The turn that was running when the compaction happened keeps its thinking: its tool_use needs it.
+        var before = _messages.Where(m => m.State == MessageState.Complete && m.Seq < marker.Seq && !IsCompaction(m)).ToList();
+        bool midTurn = before.LastOrDefault() is { Role: Role.Assistant } last && last.Parts.OfType<ToolCallPart>().Any();
+        int keepThinkingFrom = compaction.PromptSeq is not null ? 0 : midTurn ? before.Where(m => m.Role == Role.User).Select(m => m.Seq).DefaultIfEmpty(0).Max() : marker.Seq;
+        var kept = _messages.Where(m => m.State == MessageState.Complete && !IsCompaction(m)
+            && (m.Seq >= compaction.KeepFromSeq || m.Seq == compaction.PromptSeq));
+        return [SummaryMessage(compaction), .. kept.Select(m => m.Seq < keepThinkingFrom ? WithoutSignedReasoning(m) : m).Select(WithPrunedOutputs)];
+    }
+
+    private static string TitleFrom(string prompt)
+    {
+        string line = prompt.Trim().Split('\n')[0].Trim();
+        return line.Length <= 60 ? line : line[..57] + "...";
+    }
+
+    /// <summary>Takes the session lock (so no other kc has the session open) and records this process as the live one.</summary>
+    private void Claim()
+    {
+        _lock = SessionLock.TryAcquire(LogDir) ?? throw new SessionLockedException(SessionLock.OpenElsewhere(Id, Info.LivePid));
+        Directory.CreateDirectory(ScratchDir);
+        Info.LivePid = _services.ProcessId;
+        _services.Store.UpdateSession(Info);
+    }
+
+    private void ReleaseClaim()
+    {
+        _services.Store.Release(Id, _services.ProcessId);
+        _lock?.Dispose();
+        _lock = null;
+        Info.LivePid = null;
+    }
+
+    private void Select(string agentName, string? modelName, string? effort)
     {
         var config = _services.Config;
         var agentConfig = config.Agent(agentName);
@@ -349,23 +718,42 @@ public sealed partial class AgentSession : IDisposable
         {
             // A name without a provider (a bare key, as an older stored session or agent file has) is never taken for one that is gone.
             if (!config.App.NamesProvider(wanted) && (!wanted.Contains('/') || config.App.FullNameHint(wanted).Length > 0))
+            {
                 throw new SessionException($"No model named '{wanted}'. Models: {string.Join(", ", config.App.AvailableModels)}.{config.App.FullNameHint(wanted)}");
+            }
+
             // Gone from the provider files or disabled: the default model takes its place, and the user is told.
             model = config.App.DefaultModelName ?? throw new SessionException($"Model '{wanted}' is not available and there is no default model.");
             Notify($"Model '{wanted}' is not available (it is missing or disabled); using the default model '{model}'.");
         }
+
         // Another name for the single model the session is already on keeps the name the server gave it.
-        if (previous is not null && config.App.SameModel(model, previous)) model = previous;
+        if (previous is not null && config.App.SameModel(model, previous))
+        {
+            model = previous;
+        }
+
         var modelConfig = config.Model(model);
         Agent = AgentProfile.Load(agentConfig, WorkingFolder);
-        if (!IsSubAgent) foreach (var warning in agentConfig.Warnings) Notify(warning);
+        if (!IsSubAgent)
+        {
+            foreach (var warning in agentConfig.Warnings)
+            {
+                Notify(warning);
+            }
+        }
+
         ModelConfig = modelConfig;
         Model = RefOf(model, modelConfig);
         model = Model.Name;
         if (previous is null || !config.App.SameModel(model, previous))
+        {
             _announcedModel = IsSingle && !ModelConfig.IsOffline ? model : null;
+        }
+
         ReasoningEffort = effort;
         Hooks = new HookRunner(agentConfig, Log, () => WorkingFolder);
+
         // The loaded-model facts are reset for the new model before the tools describe it.
         LookUpLoadedModel(model);
         BuildTools();
@@ -381,29 +769,38 @@ public sealed partial class AgentSession : IDisposable
     /// The model a name stands for. A <c>single</c> provider's is named after what its server has loaded; until the server has answered,
     /// it keeps the name it was asked for.
     /// </summary>
-    ModelRef RefOf(string name, ModelConfig model) =>
+    private ModelRef RefOf(string name, ModelConfig model) =>
         new(_services.Config.App.SingleProviderOf(name) is not null && !model.IsOffline ? model.FullName : name, model.Provider, model.Id);
-
-    /// <summary>
-    /// The name of the <c>single</c> model the user last saw, as its server reported it (or as the session was saved with): a swap is told
-    /// against it. Null while kc has no answer for the name it was given, so the first answer is no swap.
-    /// </summary>
-    string? _announcedModel;
 
     /// <summary>
     /// The start of every turn on a <c>single</c> provider's model: asks the server what it has loaded and takes that. A model other than the
     /// one the user last saw is told in one notice, with what the conversation may not fit; a picked reasoning level the model does not
     /// offer is dropped. The session's last model is stored as the loaded one.
     /// </summary>
-    async Task FollowServerAsync()
+    private async Task FollowServerAsync()
     {
         LoadedModelLookup = ProbeSingleAsync(_loadedModelFor ?? Model.Name);
         await LoadedModelLookup;
-        if (ModelConfig.IsOffline || IsSubAgent) return;
+        if (ModelConfig.IsOffline || IsSubAgent)
+        {
+            return;
+        }
+
         string? dropped = ReasoningEffort is { } effort && ReasoningLevelNames?.Contains(effort) != true ? effort : null;
-        if (dropped is not null) ReasoningEffort = null;
-        if (_announcedModel is { } was && was != Model.Name) Notify(SwapNotice(was, dropped));
-        else if (dropped is not null) Notify(DroppedLevel(dropped));
+        if (dropped is not null)
+        {
+            ReasoningEffort = null;
+        }
+
+        if (_announcedModel is { } was && was != Model.Name)
+        {
+            Notify(SwapNotice(was, dropped));
+        }
+        else if (dropped is not null)
+        {
+            Notify(DroppedLevel(dropped));
+        }
+
         _announcedModel = Model.Name;
         if (Info.LastModel != Model.Name || Info.ReasoningEffort != ReasoningEffort)
         {
@@ -413,66 +810,52 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
-    string SwapNotice(string was, string? dropped)
+    private string SwapNotice(string was, string? dropped)
     {
         var text = new StringBuilder($"The server of {ModelConfig.Provider} now has {Model.Name} loaded (was {was}).");
         if (ContextWindow is { } window && ContextEstimate > window)
+        {
             text.Append(System.FormattableString.Invariant($" The conversation ({ContextEstimate:N0} tokens) is larger than its context window ({window:N0})."));
+        }
+
         if (!Vision && HoldsImages())
+        {
             text.Append($" The conversation holds images and {Model.Name} does not take them; they are sent as placeholders.");
-        if (dropped is not null) text.Append(' ').Append(DroppedLevel(dropped));
+        }
+
+        if (dropped is not null)
+        {
+            text.Append(' ').Append(DroppedLevel(dropped));
+        }
+
         return text.ToString();
     }
 
-    string DroppedLevel(string level) =>
+    private string DroppedLevel(string level) =>
         $"The reasoning level '{level}' is not one {Model.Name} offers ({(ReasoningLevelNames is { } levels ? string.Join(", ", levels) : "it has none")}); none is sent, so the server's default applies.";
 
-    bool HoldsImages() => Context().Any(m => m.Parts.Any(p => p is ImagePart || p is ToolCallPart { Images.Count: > 0 }));
-
-    bool IsSingle => _services.Config.App.Providers.TryGetValue(ModelConfig.Provider, out var provider) && provider.Type == ProviderType.Single;
-
-    // ---- the loop
-
-    /// <summary>
-    /// Runs one turn: the prompt, then model calls and tool calls until the model stops, a limit is hit, the run is
-    /// cancelled or the provider fails. <paramref name="limits"/> overrides the agent's own limits field by field.
-    /// </summary>
-    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null, IReadOnlyList<ToolImage>? images = null)
-    {
-        _runInProgress = true;
-        try { return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, images, null); }
-        finally { _runInProgress = false; _runTotals = null; _runLimits = null; }
-    }
-
-    /// <summary>
-    /// Runs the loop on the history as it is, adding no message (<c>/continue</c>): for a turn that stopped (a dropped
-    /// connection, a crash) while the model still owed a reply. See <see cref="CanContinue"/>.
-    /// </summary>
-    public async Task<RunResult> ContinueAsync(CancellationToken cancellationToken)
-    {
-        _runInProgress = true;
-        try { return await RunCoreAsync(null, cancellationToken, false, null, null, null); }
-        finally { _runInProgress = false; _runTotals = null; _runLimits = null; }
-    }
-
-    /// <summary>Whether the model owes a reply: what it sees ends with a user message or with tool results, not with an answer.</summary>
-    public bool CanContinue => Context().LastOrDefault() is { } last && (last.Role == Role.User || last.ToolCalls.Any());
-
-    /// <summary>True while a run is going (a prompt, a continue or a sub-agent task): a compaction then is mid-turn and the model is told to carry on.</summary>
-    bool _runInProgress;
+    private bool HoldsImages() => Context().Any(m => m.Parts.Any(p => p is ImagePart || p is ToolCallPart { Images.Count: > 0 }));
 
     /// <summary>A null <paramref name="prompt"/> continues the history as it is (<see cref="ContinueAsync"/>).</summary>
-    async Task<RunResult> RunCoreAsync(string? prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images, Totals? parentTotals)
+    private async Task<RunResult> RunCoreAsync(string? prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images, Totals? parentTotals)
     {
         await LoadedModelLookup;
-        if (IsSingle) await FollowServerAsync();
+        if (IsSingle)
+        {
+            await FollowServerAsync();
+        }
+
         var watch = Stopwatch.StartNew();
         var totals = new Totals(parentTotals);
         var effective = EffectiveLimits(limits);
         _runTotals = totals;
         _runLimits = effective;
         using var wallClock = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (effective.MaxWallTime is { } maxWallTime) wallClock.CancelAfter(maxWallTime);
+        if (effective.MaxWallTime is { } maxWallTime)
+        {
+            wallClock.CancelAfter(maxWallTime);
+        }
+
         var token = wallClock.Token;
         string finish = "stop";
         int stopContinues = 0;
@@ -488,25 +871,44 @@ public sealed partial class AgentSession : IDisposable
             _sink.Emit(new RunError(OfflineMessage(), false));
             return Done("error", ExitCode.Failure);
         }
-        if (_toolsBuiltFor != Model.Name) BuildTools();
+        if (_toolsBuiltFor != Model.Name)
+        {
+            BuildTools();
+        }
+
         _autoCompactionPaused = false;
         _autoCompactionFailures = 0;
         _skippedAtMessages = -1;
         _skipNoticed = false;
+
         // Messages a cancelled turn never reached, and nobody took back (a front end that returns them to its input does so first), are not
         // this turn's: they would arrive after its prompt as the newest instruction.
         if (_dropQueuedAtNextRun)
         {
             _dropQueuedAtNextRun = false;
             if (UnqueueAll() is { Count: > 0 } stale)
-                Notify($"{stale.Count} queued message{(stale.Count == 1 ? "" : "s")} from the cancelled run {(stale.Count == 1 ? "was" : "were")} not sent.");
+            {
+                Notify($"{stale.Count} queued message{(stale.Count == 1 ? string.Empty : "s")} from the cancelled run {(stale.Count == 1 ? "was" : "were")} not sent.");
+            }
         }
-        lock (_queued) _queueClosed = false;
+        lock (_queued)
+        {
+            _queueClosed = false;
+        }
+
         try
         {
-            if (_starting is { } starting) await starting.WaitAsync(token);
+            if (_starting is { } starting)
+            {
+                await starting.WaitAsync(token);
+            }
+
             await _tools.PrepareAsync(token);
-            if (!synthetic) _outputLimitRetries = 0;
+            if (!synthetic)
+            {
+                _outputLimitRetries = 0;
+            }
+
             if (prompt is not null)
             {
                 AddUserMessage(prompt, synthetic, images);
@@ -519,24 +921,45 @@ public sealed partial class AgentSession : IDisposable
                 BeginStep(totals, effective);
                 await CompactIfNeededAsync(totals, token);
                 Message reply;
-                try { reply = await CallModelAsync(totals, token); }
+                try
+                {
+                    reply = await CallModelAsync(totals, token);
+                }
                 catch (ProviderException e) when (e.Kind == ProviderErrorKind.ContextOverflow)
                 {
                     Log.Write("context overflow; compacting and retrying once", e);
-                    if (!await CompactOnOverflowAsync(totals, token)) throw new ContextFullException(e.Message);
+                    if (!await CompactOnOverflowAsync(totals, token))
+                    {
+                        throw new ContextFullException(e.Message);
+                    }
+
                     BeginStep(totals, effective);
-                    try { reply = await CallModelAsync(totals, token); }
-                    catch (ProviderException again) when (again.Kind == ProviderErrorKind.ContextOverflow) { throw new ContextFullException(again.Message); }
+                    try
+                    {
+                        reply = await CallModelAsync(totals, token);
+                    }
+                    catch (ProviderException again) when (again.Kind == ProviderErrorKind.ContextOverflow)
+                    {
+                        throw new ContextFullException(again.Message);
+                    }
                 }
                 finish = reply.Finish ?? "stop";
                 if (finish == "length" && !reply.ToolCalls.Any() && FilledContextWindow())
                 {
                     // Cut off by the window, not by the output limit: the same as an overflow, compact and carry on.
                     Log.Write("the reply was cut off by the context window; compacting");
-                    if (!await CompactOnOverflowAsync(totals, token)) throw new ContextFullException("The reply was cut off because the context window is full.");
+                    if (!await CompactOnOverflowAsync(totals, token))
+                    {
+                        throw new ContextFullException("The reply was cut off because the context window is full.");
+                    }
+
                     continue;
                 }
-                if (finish == "length" && !reply.ToolCalls.Any() && TryRetryAfterOutputLimit(reply)) continue;
+                if (finish == "length" && !reply.ToolCalls.Any() && TryRetryAfterOutputLimit(reply))
+                {
+                    continue;
+                }
+
                 if (reply.ToolCalls.Any())
                 {
                     stopContinues = 0;
@@ -551,7 +974,11 @@ public sealed partial class AgentSession : IDisposable
                 }
                 if (await StopHookAsync(reply, stopContinues > 0, token) is not { } next)
                 {
-                    if (CloseQueueIfEmpty()) break;
+                    if (CloseQueueIfEmpty())
+                    {
+                        break;
+                    }
+
                     stopContinues = 0;
                     continue;
                 }
@@ -607,8 +1034,16 @@ public sealed partial class AgentSession : IDisposable
         {
             ReportProgress(totals, done: true);
             CloseQueue();
-            if (prompt is not null && !promptStored && !synthetic) _unstoredPrompt = prompt;
-            if (reason == "cancelled") _dropQueuedAtNextRun = true;
+            if (prompt is not null && !promptStored && !synthetic)
+            {
+                _unstoredPrompt = prompt;
+            }
+
+            if (reason == "cancelled")
+            {
+                _dropQueuedAtNextRun = true;
+            }
+
             var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
             _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
             return result;
@@ -616,98 +1051,43 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>Compacts for an overflow; a summary request that overflows too ends the run as <c>context</c>, like an overflow nothing can fix.</summary>
-    async Task<bool> CompactOnOverflowAsync(Totals totals, CancellationToken cancellationToken)
+    private async Task<bool> CompactOnOverflowAsync(Totals totals, CancellationToken cancellationToken)
     {
-        try { return await CompactAsync("overflow", cancellationToken, totals); }
-        catch (ProviderException e) when (e.Kind == ProviderErrorKind.ContextOverflow) { throw new ContextFullException(e.Message); }
-    }
-
-    // ---- steering: messages sent during a run
-
-    readonly List<QueuedMessage> _queued = [];
-
-    /// <summary>A message the user sent during a run. It joins the conversation as a user message at the next step boundary.</summary>
-    public sealed record QueuedMessage(string Text, IReadOnlyList<ToolImage>? Images);
-
-    public bool HasQueued { get { lock (_queued) return _queued.Count > 0; } }
-
-    public int QueuedCount { get { lock (_queued) return _queued.Count; } }
-
-    public void QueueMessage(string text, IReadOnlyList<ToolImage>? images = null)
-    {
-        lock (_queued) _queued.Add(new QueuedMessage(text, images));
-    }
-
-    /// <summary>
-    /// Queues a message only while the run can still take it: false once the run is past its last step. A front end that
-    /// doesn't start another turn itself (plain <c>kc run</c>) uses this so a late message is refused instead of dropped.
-    /// </summary>
-    public bool TryQueueMessage(string text, IReadOnlyList<ToolImage>? images = null)
-    {
-        lock (_queued)
+        try
         {
-            if (_queueClosed) return false;
-            _queued.Add(new QueuedMessage(text, images));
-            return true;
+            return await CompactAsync("overflow", cancellationToken, totals);
+        }
+        catch (ProviderException e) when (e.Kind == ProviderErrorKind.ContextOverflow)
+        {
+            throw new ContextFullException(e.Message);
         }
     }
 
-    bool _queueClosed;
-    bool _dropQueuedAtNextRun;
-
     /// <summary>Closes the queue to <see cref="TryQueueMessage"/> when nothing is waiting, in one step, so no message can arrive between the check and the run ending.</summary>
-    bool CloseQueueIfEmpty()
+    private bool CloseQueueIfEmpty()
     {
         lock (_queued)
         {
-            if (_queued.Count > 0) return false;
+            if (_queued.Count > 0)
+            {
+                return false;
+            }
+
             _queueClosed = true;
             return true;
         }
     }
 
-    void CloseQueue()
-    {
-        lock (_queued) _queueClosed = true;
-    }
-
-    /// <summary>Removes and returns the newest queued message, or null when none is waiting.</summary>
-    public QueuedMessage? UnqueueNewest()
+    private void CloseQueue()
     {
         lock (_queued)
         {
-            if (_queued.Count == 0) return null;
-            var newest = _queued[^1];
-            _queued.RemoveAt(_queued.Count - 1);
-            return newest;
-        }
-    }
-
-    /// <summary>Removes and returns the oldest queued message, or null when none is waiting.</summary>
-    public QueuedMessage? UnqueueOldest()
-    {
-        lock (_queued)
-        {
-            if (_queued.Count == 0) return null;
-            var oldest = _queued[0];
-            _queued.RemoveAt(0);
-            return oldest;
-        }
-    }
-
-    /// <summary>Removes and returns every queued message, oldest first.</summary>
-    public IReadOnlyList<QueuedMessage> UnqueueAll()
-    {
-        lock (_queued)
-        {
-            var all = _queued.ToList();
-            _queued.Clear();
-            return all;
+            _queueClosed = true;
         }
     }
 
     /// <summary>Adds the queued messages to the conversation, in order, as ordinary user messages.</summary>
-    void AddQueuedMessages()
+    private void AddQueuedMessages()
     {
         foreach (var queued in UnqueueAll())
         {
@@ -716,7 +1096,7 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
-    void AddUserMessage(string text, bool synthetic, IReadOnlyList<ToolImage>? images = null, string? source = null)
+    private void AddUserMessage(string text, bool synthetic, IReadOnlyList<ToolImage>? images = null, string? source = null)
     {
         if (string.IsNullOrEmpty(Info.Title) && !synthetic && !IsSubAgent)
         {
@@ -728,57 +1108,43 @@ public sealed partial class AgentSession : IDisposable
             SessionId = Id, Role = Role.User, AgentHash = Agent.Snapshot.Hash, Model = Model, Synthetic = synthetic, Source = source, SubagentId = SubagentId,
             CompletedAt = DateTimeOffset.UtcNow, Parts = { new TextPart { Text = text } },
         };
-        foreach (var image in images ?? []) message.Parts.Add(new ImagePart { Image = image });
+        foreach (var image in images ?? [])
+        {
+            message.Parts.Add(new ImagePart { Image = image });
+        }
+
         _services.Store.AppendMessage(message);
-        lock (_messagesLock) _messages.Add(message);
+        lock (_messagesLock)
+        {
+            _messages.Add(message);
+        }
+
         _pendingChars += text.Length;
-        if (!synthetic) _unstoredPrompt = null;
+        if (!synthetic)
+        {
+            _unstoredPrompt = null;
+        }
     }
 
-    static string TitleFrom(string prompt)
+    private async Task StartCoreAsync(string source, CancellationToken cancellationToken)
     {
-        string line = prompt.Trim().Split('\n')[0].Trim();
-        return line.Length <= 60 ? line : line[..57] + "...";
-    }
+        if (!Hooks.Has("SessionStart"))
+        {
+            return;
+        }
 
-    // ---- hooks
-
-    /// <summary>How many Stop-hook continues in a row (with no tool call in between) a run allows.</summary>
-    public const int MaxStopContinues = 5;
-
-    /// <summary>
-    /// Runs the SessionStart hooks (source <c>startup</c>, <c>resume</c> or <c>compact</c>). Their context replaces any
-    /// earlier one and is sent after the system prompt from the next call on.
-    /// </summary>
-    public Task StartAsync(string source, CancellationToken cancellationToken)
-    {
-        // A run waits for this, so a message sent right after opening sees the hooks' context in either front end.
-        var starting = StartCoreAsync(source, cancellationToken);
-        _starting = starting.ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        return starting;
-    }
-
-    Task? _starting;
-
-    async Task StartCoreAsync(string source, CancellationToken cancellationToken)
-    {
-        if (!Hooks.Has("SessionStart")) return;
         var input = HookInput("SessionStart");
         input["source"] = source;
         var outcome = await Hooks.RunAsync("SessionStart", input, null, cancellationToken);
         HookContext = outcome.AdditionalContext;
-        if (HookContext is not null) Log.Write($"SessionStart ({source}) added {HookContext.Length} chars of context");
+        if (HookContext is not null)
+        {
+            Log.Write($"SessionStart ({source}) added {HookContext.Length} chars of context");
+        }
     }
 
-    /// <summary>The fields every hook gets.</summary>
-    public JsonObject HookInput(string hookEvent) => new()
-    {
-        ["session_id"] = Id, ["cwd"] = WorkingFolder, ["hook_event_name"] = hookEvent,
-        ["timestamp"] = Timestamps.Utc(DateTimeOffset.UtcNow), ["agent"] = Agent.Name, ["model"] = Model.Name,
-    };
-
     /// <summary>The fields every hook gets, plus where the context stands: <c>context_tokens</c>, <c>context_window</c> (null when unknown) and <c>max_output_tokens</c>. For Stop, PreCompact and PostCompact.</summary>
-    JsonObject ContextHookInput(string hookEvent)
+    private JsonObject ContextHookInput(string hookEvent)
     {
         var input = HookInput(hookEvent);
         input["context_tokens"] = ContextEstimate;
@@ -788,38 +1154,25 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>The tools describe the models by name; a <c>single</c> provider's model changes its name with what the server has loaded.</summary>
-    void BuildTools()
+    private void BuildTools()
     {
         _toolsBuiltFor = Model.Name;
         _tools = _services.Tools(Agent, this);
     }
 
-    string? _toolsBuiltFor;
-
     /// <summary>Why a turn on an offline <c>single</c> model fails.</summary>
-    string OfflineMessage() =>
+    private string OfflineMessage() =>
         $"The server of {ModelConfig.Provider} ({_services.Config.App.Providers[ModelConfig.Provider].BaseUrl}) does not answer, so {ModelConfig.FullName} has no model loaded; nothing was sent. Start the server, or switch to another model.";
 
-    readonly object _loadedModelLock = new();
-    string? _loadedModelName;
-    bool? _serverVision;
-    int? _serverContext;
-    int? _serverSlots;
-    IReadOnlyList<string>? _serverLevels;
-    string? _loadedModelFor;
-
-    /// <summary>
-    /// Asks the llama.cpp server which model it has loaded, in the background, once per model chosen in the session;
-    /// the environment block is rebuilt when the answer arrives. A model with a configured name needs no answer. A
-    /// failed lookup leaves no name and isn't retried until the model changes.
-    /// </summary>
-    public Task LoadedModelLookup { get; private set; } = Task.CompletedTask;
-
-    void LookUpLoadedModel(string modelAlias)
+    private void LookUpLoadedModel(string modelAlias)
     {
         lock (_loadedModelLock)
         {
-            if (modelAlias == _loadedModelFor) return;
+            if (modelAlias == _loadedModelFor)
+            {
+                return;
+            }
+
             _loadedModelFor = modelAlias;
             _loadedModelName = null;
             _serverVision = null;
@@ -837,8 +1190,16 @@ public sealed partial class AgentSession : IDisposable
         bool needsVision = ModelConfig.Vision is null;
         bool needsContext = ModelConfig.ContextWindow is null;
         bool needsLevels = ModelConfig.ReasoningLevels is null;
-        if (!_services.Config.App.Providers[ModelConfig.Provider].ReportsLoadedModel || !(needsName || needsVision || needsContext || needsLevels)) return;
-        if (_services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup) return;
+        if (!_services.Config.App.Providers[ModelConfig.Provider].ReportsLoadedModel || !(needsName || needsVision || needsContext || needsLevels))
+        {
+            return;
+        }
+
+        if (_services.Providers.For(ModelConfig.Provider) is not ILoadedModelLookup lookup)
+        {
+            return;
+        }
+
         string provider = ModelConfig.Provider;
         LoadedModelLookup = Task.Run(async () =>
         {
@@ -852,18 +1213,32 @@ public sealed partial class AgentSession : IDisposable
             {
                 Log.Write($"could not read the loaded model from {provider}: {e.Message}");
             }
-            if (info is null) return;
+            if (info is null)
+            {
+                return;
+            }
+
             lock (_loadedModelLock)
             {
-                if (_loadedModelFor != modelAlias) return;
+                if (_loadedModelFor != modelAlias)
+                {
+                    return;
+                }
+
                 _loadedModelName = info.Name;
                 _serverVision = info.Vision;
                 _serverContext = info.ContextWindow;
                 _serverSlots = info.Slots;
                 _serverLevels = info.ReasoningLevels;
             }
-            try { RefreshEnvironment(); }
-            catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
+            try
+            {
+                RefreshEnvironment();
+            }
+            catch (Exception e)
+            {
+                Log.Write($"could not rebuild the environment block: {e.Message}");
+            }
         });
     }
 
@@ -871,7 +1246,7 @@ public sealed partial class AgentSession : IDisposable
     /// Asks a <c>single</c> provider's server what it has loaded (and the servers of the other <c>single</c> providers the agent may delegate to,
     /// for the tools' model lists), and takes the answer as the session's model unless another model was chosen meanwhile.
     /// </summary>
-    Task ProbeSingleAsync(string modelAlias)
+    private Task ProbeSingleAsync(string modelAlias)
     {
         var app = _services.Config.App;
         string provider = ModelConfig.Provider;
@@ -883,109 +1258,50 @@ public sealed partial class AgentSession : IDisposable
             await Task.WhenAll(probes);
             lock (_loadedModelLock)
             {
-                if (_loadedModelFor != modelAlias) return;
+                if (_loadedModelFor != modelAlias)
+                {
+                    return;
+                }
+
                 ModelConfig = model;
                 Model = new ModelRef(model.FullName, provider, model.Id);
             }
             Log.Write(model.IsOffline ? $"{provider} does not answer" : $"{provider} has {model.Key} loaded");
-            try { RefreshEnvironment(); }
-            catch (Exception e) { Log.Write($"could not rebuild the environment block: {e.Message}"); }
+            try
+            {
+                RefreshEnvironment();
+            }
+            catch (Exception e)
+            {
+                Log.Write($"could not rebuild the environment block: {e.Message}");
+            }
         });
     }
 
-    /// <summary>
-    /// Whether the current model takes images, from the first of: the model's <c>vision</c> setting, what the llama.cpp server
-    /// reports (<c>/props</c>), Anthropic models (yes), else no. Every image check uses this.
-    /// </summary>
-    public bool Vision => VisionSetting.Value;
-
-    /// <summary>Where <see cref="Vision"/> came from: <c>config</c>, <c>server</c>, <c>Anthropic</c> or <c>default</c> (nothing said).</summary>
-    public string VisionSource => VisionSetting.Source;
-
-    (bool Value, string Source) VisionSetting
-    {
-        get
-        {
-            lock (_loadedModelLock)
-            {
-                if (ModelConfig.Vision is { } configured) return (configured, IsSingle ? "server" : "config");
-                if (_services.Config.App.Providers[ModelConfig.Provider].Type == ProviderType.Anthropic) return (true, "Anthropic");
-                return _serverVision is { } seen ? (seen, "server") : (false, "default");
-            }
-        }
-    }
-
-    /// <summary>
-    /// The context window in tokens, from the first of: the model's <c>contextWindow</c>, what the llama.cpp server reports
-    /// per slot (<c>/props</c>), else null: unknown, never guessed (automatic compaction waits for a value).
-    /// </summary>
-    public int? ContextWindow
-    {
-        get
-        {
-            lock (_loadedModelLock) return ModelConfig.ContextWindow ?? _serverContext;
-        }
-    }
-
-
-    /// <summary>The reasoning levels the llama.cpp server reported for its loaded model, lowest to highest, or null.</summary>
-    public IReadOnlyList<string>? ServerReasoningLevels
-    {
-        get
-        {
-            lock (_loadedModelLock) return _serverLevels;
-        }
-    }
-
-    /// <summary>The levels this session offers and checks: the model entry's <c>reasoningLevels</c> when it has them (an override), else what the server reported, else none.</summary>
-    public IReadOnlyList<string>? ReasoningLevelNames => ModelConfig.ReasoningLevels?.Names ?? ServerReasoningLevels;
-
-    /// <summary>The slot count the llama.cpp server reported, or null.</summary>
-    public int? ServerSlots
-    {
-        get
-        {
-            lock (_loadedModelLock) return _serverSlots;
-        }
-    }
-
-    /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
-    public string? Environment { get; private set; }
-
-    readonly object _environmentLock = new();
-
-    /// <summary>Reads the environment block again (git state included).</summary>
-    public void RefreshEnvironment()
-    {
-        // Git can be slow, so the lock the UI's getters take is held only to read the model name. Refreshes run one at a time
-        // and read the name inside their turn, so the last one to run always has the newest.
-        lock (_environmentLock)
-        {
-            string? loadedName;
-            lock (_loadedModelLock) loadedName = _loadedModelName;
-            var shell = BuiltInTools.ResolveShell(Agent.Config, _services.Config.App, Setup.ShellDetector.Detect);
-            Environment = Agent.Config.Environment
-                ? EnvironmentBlock.Build(WorkingFolder, Processes.ShellRunner.DisplayName(shell.Kind), ModelConfig,
-                    _services.Config.App.Providers[ModelConfig.Provider].Type, loadedName, DateTimeOffset.Now, StartedByLine(), ScratchDir)
-                : null;
-        }
-    }
-
     /// <summary>The "started by" line of a child session: who its user messages and its questions and permission requests come from and go to.</summary>
-    string? StartedByLine()
+    private string? StartedByLine()
     {
-        if (IsSubAgent) return $"session {Id} (agent {Agent.Name}) started this run as a sub-agent. Your final message is your answer; nobody can be asked; permission asks are declined.";
-        if (ParentSessionId is not { } parent) return null;
+        if (IsSubAgent)
+        {
+            return $"session {Id} (agent {Agent.Name}) started this run as a sub-agent. Your final message is your answer; nobody can be asked; permission asks are declined.";
+        }
+
+        if (ParentSessionId is not { } parent)
+        {
+            return null;
+        }
+
         string agent = _services.Store.GetSession(parent)?.LastAgent ?? "unknown agent";
         return $"session {parent} (agent {agent}) started this session. Its messages arrive as your user messages; your questions and permission requests go to it, not to a person.";
     }
 
-    /// <summary>The system prompt as sent: the agent's, what SessionStart hooks added, then the environment block.</summary>
-    public string SystemPrompt => string.Join("\n\n", new[] { Agent.SystemPrompt, HookContext, Environment }.Where(p => !string.IsNullOrEmpty(p)));
-
-    async Task<string?> StopHookAsync(Message reply, bool active, CancellationToken cancellationToken)
+    private async Task<string?> StopHookAsync(Message reply, bool active, CancellationToken cancellationToken)
     {
-        if (IsSubAgent || !Hooks.Has("Stop")) return null; // the Stop hooks are the session's, run once for its own turn
+        if (IsSubAgent || !Hooks.Has("Stop"))
+        {
+            return null; // the Stop hooks are the session's, run once for its own turn
+        }
+
         var input = ContextHookInput("Stop");
         input["last_assistant_message"] = reply.Text;
         input["stop_hook_active"] = active;
@@ -994,28 +1310,51 @@ public sealed partial class AgentSession : IDisposable
         return outcome.Block ? outcome.Reason : null;
     }
 
-    async Task<ToolResult?> PreToolUseAsync(ToolCallPart call, CancellationToken cancellationToken)
+    private async Task<ToolResult?> PreToolUseAsync(ToolCallPart call, CancellationToken cancellationToken)
     {
-        if (!Hooks.Has("PreToolUse")) return null;
+        if (!Hooks.Has("PreToolUse"))
+        {
+            return null;
+        }
+
         var outcome = await Hooks.RunAsync("PreToolUse", ToolHookInput("PreToolUse", call), call.Tool, cancellationToken);
         return outcome.Block ? ToolResult.Deny(outcome.Reason!) : null;
     }
 
-    async Task<ToolResult> PostToolUseAsync(ToolCallPart call, ToolResult result, CancellationToken cancellationToken)
+    private async Task<ToolResult> PostToolUseAsync(ToolCallPart call, ToolResult result, CancellationToken cancellationToken)
     {
-        if (result.Denied) return result;
+        if (result.Denied)
+        {
+            return result;
+        }
+
         string hookEvent = result.IsError ? "PostToolUseFailure" : "PostToolUse";
-        if (!Hooks.Has(hookEvent)) return result;
+        if (!Hooks.Has(hookEvent))
+        {
+            return result;
+        }
+
         var input = ToolHookInput(hookEvent, call);
-        if (result.IsError) input["error"] = result.Output;
-        else input["tool_response"] = new JsonObject { ["llmContent"] = new JsonArray(new JsonObject { ["text"] = result.Output }) };
+        if (result.IsError)
+        {
+            input["error"] = result.Output;
+        }
+        else
+        {
+            input["tool_response"] = new JsonObject { ["llmContent"] = new JsonArray(new JsonObject { ["text"] = result.Output }) };
+        }
+
         var outcome = await Hooks.RunAsync(hookEvent, input, call.Tool, cancellationToken);
-        if (outcome.AdditionalContext is not { } context) return result;
+        if (outcome.AdditionalContext is not { } context)
+        {
+            return result;
+        }
+
         call.HookChanged = true;
         return result with { Output = $"{result.Output}\n\n{context}" };
     }
 
-    JsonObject ToolHookInput(string hookEvent, ToolCallPart call)
+    private JsonObject ToolHookInput(string hookEvent, ToolCallPart call)
     {
         var input = HookInput(hookEvent);
         input["tool_name"] = call.Tool;
@@ -1024,23 +1363,7 @@ public sealed partial class AgentSession : IDisposable
         return input;
     }
 
-    /// <summary>The messages the model sees: complete ones only; incomplete and interrupted replies stay in storage.</summary>
-    public IReadOnlyList<Message> Context()
-    {
-        var marker = LastCompaction;
-        if (marker is null) return [.. _messages.Where(m => m.State == MessageState.Complete).Select(WithPrunedOutputs)];
-        var compaction = marker.Parts.OfType<CompactionPart>().Single();
-        // The turn that was running when the compaction happened keeps its thinking: its tool_use needs it.
-        var before = _messages.Where(m => m.State == MessageState.Complete && m.Seq < marker.Seq && !IsCompaction(m)).ToList();
-        bool midTurn = before.LastOrDefault() is { Role: Role.Assistant } last && last.Parts.OfType<ToolCallPart>().Any();
-        int keepThinkingFrom = compaction.PromptSeq is not null ? 0
-            : midTurn ? before.Where(m => m.Role == Role.User).Select(m => m.Seq).DefaultIfEmpty(0).Max() : marker.Seq;
-        var kept = _messages.Where(m => m.State == MessageState.Complete && !IsCompaction(m)
-            && (m.Seq >= compaction.KeepFromSeq || m.Seq == compaction.PromptSeq));
-        return [SummaryMessage(compaction), .. kept.Select(m => m.Seq < keepThinkingFrom ? WithoutSignedReasoning(m) : m).Select(WithPrunedOutputs)];
-    }
-
-    async Task<Message> CallModelAsync(Totals totals, CancellationToken cancellationToken)
+    private async Task<Message> CallModelAsync(Totals totals, CancellationToken cancellationToken)
     {
         int attempts = Math.Max(1, _services.Config.App.Retries);
         for (int attempt = 1; ; attempt++)
@@ -1090,7 +1413,7 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>The usage record of one model call; <paramref name="purpose"/> is empty for the conversation's own calls.</summary>
-    UsageRecord UsageOf(CallFinished finished, CallTimer timer, ModelRef model, string? messageId = null, string purpose = "")
+    private UsageRecord UsageOf(CallFinished finished, CallTimer timer, ModelRef model, string? messageId = null, string purpose = "")
     {
         var u = finished.Usage;
         return new UsageRecord
@@ -1102,7 +1425,7 @@ public sealed partial class AgentSession : IDisposable
         };
     }
 
-    void RecordUsage(Message message, CallFinished finished, CallTimer timer, Totals totals)
+    private void RecordUsage(Message message, CallFinished finished, CallTimer timer, Totals totals)
     {
         var usage = UsageOf(finished, timer, Model, message.Id);
         _services.Store.AddUsage(usage);
@@ -1113,7 +1436,7 @@ public sealed partial class AgentSession : IDisposable
         _sink.Emit(new UsageReported(usage));
     }
 
-    async Task RunToolsAsync(Message reply, Totals totals, int? maxToolCalls, CancellationToken cancellationToken)
+    private async Task RunToolsAsync(Message reply, Totals totals, int? maxToolCalls, CancellationToken cancellationToken)
     {
         var calls = reply.ToolCalls.ToList();
         for (int i = 0; i < calls.Count; i++)
@@ -1122,7 +1445,11 @@ public sealed partial class AgentSession : IDisposable
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!totals.TryBeginToolCall(maxToolCalls)) throw new LimitReachedException("maxToolCalls");
+                if (!totals.TryBeginToolCall(maxToolCalls))
+                {
+                    throw new LimitReachedException("maxToolCalls");
+                }
+
                 ReportProgress(totals);
                 call.StartedAt = DateTimeOffset.UtcNow;
                 _sink.Emit(new ToolStarted(call.CallId, call.Tool, call.Input));
@@ -1134,11 +1461,18 @@ public sealed partial class AgentSession : IDisposable
             {
                 // Every call of the reply needs a result, or the next request is malformed.
                 string why = e is LimitReachedException limit ? $"the run limit {limit.Limit} was reached" : e is OperationCanceledException ? "the run was stopped" : $"it failed: {e.Message}";
+
                 // A call that already has its result (storing it is what failed) keeps it; a store that keeps failing must not stop the rest being finished in memory.
                 foreach (var unfinished in calls.Skip(i).Where(c => c.Status == ToolStatus.Running))
                 {
-                    try { Finish(unfinished, ToolResult.Error($"Not completed: {why}."), unfinished.StartedAt is { } at ? (long)(DateTimeOffset.UtcNow - at).TotalMilliseconds : 0); }
-                    catch (Exception finishing) { Log.Write($"could not store the result of {unfinished.Tool}", finishing); }
+                    try
+                    {
+                        Finish(unfinished, ToolResult.Error($"Not completed: {why}."), unfinished.StartedAt is { } at ? (long)(DateTimeOffset.UtcNow - at).TotalMilliseconds : 0);
+                    }
+                    catch (Exception finishing)
+                    {
+                        Log.Write($"could not store the result of {unfinished.Tool}", finishing);
+                    }
                 }
                 throw;
             }
@@ -1155,14 +1489,19 @@ public sealed partial class AgentSession : IDisposable
             call.Status = result.Denied ? ToolStatus.Denied : result.IsError ? ToolStatus.Error : ToolStatus.Ok;
             _services.Store.UpdateMessage(reply);
             if (call.StartedAt is not null)
+            {
                 _sink.Emit(new ToolFinished(call.CallId, call.Tool, call.Status.ToString().ToLowerInvariant(), call.Output, call.Truncated, ms) { Images = call.Images });
+            }
         }
     }
 
-    async Task<ToolResult> RunToolAsync(ToolCallPart call, CancellationToken cancellationToken)
+    private async Task<ToolResult> RunToolAsync(ToolCallPart call, CancellationToken cancellationToken)
     {
         if (call.RawInput is not null)
+        {
             return ToolResult.Error($"The arguments for {call.Tool} were not valid JSON: {call.RawInput}");
+        }
+
         if (await PreToolUseAsync(call, cancellationToken) is { } denied)
         {
             call.HookChanged = true;
@@ -1188,39 +1527,50 @@ public sealed partial class AgentSession : IDisposable
         return await PostToolUseAsync(call, result, cancellationToken);
     }
 
-    RunLimits EffectiveLimits(RunLimits? overrides) => new()
+    private RunLimits EffectiveLimits(RunLimits? overrides) => new()
     {
         MaxWallTime = overrides?.MaxWallTime ?? Agent.Config.Limits.MaxWallTime,
         MaxToolCalls = overrides?.MaxToolCalls ?? Agent.Config.Limits.MaxToolCalls,
         MaxSteps = overrides?.MaxSteps ?? Agent.Config.Limits.MaxSteps,
     };
 
-    /// <summary>The context is full and compacting didn't help (or was already tried): the run ends with finish <c>context</c>.</summary>
-    sealed class ContextFullException(string message) : Exception(message);
-
     /// <summary>Whether the last reply used up the context window: prompt and output together reach it.</summary>
-    bool FilledContextWindow() => ContextWindow is { } window && LastUsage is { } u && u.PromptTokens + u.OutputTokens >= window * 0.99;
+    private bool FilledContextWindow() => ContextWindow is { } window && LastUsage is { } u && u.PromptTokens + u.OutputTokens >= window * 0.99;
+
+    /// <summary>A message the user sent during a run. It joins the conversation as a user message at the next step boundary.</summary>
+    public sealed record QueuedMessage(string Text, IReadOnlyList<ToolImage>? Images);
+
+    /// <summary>The context is full and compacting didn't help (or was already tried): the run ends with finish <c>context</c>.</summary>
+    private sealed class ContextFullException(string message) : Exception(message);
 
     /// <summary>Builds the assistant message of one call from streamed provider events, saving it as it grows.</summary>
-    sealed class StreamingReply(AgentSession session)
+    private sealed class StreamingReply(AgentSession session)
     {
-        static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(1);
-        Message? _message;
-        readonly Dictionary<int, (ToolCallPart Part, StringBuilder Args)> _calls = [];
-        DateTime _lastFlush = DateTime.UtcNow;
+        private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(1);
+        private readonly Dictionary<int, (ToolCallPart Part, StringBuilder Args)> _calls = [];
+        private Message? _message;
+        private DateTime _lastFlush = DateTime.UtcNow;
 
-        Message Current
+        private Message Current
         {
             get
             {
-                if (_message is not null) return _message;
+                if (_message is not null)
+                {
+                    return _message;
+                }
+
                 _message = new Message
                 {
                     SessionId = session.Id, Role = Role.Assistant, AgentHash = session.Agent.Snapshot.Hash,
                     Model = session.Model, State = MessageState.Streaming, SubagentId = session.SubagentId,
                 };
                 session._services.Store.AppendMessage(_message);
-                lock (session._messagesLock) session._messages.Add(_message);
+                lock (session._messagesLock)
+                {
+                    session._messages.Add(_message);
+                }
+
                 return _message;
             }
         }
@@ -1231,20 +1581,41 @@ public sealed partial class AgentSession : IDisposable
             switch (e)
             {
                 case ReasoningChunk r:
-                    if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } open) open.Text += r.Text;
-                    else parts.Add(new ReasoningPart { Text = r.Text });
+                    if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } open)
+                    {
+                        open.Text += r.Text;
+                    }
+                    else
+                    {
+                        parts.Add(new ReasoningPart { Text = r.Text });
+                    }
+
                     session._sink.Emit(new ReasoningDelta(r.Text));
                     break;
                 case ReasoningSigned s:
-                    if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } signed) signed.Signature = s.Signature;
-                    else parts.Add(new ReasoningPart { Signature = s.Signature });
+                    if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } signed)
+                    {
+                        signed.Signature = s.Signature;
+                    }
+                    else
+                    {
+                        parts.Add(new ReasoningPart { Signature = s.Signature });
+                    }
+
                     break;
                 case ReasoningRedacted redacted:
                     parts.Add(new ReasoningPart { Redacted = redacted.Data });
                     break;
                 case TextChunk t:
-                    if (parts.LastOrDefault() is TextPart text) text.Text += t.Text;
-                    else parts.Add(new TextPart { Text = t.Text });
+                    if (parts.LastOrDefault() is TextPart text)
+                    {
+                        text.Text += t.Text;
+                    }
+                    else
+                    {
+                        parts.Add(new TextPart { Text = t.Text });
+                    }
+
                     session._sink.Emit(new TextDelta(t.Text));
                     break;
                 case ToolCallBegun b:
@@ -1253,7 +1624,11 @@ public sealed partial class AgentSession : IDisposable
                     _calls[b.Index] = (call, new StringBuilder());
                     break;
                 case ToolCallArguments a:
-                    if (_calls.TryGetValue(a.Index, out var pending)) pending.Args.Append(a.Fragment);
+                    if (_calls.TryGetValue(a.Index, out var pending))
+                    {
+                        pending.Args.Append(a.Fragment);
+                    }
+
                     break;
             }
             if (DateTime.UtcNow - _lastFlush > FlushInterval)
@@ -1269,8 +1644,14 @@ public sealed partial class AgentSession : IDisposable
             foreach (var (call, args) in _calls.Values)
             {
                 string text = args.Length == 0 ? "{}" : args.ToString();
-                try { call.Input = JsonSerializer.Deserialize<JsonElement>(text); }
-                catch (JsonException) { call.RawInput = text; }
+                try
+                {
+                    call.Input = JsonSerializer.Deserialize<JsonElement>(text);
+                }
+                catch (JsonException)
+                {
+                    call.RawInput = text;
+                }
             }
             message.Finish = finish;
             message.State = MessageState.Complete;
@@ -1281,29 +1662,52 @@ public sealed partial class AgentSession : IDisposable
 
         public void Abandon(MessageState state, string error)
         {
-            if (_message is null) return;
+            if (_message is null)
+            {
+                return;
+            }
+
             _message.State = state;
             _message.Error = error;
             _message.CompletedAt = DateTimeOffset.UtcNow;
             foreach (var (call, _) in _calls.Values)
-                if (call.Status == ToolStatus.Running) call.Status = ToolStatus.Error;
+                if (call.Status == ToolStatus.Running)
+                {
+                    call.Status = ToolStatus.Error;
+                }
+
             session._services.Store.UpdateMessage(_message);
         }
     }
 
     /// <summary>The steps and tool calls of a run and its tokens. A sub-agent run also counts its steps and tool calls in its parent's totals, so the parent's limits cover them.</summary>
-    sealed class Totals(Totals? parent = null)
+    private sealed class Totals(Totals? parent = null)
     {
-        public int Steps, ToolCalls;
-        readonly object _gate = new();
+        public int Steps;
+        public int ToolCalls;
+        private readonly object _gate = new();
+
+        private long _prompt;
+        private long _cached;
+        private long _output;
+        private long _reasoning;
+        private bool _hasReasoning;
 
         /// <summary>Counts a step, in the parent first, which decides; false (nothing counted) when <paramref name="max"/> is reached.</summary>
         public bool TryBeginStep(int? max)
         {
-            if (parent is not null && !parent.TryBeginStep(max)) return false;
+            if (parent is not null && !parent.TryBeginStep(max))
+            {
+                return false;
+            }
+
             lock (_gate)
             {
-                if (parent is null && Steps >= max) return false;
+                if (parent is null && Steps >= max)
+                {
+                    return false;
+                }
+
                 Steps++;
                 return true;
             }
@@ -1311,35 +1715,35 @@ public sealed partial class AgentSession : IDisposable
 
         public bool TryBeginToolCall(int? max)
         {
-            if (parent is not null && !parent.TryBeginToolCall(max)) return false;
+            if (parent is not null && !parent.TryBeginToolCall(max))
+            {
+                return false;
+            }
+
             lock (_gate)
             {
-                if (parent is null && ToolCalls >= max) return false;
+                if (parent is null && ToolCalls >= max)
+                {
+                    return false;
+                }
+
                 ToolCalls++;
                 return true;
             }
         }
-
-        long _prompt, _cached, _output, _reasoning;
-        bool _hasReasoning;
 
         public void Add(UsageRecord u)
         {
             _prompt += u.PromptTokens;
             _cached += u.CachedTokens;
             _output += u.OutputTokens;
-            if (u.ReasoningTokens is { } r) { _reasoning += r; _hasReasoning = true; }
+            if (u.ReasoningTokens is { } r)
+            {
+                _reasoning += r;
+                _hasReasoning = true;
+            }
         }
 
         public RunTotals ToEvent(long ms) => new(Steps, ToolCalls, _prompt, _cached, _output, _hasReasoning ? _reasoning : null, ms);
     }
-}
-
-/// <summary>A session can't be opened or changed as asked.</summary>
-public class SessionException(string message) : Exception(message);
-
-/// <summary>A run limit was reached; the run ends with finish <c>limit</c>. A tool gate raises it too (the repeat guard, in a run nobody can answer).</summary>
-public sealed class LimitReachedException(string limit) : Exception($"Run limit {limit} reached.")
-{
-    public string Limit { get; } = limit;
 }

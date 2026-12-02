@@ -14,26 +14,10 @@ public sealed partial class CommandTool(string name, CommandConfig command, Func
 {
     public string Name => name;
     public string Description => command.Description;
+
     /// <summary>The name of the tool this command runs.</summary>
     public string Wraps => command.Tool;
     public JsonElement Parameters { get; } = Schema(command);
-
-    static JsonElement Schema(CommandConfig command)
-    {
-        var properties = new JsonObject();
-        var required = new JsonArray();
-        foreach (var (argument, shape) in command.Arguments)
-        {
-            var property = new JsonObject { ["type"] = shape.Kind == ArgumentKind.Number ? "number" : "string" };
-            if (shape.Description.Length > 0) property["description"] = shape.Description;
-            if (shape.Default is { } fallback) property["default"] = JsonNode.Parse(fallback.GetRawText());
-            else required.Add(argument);
-            properties[argument] = property;
-        }
-        var schema = new JsonObject { ["type"] = "object", ["properties"] = properties };
-        if (required.Count > 0) schema["required"] = required;
-        return JsonSerializer.SerializeToElement(schema);
-    }
 
     /// <summary>The full paths the call names: its <c>path</c> arguments, which the permission decision checks.</summary>
     public IEnumerable<string> Paths(JsonElement input, string workingFolder) =>
@@ -50,27 +34,127 @@ public sealed partial class CommandTool(string name, CommandConfig command, Func
         return string.Join(' ', [name, .. given]);
     }
 
-    static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
-
     public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
     {
-        if (find(command.Tool) is not { } wrapped) return ToolResult.Error($"{name} cannot run: the tool {command.Tool} is not available.");
+        if (find(command.Tool) is not { } wrapped)
+        {
+            return ToolResult.Error($"{name} cannot run: the tool {command.Tool} is not available.");
+        }
+
         return await wrapped.ExecuteAsync(Filled(input, context.WorkingFolder), context, cancellationToken);
     }
 
-    JsonElement Filled(JsonElement input, string workingFolder)
+    private static JsonElement Schema(CommandConfig command)
+    {
+        var properties = new JsonObject();
+        var required = new JsonArray();
+        foreach (var (argument, shape) in command.Arguments)
+        {
+            var property = new JsonObject { ["type"] = shape.Kind == ArgumentKind.Number ? "number" : "string" };
+            if (shape.Description.Length > 0)
+            {
+                property["description"] = shape.Description;
+            }
+
+            if (shape.Default is { } fallback)
+            {
+                property["default"] = JsonNode.Parse(fallback.GetRawText());
+            }
+            else
+            {
+                required.Add(argument);
+            }
+
+            properties[argument] = property;
+        }
+        var schema = new JsonObject { ["type"] = "object", ["properties"] = properties };
+        if (required.Count > 0)
+        {
+            schema["required"] = required;
+        }
+
+        return JsonSerializer.SerializeToElement(schema);
+    }
+
+    private static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
+
+    private static JsonNode? Fill(JsonNode? node, Dictionary<string, Value> written)
+    {
+        switch (node)
+        {
+            case JsonValue value when value.TryGetValue<string>(out var text):
+                return CommandCheck.WholePlaceholder(text) is { } whole
+                    ? written[whole].Whole.DeepClone()
+                    : JsonValue.Create(CommandCheck.ReplacePlaceholders(text, argument => written[argument].Embedded));
+            case JsonObject obj:
+                var filledObject = new JsonObject();
+                foreach (var (key, child) in obj)
+                {
+                    filledObject[key] = Fill(child, written);
+                }
+                return filledObject;
+            case JsonArray array:
+                return new JsonArray([.. array.Select(child => Fill(child, written))]);
+            default:
+                return node?.DeepClone();
+        }
+    }
+
+    /// <summary>The argument as the text it is written from: what the model gave, else the default; a number as its digits.</summary>
+    private static string Text(string argument, CommandArgument shape, JsonElement input)
+    {
+        JsonElement value;
+        if (input.ValueKind == JsonValueKind.Object && input.TryGetProperty(argument, out var given) && given.ValueKind != JsonValueKind.Null)
+        {
+            value = given;
+        }
+        else
+        {
+            value = shape.Default ?? throw new ToolArgumentException($"The required parameter '{argument}' is missing.");
+        }
+
+        if (shape.Kind == ArgumentKind.Number)
+        {
+            string digits = value.ValueKind == JsonValueKind.Number ? value.GetRawText() : value.ValueKind == JsonValueKind.String ? value.GetString()!.Trim() : string.Empty;
+            return JsonNumber().IsMatch(digits) ? digits : throw new ToolArgumentException($"The parameter '{argument}' must be a number.");
+        }
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            throw new ToolArgumentException($"The parameter '{argument}' must be a string.");
+        }
+
+        string text = value.GetString()!;
+        return shape.Kind == ArgumentKind.Path && text.Trim().Length == 0 ? throw new ToolArgumentException($"The parameter '{argument}' must not be empty.") : text;
+    }
+
+    private static string Resolve(string argument, string text, string workingFolder)
+    {
+        try
+        {
+            return ToolPaths.Resolve(text, workingFolder);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new ToolArgumentException($"Invalid path in '{argument}': {text}");
+        }
+    }
+
+    [GeneratedRegex(@"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$")]
+    private static partial Regex JsonNumber();
+
+    private JsonElement Filled(JsonElement input, string workingFolder)
     {
         var shell = find("bash") is BashTool bash ? bash.Shell : ShellKind.Bash;
         var written = command.Arguments.ToDictionary(a => a.Key, a => Written(a.Value, Text(a.Key, a.Value, input), a.Key, workingFolder, shell));
         var parameters = new JsonObject();
-        foreach (var (parameter, value) in command.Parameters) parameters[parameter] = Fill(JsonNode.Parse(value.GetRawText()), written);
+        foreach (var (parameter, value) in command.Parameters)
+        {
+            parameters[parameter] = Fill(JsonNode.Parse(value.GetRawText()), written);
+        }
         return JsonSerializer.SerializeToElement(parameters);
     }
 
-    /// <summary>What an argument's value becomes: <c>Whole</c> where it is a parameter's entire value, <c>Embedded</c> where it sits in text.</summary>
-    readonly record struct Value(JsonNode Whole, string Embedded);
-
-    Value Written(CommandArgument shape, string text, string argument, string workingFolder, ShellKind shell)
+    private Value Written(CommandArgument shape, string text, string argument, string workingFolder, ShellKind shell)
     {
         switch (shape.Kind)
         {
@@ -86,48 +170,6 @@ public sealed partial class CommandTool(string name, CommandConfig command, Func
         }
     }
 
-    static JsonNode? Fill(JsonNode? node, Dictionary<string, Value> written)
-    {
-        switch (node)
-        {
-            case JsonValue value when value.TryGetValue<string>(out var text):
-                return CommandCheck.WholePlaceholder(text) is { } whole
-                    ? written[whole].Whole.DeepClone()
-                    : JsonValue.Create(CommandCheck.ReplacePlaceholders(text, argument => written[argument].Embedded));
-            case JsonObject obj:
-                var filledObject = new JsonObject();
-                foreach (var (key, child) in obj) filledObject[key] = Fill(child, written);
-                return filledObject;
-            case JsonArray array:
-                return new JsonArray([.. array.Select(child => Fill(child, written))]);
-            default:
-                return node?.DeepClone();
-        }
-    }
-
-    /// <summary>The argument as the text it is written from: what the model gave, else the default; a number as its digits.</summary>
-    static string Text(string argument, CommandArgument shape, JsonElement input)
-    {
-        JsonElement value;
-        if (input.ValueKind == JsonValueKind.Object && input.TryGetProperty(argument, out var given) && given.ValueKind != JsonValueKind.Null) value = given;
-        else value = shape.Default ?? throw new ToolArgumentException($"The required parameter '{argument}' is missing.");
-
-        if (shape.Kind == ArgumentKind.Number)
-        {
-            string digits = value.ValueKind == JsonValueKind.Number ? value.GetRawText() : value.ValueKind == JsonValueKind.String ? value.GetString()!.Trim() : "";
-            return JsonNumber().IsMatch(digits) ? digits : throw new ToolArgumentException($"The parameter '{argument}' must be a number.");
-        }
-        if (value.ValueKind != JsonValueKind.String) throw new ToolArgumentException($"The parameter '{argument}' must be a string.");
-        string text = value.GetString()!;
-        return shape.Kind == ArgumentKind.Path && text.Trim().Length == 0 ? throw new ToolArgumentException($"The parameter '{argument}' must not be empty.") : text;
-    }
-
-    static string Resolve(string argument, string text, string workingFolder)
-    {
-        try { return ToolPaths.Resolve(text, workingFolder); }
-        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { throw new ToolArgumentException($"Invalid path in '{argument}': {text}"); }
-    }
-
-    [GeneratedRegex(@"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$")]
-    private static partial Regex JsonNumber();
+    /// <summary>What an argument's value becomes: <c>Whole</c> where it is a parameter's entire value, <c>Embedded</c> where it sits in text.</summary>
+    private readonly record struct Value(JsonNode Whole, string Embedded);
 }

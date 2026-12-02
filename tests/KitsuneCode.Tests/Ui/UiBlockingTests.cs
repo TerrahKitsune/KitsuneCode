@@ -11,17 +11,13 @@ namespace KitsuneCode.Tests.Ui;
 /// </summary>
 public class UiBlockingTests
 {
-    /// <summary>A context that never runs what is posted to it, like a UI thread that is blocked.</summary>
-    sealed class StuckContext : SynchronizationContext
-    {
-        public int Posts;
-        public override void Post(SendOrPostCallback d, object? state) => Interlocked.Increment(ref Posts);
-    }
-
-    sealed class Fake(Func<HttpResponseMessage> answer) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(answer());
-    }
+    private static readonly string[] Allowed =
+    [
+        "finished.Result.Finish",          // ChatWindow: after the run task is known to be complete
+        "run.Result.Finish",               // ChatWindow.History: guarded by IsCompletedSuccessfully
+        "controller.CurrentRun!.Wait(",    // SessionHost.Dispose: on quit, after the loop has ended
+        "task.Result",                     // Dialogs.Wait: read only once task.IsCompletedSuccessfully
+    ];
 
     [Fact]
     public void The_model_list_finishes_on_a_thread_whose_context_never_runs_posted_work()
@@ -33,6 +29,7 @@ public class UiBlockingTests
         var thread = new Thread(() =>
         {
             SynchronizationContext.SetSynchronizationContext(context);
+
             // what the window did: block on the call right here
             list = ModelLister.ListAsync(http, provider, CancellationToken.None).GetAwaiter().GetResult();
         });
@@ -55,29 +52,19 @@ public class UiBlockingTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
     }
 
-    sealed class Hang : HttpMessageHandler
-    {
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            await Task.Delay(Timeout.Infinite, cancellationToken);
-            return new HttpResponseMessage();
-        }
-    }
-
-    static readonly string[] Allowed =
-    [
-        "finished.Result.Finish",          // ChatWindow: after the run task is known to be complete
-        "run.Result.Finish",               // ChatWindow.History: guarded by IsCompletedSuccessfully
-        "controller.CurrentRun!.Wait(",    // SessionHost.Dispose: on quit, after the loop has ended
-        "task.Result",                     // Dialogs.Wait: read only once task.IsCompletedSuccessfully
-    ];
-
     [Fact]
     public void No_window_code_waits_synchronously_on_a_task_except_where_it_is_already_complete()
     {
         string? root = AppContext.BaseDirectory;
-        while (root is not null && !File.Exists(Path.Combine(root, "KitsuneCode.sln"))) root = Path.GetDirectoryName(root);
-        if (root is null) Assert.Skip("The source folder isn't next to the test run.");
+        while (root is not null && !File.Exists(Path.Combine(root, "KitsuneCode.sln")))
+        {
+            root = Path.GetDirectoryName(root);
+        }
+
+        if (root is null)
+        {
+            Assert.Skip("The source folder isn't next to the test run.");
+        }
 
         var offenders = new List<string>();
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src", "KitsuneCode.Cli", "Ui"), "*.cs"))
@@ -87,9 +74,34 @@ public class UiBlockingTests
             {
                 string line = lines[i].Replace("Dialogs.Wait(", "Dialogs.Show("); // the dialog helper that polls, not a blocking wait
                 bool blocks = line.Contains(".GetAwaiter().GetResult()") || line.Contains(".Result") || line.Contains(".Wait(") || line.Contains(".WaitAny(") || line.Contains(".WaitAll(");
-                if (blocks && !Allowed.Any(a => line.Contains(a))) offenders.Add($"{Path.GetFileName(file)}:{i + 1}: {line.Trim()}");
+                if (blocks && !Allowed.Any(a => line.Contains(a)))
+                {
+                    offenders.Add($"{Path.GetFileName(file)}:{i + 1}: {line.Trim()}");
+                }
             }
         }
         Assert.Empty(offenders);
+    }
+
+    /// <summary>A context that never runs what is posted to it, like a UI thread that is blocked.</summary>
+    private sealed class StuckContext : SynchronizationContext
+    {
+        public int Posts;
+
+        public override void Post(SendOrPostCallback d, object? state) => Interlocked.Increment(ref Posts);
+    }
+
+    private sealed class Fake(Func<HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(answer());
+    }
+
+    private sealed class Hang : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new HttpResponseMessage();
+        }
     }
 }

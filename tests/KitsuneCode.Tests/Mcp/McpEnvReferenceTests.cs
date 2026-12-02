@@ -40,22 +40,27 @@ public class McpEnvReferenceTests
         http.Prefixes.Add($"http://127.0.0.1:{port}/mcp/");
         http.Start();
         var seen = new TaskCompletionSource<System.Collections.Specialized.NameValueCollection>();
-        _ = Task.Run(async () =>
-        {
-            var context = await http.GetContextAsync();
-            seen.TrySetResult(context.Request.Headers);
-            context.Response.StatusCode = 500;
-            context.Response.Close();
-        }, CancellationToken.None);
+        _ = Task.Run(
+            async () =>
+            {
+                var context = await http.GetContextAsync();
+                seen.TrySetResult(context.Request.Headers);
+                context.Response.StatusCode = 500;
+                context.Response.Close();
+            },
+            CancellationToken.None);
         try
         {
             var config = new McpConfig
             {
-                Servers = { ["game"] = new()
+                Servers =
+                {
+                    ["game"] = new()
                 {
                     Type = McpTransport.Http, Url = $"http://127.0.0.1:{port}/mcp/", TimeoutMs = 5000,
                     Headers = { ["Authorization"] = $"Bearer {{file:{tokenFile}}}", ["X-Basic"] = "{env:KC_T_HEADER_USER}:{env:KC_T_HEADER_PASS}", ["X-Fallback"] = "{env:KC_T_HEADER_UNSET:fallback}" },
-                } },
+                }
+                },
             };
             await using var servers = new McpServers(config, dir.Path, new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt")));
             var agent = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "mcp__game__*": "allow" } }""", ConfigLoader.JsonOptions)!;

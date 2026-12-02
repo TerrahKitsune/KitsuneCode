@@ -14,18 +14,8 @@ namespace KitsuneCode.Tests.Mcp;
 public class McpServersTests
 {
     // Where Kitsune and its MCP scripts are: KC_TEST_KITSUNE_EXE and KC_TEST_KITSUNE_LUA name them; without them these tests are skipped.
-    static readonly string Kitsune = Environment.GetEnvironmentVariable("KC_TEST_KITSUNE_EXE") ?? "";
-    static readonly string KitsuneLua = Environment.GetEnvironmentVariable("KC_TEST_KITSUNE_LUA") ?? "";
-
-    static void RequireKitsune()
-    {
-        if (!File.Exists(Kitsune) || !File.Exists(KitsuneLua)) Assert.Skip("Set KC_TEST_KITSUNE_EXE and KC_TEST_KITSUNE_LUA to run these tests against a real Kitsune.");
-    }
-
-    static AgentConfig Agent(string tools) =>
-        JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "a", "tools": {{tools}} }""", ConfigLoader.JsonOptions)!;
-
-    static ToolContext Context(TempDir dir) => new() { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Path, CallId = "c" };
+    private static readonly string Kitsune = Environment.GetEnvironmentVariable("KC_TEST_KITSUNE_EXE") ?? string.Empty;
+    private static readonly string KitsuneLua = Environment.GetEnvironmentVariable("KC_TEST_KITSUNE_LUA") ?? string.Empty;
 
     [Fact]
     public async Task Stdio_server_tools_are_named_and_called()
@@ -71,13 +61,24 @@ public class McpServersTests
         {
             using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             var notices = new List<string>();
-            try { await servers.EnsureConnectedAsync(Agent("""{ "mcp__mute__*": "allow" }"""), notices.Add, cancel.Token); } catch (OperationCanceledException) { notices.Add("cancelled"); }
+            try
+            {
+                await servers.EnsureConnectedAsync(Agent("""{ "mcp__mute__*": "allow" }"""), notices.Add, cancel.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                notices.Add("cancelled");
+            }
             Assert.Equal(["cancelled"], notices);
             var status = servers.Status().Single();
             Assert.Equal(McpServerState.NotStarted, status.State);
         }
+
         // The transport ends the server process only; its own child is left to the session job, so end it here.
-        foreach (var p in Process.GetProcessesByName("sleep").Where(p => Tools.BashToolTests.CommandLine(p.Id)?.EndsWith(" 305") == true)) p.Kill();
+        foreach (var p in Process.GetProcessesByName("sleep").Where(p => Tools.BashToolTests.CommandLine(p.Id)?.EndsWith(" 305") == true))
+        {
+            p.Kill();
+        }
     }
 
     [Fact]
@@ -96,7 +97,10 @@ public class McpServersTests
             var run = servers.Tools.Single(t => t.Name == "mcp__kl__run_lua");
             Assert.Equal("7", (await run.ExecuteAsync(JsonSerializer.SerializeToElement(new { code = "return 3+4" }), Context(dir), CancellationToken.None)).Output);
         }
-        finally { server.Kill(true); }
+        finally
+        {
+            server.Kill(true);
+        }
     }
 
     [Theory]
@@ -129,22 +133,37 @@ public class McpServersTests
         Assert.Equal(("form", "Pick a colour"), (handler.Server, handler.Message));
     }
 
-    sealed class Submitting : IElicitationHandler
+    private static void RequireKitsune()
     {
-        public string? Server, Message;
-        public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken)
+        if (!File.Exists(Kitsune) || !File.Exists(KitsuneLua))
         {
-            (Server, Message) = (server, request.Message);
-            return ValueTask.FromResult(new ElicitResult { Action = "accept", Content = new Dictionary<string, JsonElement> { ["colour"] = JsonSerializer.SerializeToElement("blue") } });
+            Assert.Skip("Set KC_TEST_KITSUNE_EXE and KC_TEST_KITSUNE_LUA to run these tests against a real Kitsune.");
         }
     }
 
-    static int FreePort()
+    private static AgentConfig Agent(string tools) =>
+        JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "a", "tools": {{tools}} }""", ConfigLoader.JsonOptions)!;
+
+    private static ToolContext Context(TempDir dir) => new() { SessionId = "s", WorkingFolder = dir.Path, SessionLogDir = dir.Path, CallId = "c" };
+
+    private static int FreePort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
         return port;
+    }
+
+    private sealed class Submitting : IElicitationHandler
+    {
+        public string? Server;
+        public string? Message;
+
+        public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken)
+        {
+            (Server, Message) = (server, request.Message);
+            return ValueTask.FromResult(new ElicitResult { Action = "accept", Content = new Dictionary<string, JsonElement> { ["colour"] = JsonSerializer.SerializeToElement("blue") } });
+        }
     }
 }

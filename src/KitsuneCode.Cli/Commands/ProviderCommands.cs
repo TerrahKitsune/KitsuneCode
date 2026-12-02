@@ -7,7 +7,7 @@ using KitsuneCode.Core.Providers;
 namespace KitsuneCode.Cli.Commands;
 
 /// <summary><c>kc providers [--json]</c> lists the providers and their models; <c>kc models enable|disable &lt;provider/key&gt;</c> toggles a model.</summary>
-static class ProviderCommands
+internal static class ProviderCommands
 {
     public const string Usage = """
         Usage:
@@ -15,7 +15,7 @@ static class ProviderCommands
           kc models enable <provider/key> | disable <provider/key>
         """;
 
-    static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static int Run(KitsunePaths paths, string[] args)
     {
@@ -48,16 +48,6 @@ static class ProviderCommands
             Console.Error.WriteLine($"kc: {e.Message}");
             return 1;
         }
-    }
-
-    static int List(KitsunePaths paths, bool json)
-    {
-        var app = ConfigLoader.Load(paths).App;
-        using var http = ProviderFactory.CreateHttpClient();
-        SingleModel.ProbeAllAsync(app, new ProviderFactory(app, http), CancellationToken.None).GetAwaiter().GetResult();
-        var balances = ReadBalancesAsync(app, (name, provider) => AccountReaders.For(name, provider, http)).GetAwaiter().GetResult();
-        Print(Console.Out, app, balances, json);
-        return 0;
     }
 
     /// <summary>The balance of every provider with an account reader that could be read, by provider; one that could not is left out.</summary>
@@ -97,37 +87,56 @@ static class ProviderCommands
                     ["type"] = ProviderConfig.TypeName(provider.Type), ["baseUrl"] = provider.Address, ["models"] = models,
                 };
                 if (balances.TryGetValue(name, out var balance))
+                {
                     listed["balance"] = new JsonObject
                     {
                         ["available"] = balance.Available,
                         ["amounts"] = new JsonArray([.. balance.Amounts.Select(a => (JsonNode)new JsonObject { ["currency"] = a.Currency, ["total"] = a.Total })]),
                     };
+                }
+
                 providers.Add(listed);
             }
             output.WriteLine(new JsonObject { ["formatVersion"] = 2, ["defaultModel"] = def, ["providers"] = providers }.ToJsonString(Indented));
             return;
         }
-        if (app.Providers.Count == 0) output.WriteLine("No providers. Run kc to add one, or add providers/<name>.json.");
+        if (app.Providers.Count == 0)
+        {
+            output.WriteLine("No providers. Run kc to add one, or add providers/<name>.json.");
+        }
+
         foreach (var (name, provider) in app.Providers.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
             string file = app.ProviderFiles[name];
-            string balance = balances.TryGetValue(name, out var read) ? $"  {read.Text}{(read.Available ? "" : " (not enough for calls)")}" : "";
-            output.WriteLine($"{name}  {ProviderConfig.TypeName(provider.Type)}  {provider.Address}  ({Path.GetFileName(file)}{(file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : "")}){balance}");
+            string balance = balances.TryGetValue(name, out var read) ? $"  {read.Text}{(read.Available ? string.Empty : " (not enough for calls)")}" : string.Empty;
+            output.WriteLine($"{name}  {ProviderConfig.TypeName(provider.Type)}  {provider.Address}  ({Path.GetFileName(file)}{(file.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase) ? ", read only" : string.Empty)}){balance}");
             foreach (var model in ModelsOf(app, name))
+            {
                 output.WriteLine(provider.Type == ProviderType.Single
-                    ? $"  {model.FullName,-24} {(model.IsOffline ? "not answering" : ServerDetails(model))}{(model.FullName == def ? "  default" : "")}"
-                    : $"  {model.FullName,-24} {model.Id}  {(model.Disabled ? "disabled" : "enabled")}{(model.FullName == def ? "  default" : "")}");
+                    ? $"  {model.FullName,-24} {(model.IsOffline ? "not answering" : ServerDetails(model))}{(model.FullName == def ? "  default" : string.Empty)}"
+                    : $"  {model.FullName,-24} {model.Id}  {(model.Disabled ? "disabled" : "enabled")}{(model.FullName == def ? "  default" : string.Empty)}");
+            }
         }
     }
 
+    private static int List(KitsunePaths paths, bool json)
+    {
+        var app = ConfigLoader.Load(paths).App;
+        using var http = ProviderFactory.CreateHttpClient();
+        SingleModel.ProbeAllAsync(app, new ProviderFactory(app, http), CancellationToken.None).GetAwaiter().GetResult();
+        var balances = ReadBalancesAsync(app, (name, provider) => AccountReaders.For(name, provider, http)).GetAwaiter().GetResult();
+        Print(Console.Out, app, balances, json);
+        return 0;
+    }
+
     /// <summary>A provider's models in key order; a <c>single</c> provider's one model as its server described it.</summary>
-    static IEnumerable<ModelConfig> ModelsOf(AppConfig app, string provider) =>
+    private static IEnumerable<ModelConfig> ModelsOf(AppConfig app, string provider) =>
         app.Providers[provider].Type == ProviderType.Single
             ? [app.ServerModel(provider)]
             : app.Models.Values.Where(m => m.Provider == provider).OrderBy(m => m.Key, StringComparer.Ordinal);
 
     /// <summary>What the server reports about its loaded model, for the text listing.</summary>
-    static string ServerDetails(ModelConfig model) => string.Join("  ", new[]
+    private static string ServerDetails(ModelConfig model) => string.Join("  ", new[]
     {
         $"ctx {(model.ContextWindow is { } window ? window.ToString("N0", CultureInfo.InvariantCulture) : "?")}",
         $"out {(model.NoOutputLimit ? "none" : model.MaxOutputTokens.ToString("N0", CultureInfo.InvariantCulture))}",

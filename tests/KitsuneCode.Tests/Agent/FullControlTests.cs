@@ -11,71 +11,14 @@ using ModelContextProtocol.Protocol;
 
 namespace KitsuneCode.Tests.Agent;
 
-/// <summary>A tool that asks the user something (through the session's pending-input wrappers) and reports the answer as its output.</summary>
-sealed class AskTool(Func<CancellationToken, Task<string>> ask) : ITool
-{
-    public string Name => "ask";
-    public string Description => "Asks the user.";
-    public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
-
-    public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
-        new(await ask(cancellationToken));
-}
-
 /// <summary>Waiting, pending input, answers and switching, over the pipe against an in-process session on a scripted model.</summary>
 public class FullControlTests
 {
-    static CancellationToken Token => TestContext.Current.CancellationToken;
-    static readonly TimeSpan Patience = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(15);
 
-    sealed class Fixture : IDisposable
-    {
-        public SessionHarness Harness { get; } = new();
-        public PendingInput Pending { get; } = new();
-        public AgentSession Session { get; private set; } = null!;
-        public SessionController Controller { get; private set; } = null!;
-        public ControlServer Server { get; private set; } = null!;
-        public SessionControl Control { get; private set; } = null!;
-        public string Id => Session.Id;
-
-        public Fixture Start()
-        {
-            var events = new EventBroadcaster(Harness.Sink);
-            Session = AgentSession.Create(Harness.Services(), events, Harness.Folder, null, null);
-            Controller = new SessionController(Session);
-            Server = new ControlServer(Session.Id, ControlTarget.ForController(Controller, Pending), events);
-            Control = new SessionControl(Harness.Paths, Harness.Store);
-            return this;
-        }
-
-        public async Task FinishRunAsync()
-        {
-            if (Controller.CurrentRun is { } run) await run.WaitAsync(Patience, Token);
-        }
-
-        public void Dispose()
-        {
-            Server.Dispose();
-            Session.Dispose();
-            Harness.Dispose();
-        }
-    }
-
-    /// <summary>A session whose "ask" tool puts <paramref name="ask"/> to the user; the model calls it once and then answers.</summary>
-    static Fixture Asking(Func<Fixture, CancellationToken, Task<string>> ask)
-    {
-        var fixture = new Fixture();
-        fixture.Harness.Tools.Add(new AskTool(ct => ask(fixture, ct)));
-        fixture.Harness.Provider.ToolCall("ask", "{}").Text("all done");
-        return fixture.Start();
-    }
-
-    static Task<string> Permission(Fixture f, CancellationToken ct) =>
-        f.Pending.WrapPermission(null).AskAsync(new PermissionRequest("bash", JsonDocument.Parse("""{"command":"rm -rf build"}""").RootElement, "bash: rm -rf build", "rm"), ct)
-            .ContinueWith(t => t.Result.ToString(), TaskScheduler.Default);
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     // ---- waiting
-
     [Fact]
     public async Task Wait_returns_0_for_a_finished_turn_with_the_final_answer_and_send_wait_does_the_same()
     {
@@ -143,7 +86,7 @@ public class FullControlTests
         var events = new EventBroadcaster(h.Sink);
         using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
         var run = new InteractiveRun(session, events, new PendingInput(), new RunLimits { MaxSteps = 1 }, null);
-        var running = run.RunAsync("", "startup");
+        var running = run.RunAsync(string.Empty, "startup");
         var control = new SessionControl(h.Paths, h.Store);
         await Wait.UntilAsync(async () => await ReachableAsync(control, session.Id), Token);
 
@@ -155,7 +98,6 @@ public class FullControlTests
     }
 
     // ---- pending input and answers
-
     [Fact]
     public async Task A_permission_is_pending_exit_4_and_answering_it_lets_the_turn_finish()
     {
@@ -208,7 +150,7 @@ public class FullControlTests
                     },
                 };
                 var result = await fixture.Pending.WrapElicitation(null).ElicitAsync("who-server", request, ct);
-                return $"{result.Action}:{(result.Content?.TryGetValue("name", out var v) == true ? v.GetString() : "")}";
+                return $"{result.Action}:{(result.Content?.TryGetValue("name", out var v) == true ? v.GetString() : string.Empty)}";
             });
             var pending = (await f.Control.SendAndWaitAsync(f.Id, "go", null, Token)).Pending.Single();
             Assert.Equal(PendingInfo.Elicitation, pending.Kind);
@@ -220,16 +162,6 @@ public class FullControlTests
             Assert.Equal(answer == "decline" ? "decline:" : "accept:Robin", output);
         }
     }
-
-    static IReadOnlyList<Question> Questions() =>
-    [
-        new Question("Which colour?", "Colour", [new QuestionOption("Red", "warm"), new QuestionOption("Blue", "cold")], false),
-        new Question("Which sizes?", "Sizes", [new QuestionOption("S", "small"), new QuestionOption("L", "large")], true),
-    ];
-
-    static Task<string> Ask(Fixture f, CancellationToken ct) =>
-        f.Pending.WrapQuestions(null).AskAsync(Questions(), ct).ContinueWith(t =>
-            t.Result is null ? "declined" : string.Join(";", t.Result.Select(a => string.Join("+", a.Chosen) + (a.Other is null ? "" : $"|{a.Other}"))), TaskScheduler.Default);
 
     [Fact]
     public async Task A_question_is_answered_by_label_other_text_or_several_labels_and_can_be_declined()
@@ -308,15 +240,6 @@ public class FullControlTests
         Assert.Equal($"{id} was already answered.", Assert.Throws<SessionException>(() => pending.Answer(id, PendingAnswers.Permission("allow"))).Message);
     }
 
-    sealed class FakeWindow(TaskCompletionSource<PermissionAnswer> answer, Action<CancellationToken> seen) : IPermissionPrompt
-    {
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
-        {
-            seen(cancellationToken);
-            return answer.Task.WaitAsync(cancellationToken);
-        }
-    }
-
     [Fact]
     public async Task A_cancelled_run_ends_its_pending_input()
     {
@@ -330,7 +253,6 @@ public class FullControlTests
     }
 
     // ---- switching
-
     [Fact]
     public async Task Agent_model_and_effort_switch_between_turns_and_are_refused_while_running()
     {
@@ -370,7 +292,6 @@ public class FullControlTests
     }
 
     // ---- --cli-interactive
-
     [Fact]
     public async Task An_interactive_run_stays_alive_across_turns_waits_on_an_ask_and_ends_on_end()
     {
@@ -382,7 +303,7 @@ public class FullControlTests
         var events = new EventBroadcaster(h.Sink);
         using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
         var run = new InteractiveRun(session, events, pending, new RunLimits(), null);
-        var running = run.RunAsync("", "startup");
+        var running = run.RunAsync(string.Empty, "startup");
         var control = new SessionControl(h.Paths, h.Store);
         await Wait.UntilAsync(async () => await ReachableAsync(control, session.Id), Token);
 
@@ -403,12 +324,6 @@ public class FullControlTests
         Assert.Equal(ControlTarget.Started, await control.SendAsync(session.Id, "three", Token));
         await control.EndAsync(session.Id, Token);
         Assert.Equal(0, await running.WaitAsync(Patience, Token));
-    }
-
-    static async Task<bool> ReachableAsync(SessionControl control, string id)
-    {
-        try { return (await control.StatusAsync(id, Token)).Live; }
-        catch (SessionException) { return false; }
     }
 
     [Fact]
@@ -446,32 +361,6 @@ public class FullControlTests
         Assert.Equal("hi", h.Store.Messages(session.Id).Last(m => m.Role == KitsuneCode.Core.Conversation.Role.Assistant).Text);
     }
 
-    // ---- the real process
-
-    static Process StartKc(string home, params string[] args)
-    {
-        var paths = new Core.Config.KitsunePaths(Path.Combine(home, ".config", "kitsunecode"));
-        if (!Directory.Exists(paths.ProvidersDir)) KitsuneCode.Tests.Config.TestProviders.Bootstrap(paths);
-        var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), .. args])
-        {
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
-            WorkingDirectory = home,
-        };
-        KitsuneCode.Tests.KcProcess.Isolate(start, home);
-        return Process.Start(start)!;
-    }
-
-    static async Task<string> SessionIdAsync(Process kc)
-    {
-        for (int i = 0; i < 200; i++)
-        {
-            string? line = await kc.StandardOutput.ReadLineAsync(Token).AsTask().WaitAsync(Patience, Token);
-            if (line is null) break;
-            if (JsonNode.Parse(line)?["type"]?.GetValue<string>() == "session") return JsonNode.Parse(line)!["id"]!.GetValue<string>();
-        }
-        throw new InvalidOperationException("kc printed no session event");
-    }
-
     [Fact]
     public async Task The_kc_process_with_cli_interactive_ends_with_exit_0_on_kc_end()
     {
@@ -482,7 +371,7 @@ public class FullControlTests
 
         using var quiet = StartKc(dir.Path, "wait", id, "--quiet");
         await quiet.WaitForExitAsync(Token).WaitAsync(Patience, Token);
-        Assert.Equal((0, ""), (quiet.ExitCode, await quiet.StandardOutput.ReadToEndAsync(Token)));
+        Assert.Equal((0, string.Empty), (quiet.ExitCode, await quiet.StandardOutput.ReadToEndAsync(Token)));
 
         using var end = StartKc(dir.Path, "end", id);
         await end.WaitForExitAsync(Token).WaitAsync(Patience, Token);
@@ -538,6 +427,126 @@ public class FullControlTests
         await kc.WaitForExitAsync(Token);
         Assert.Equal(0, kc.ExitCode);
         foreach (var expected in new[] { "kc wait", "kc pending", "kc answer", "kc end", "--cli-interactive", "Exit codes:", "4    kc wait", "5    kc wait", "130", "--quiet", "final answer" })
+        {
             Assert.Contains(expected, text);
+        }
+    }
+
+    /// <summary>A session whose "ask" tool puts <paramref name="ask"/> to the user; the model calls it once and then answers.</summary>
+    private static Fixture Asking(Func<Fixture, CancellationToken, Task<string>> ask)
+    {
+        var fixture = new Fixture();
+        fixture.Harness.Tools.Add(new AskTool(ct => ask(fixture, ct)));
+        fixture.Harness.Provider.ToolCall("ask", "{}").Text("all done");
+        return fixture.Start();
+    }
+
+    private static Task<string> Permission(Fixture f, CancellationToken ct) =>
+        f.Pending.WrapPermission(null).AskAsync(new PermissionRequest("bash", JsonDocument.Parse("""{"command":"rm -rf build"}""").RootElement, "bash: rm -rf build", "rm"), ct)
+            .ContinueWith(t => t.Result.ToString(), TaskScheduler.Default);
+
+    private static IReadOnlyList<Question> Questions() =>
+    [
+        new Question("Which colour?", "Colour", [new QuestionOption("Red", "warm"), new QuestionOption("Blue", "cold")], false),
+        new Question("Which sizes?", "Sizes", [new QuestionOption("S", "small"), new QuestionOption("L", "large")], true),
+    ];
+
+    private static Task<string> Ask(Fixture f, CancellationToken ct) =>
+        f.Pending.WrapQuestions(null).AskAsync(Questions(), ct).ContinueWith(
+            t =>
+                t.Result is null ? "declined" : string.Join(";", t.Result.Select(a => string.Join("+", a.Chosen) + (a.Other is null ? string.Empty : $"|{a.Other}"))),
+            TaskScheduler.Default);
+
+    private static async Task<bool> ReachableAsync(SessionControl control, string id)
+    {
+        try
+        {
+            return (await control.StatusAsync(id, Token)).Live;
+        }
+        catch (SessionException)
+        {
+            return false;
+        }
+    }
+
+    // ---- the real process
+    private static Process StartKc(string home, params string[] args)
+    {
+        var paths = new Core.Config.KitsunePaths(Path.Combine(home, ".config", "kitsunecode"));
+        if (!Directory.Exists(paths.ProvidersDir))
+        {
+            KitsuneCode.Tests.Config.TestProviders.Bootstrap(paths);
+        }
+
+        var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "kc.dll"), .. args])
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+            WorkingDirectory = home,
+        };
+        KitsuneCode.Tests.KcProcess.Isolate(start, home);
+        return Process.Start(start)!;
+    }
+
+    private static async Task<string> SessionIdAsync(Process kc)
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            string? line = await kc.StandardOutput.ReadLineAsync(Token).AsTask().WaitAsync(Patience, Token);
+            if (line is null)
+            {
+                break;
+            }
+
+            if (JsonNode.Parse(line)?["type"]?.GetValue<string>() == "session")
+            {
+                return JsonNode.Parse(line)!["id"]!.GetValue<string>();
+            }
+        }
+        throw new InvalidOperationException("kc printed no session event");
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        public SessionHarness Harness { get; } = new();
+        public PendingInput Pending { get; } = new();
+        public AgentSession Session { get; private set; } = null!;
+        public SessionController Controller { get; private set; } = null!;
+        public ControlServer Server { get; private set; } = null!;
+        public SessionControl Control { get; private set; } = null!;
+        public string Id => Session.Id;
+
+        public Fixture Start()
+        {
+            var events = new EventBroadcaster(Harness.Sink);
+            Session = AgentSession.Create(Harness.Services(), events, Harness.Folder, null, null);
+            Controller = new SessionController(Session);
+            Server = new ControlServer(Session.Id, ControlTarget.ForController(Controller, Pending), events);
+            Control = new SessionControl(Harness.Paths, Harness.Store);
+            return this;
+        }
+
+        public async Task FinishRunAsync()
+        {
+            if (Controller.CurrentRun is { } run)
+            {
+                await run.WaitAsync(Patience, Token);
+            }
+        }
+
+        public void Dispose()
+        {
+            Server.Dispose();
+            Session.Dispose();
+            Harness.Dispose();
+        }
+    }
+
+    private sealed class FakeWindow(TaskCompletionSource<PermissionAnswer> answer, Action<CancellationToken> seen) : IPermissionPrompt
+    {
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            seen(cancellationToken);
+            return answer.Task.WaitAsync(cancellationToken);
+        }
     }
 }

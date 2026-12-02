@@ -6,7 +6,7 @@ namespace KitsuneCode.Tests.Ui;
 
 public class DialogKeyTests
 {
-    static readonly Dictionary<char, string> Actions = new() { ['d'] = "delete", ['m'] = "move" };
+    private static readonly Dictionary<char, string> Actions = new() { ['d'] = "delete", ['m'] = "move" };
 
     [Theory]
     [InlineData('d', "delete")]
@@ -30,7 +30,11 @@ public class DialogKeyTests
         var list = new Dialogs.PickList();
         list.SetSource(new ObservableCollection<string>(["delete me", "dull row", "other"]));
         var seen = new List<string>();
-        list.Intercept = k => { seen.Add(k.ToString()); return true; };
+        list.Intercept = k =>
+        {
+            seen.Add(k.ToString());
+            return true;
+        };
 
         list.NewKeyDownEvent(new Key(key));
 

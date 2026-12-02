@@ -11,15 +11,6 @@ namespace KitsuneCode.Tests.Agent;
 
 public class AgentLoopTests
 {
-    sealed class EchoTool : ITool
-    {
-        public string Name => "echo";
-        public string Description => "Echoes its text.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
-            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
-    }
-
     [Fact]
     public async Task A_turn_with_a_tool_call_loops_until_the_model_stops()
     {
@@ -46,14 +37,6 @@ public class AgentLoopTests
         Assert.Contains(h.Provider.Requests[0].Tools, t => t.Name == "echo");
         var kinds = h.Sink.Events.Select(e => e.GetType().Name).ToList();
         Assert.Equal(["UsageReported", "ToolStarted", "ToolFinished", "TextDelta", "UsageReported", "RunDone"], kinds);
-    }
-
-    sealed class TimingOutTool : ITool
-    {
-        public string Name => "echo";
-        public string Description => "Times out inside.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => throw new TaskCanceledException("the tool's own timeout");
     }
 
     [Fact]
@@ -180,7 +163,11 @@ public class AgentLoopTests
         using var session = h.NewSession();
         using var cancel = new CancellationTokenSource();
         var run = session.RunAsync("hi", cancel.Token);
-        while (!h.Sink.Of<TextDelta>().Any()) await Task.Delay(10, TestContext.Current.CancellationToken);
+        while (!h.Sink.Of<TextDelta>().Any())
+        {
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
         cancel.Cancel();
         var result = await run;
         Assert.Equal(("cancelled", 130), (result.Finish, result.ExitCode));
@@ -252,31 +239,23 @@ public class AgentLoopTests
         await resumed.RunAsync("second", CancellationToken.None);
         Assert.Equal(3, h.Provider.Requests[1].Messages.Count);
     }
-}
 
-public class SessionControllerTests
-{
-    [Fact]
-    public async Task Commands_drive_a_session()
+    private sealed class EchoTool : ITool
     {
-        using var h = new SessionHarness();
-        h.Provider.Hang().Text("ok");
-        using var session = h.NewSession();
-        var controller = new SessionController(session);
+        public string Name => "echo";
+        public string Description => "Echoes its text.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
 
-        controller.Execute(new SendMessage("hi"));
-        var run = controller.CurrentRun!;
-        Assert.Throws<SessionException>(() => controller.Execute(new SendMessage("again")));
-        while (!h.Sink.Of<KitsuneCode.Core.Events.TextDelta>().Any()) await Task.Delay(10, TestContext.Current.CancellationToken);
-        controller.Execute(new CancelRun());
-        Assert.Equal(130, (await run).ExitCode);
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
+    }
 
-        controller.Execute(new SwitchAgent("plan"));
-        controller.Execute(new SetEffort("high"));
-        Assert.Equal(("plan", "high"), (session.Agent.Name, session.EffectiveEffort));
-        Assert.Throws<SessionException>(() => controller.Execute(new SetEffort("extreme")));
-        controller.Execute(new SendMessage("again"));
-        Assert.Equal(0, (await controller.CurrentRun!).ExitCode);
-        Assert.Equal("high", h.Provider.Requests[1].ReasoningEffort);
+    private sealed class TimingOutTool : ITool
+    {
+        public string Name => "echo";
+        public string Description => "Times out inside.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) => throw new TaskCanceledException("the tool's own timeout");
     }
 }

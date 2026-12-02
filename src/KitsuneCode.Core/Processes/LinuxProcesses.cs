@@ -10,6 +10,13 @@ namespace KitsuneCode.Core.Processes;
 /// </summary>
 internal static partial class LinuxProcesses
 {
+    private const int SetChildSubreaper = 36;
+
+    private static readonly List<PosixSignalRegistration> Registrations = [];
+
+    /// <summary>Set by a front end that ends cleanly on SIGTERM and SIGHUP (<c>kc run --cli-interactive</c>): it returns true when it took the signal, and the process then exits by itself.</summary>
+    public static Func<bool>? GracefulStop { get; set; }
+
     /// <summary>
     /// The pids below <paramref name="pid"/>, children first as found; <paramref name="pid"/> itself is not included.
     /// A child that started a session of its own is left out with everything below it, even while its parent is
@@ -19,31 +26,31 @@ internal static partial class LinuxProcesses
     {
         var processes = new Dictionary<int, (int Parent, int Session)>();
         foreach (var dir in Directory.EnumerateDirectories("/proc"))
-            if (int.TryParse(Path.GetFileName(dir), out int child) && Stat(child) is { } stat) processes[child] = stat;
-        if (!processes.TryGetValue(pid, out var root)) return [];
+        {
+            if (int.TryParse(Path.GetFileName(dir), out int child) && Stat(child) is { } stat)
+            {
+                processes[child] = stat;
+            }
+        }
+
+        if (!processes.TryGetValue(pid, out var root))
+        {
+            return [];
+        }
 
         var children = processes.Where(p => p.Value.Session == root.Session).ToLookup(p => p.Value.Parent, p => p.Key);
         var found = new List<int>();
         var pending = new Queue<int>([pid]);
         while (pending.Count > 0)
+        {
             foreach (int child in children[pending.Dequeue()])
             {
                 found.Add(child);
                 pending.Enqueue(child);
             }
-        return found;
-    }
-
-    /// <summary>The parent and session ids from <c>/proc/&lt;pid&gt;/stat</c> (<c>pid (name) state ppid pgrp session …</c>; the name can hold spaces and brackets).</summary>
-    static (int Parent, int Session)? Stat(int pid)
-    {
-        try
-        {
-            string stat = File.ReadAllText($"/proc/{pid}/stat");
-            var fields = stat[(stat.LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            return fields.Length > 3 && int.TryParse(fields[1], out int parent) && int.TryParse(fields[3], out int session) ? (parent, session) : null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+
+        return found;
     }
 
     /// <summary>Kills <paramref name="pid"/> and everything below it.</summary>
@@ -53,8 +60,15 @@ internal static partial class LinuxProcesses
         for (int pass = 0; pass < 2; pass++)
         {
             var targets = Descendants(pid).Reverse().ToList();
-            if (pass == 0) targets.Add(pid);
-            foreach (int target in targets) Kill(target);
+            if (pass == 0)
+            {
+                targets.Add(pid);
+            }
+
+            foreach (int target in targets)
+            {
+                Kill(target);
+            }
         }
     }
 
@@ -62,23 +76,13 @@ internal static partial class LinuxProcesses
     public static void KillDescendants()
     {
         for (int pass = 0; pass < 2; pass++)
-            foreach (int target in Descendants(Environment.ProcessId).Reverse()) Kill(target);
+        {
+            foreach (int target in Descendants(Environment.ProcessId).Reverse())
+            {
+                Kill(target);
+            }
+        }
     }
-
-    static void Kill(int pid) => _ = kill(pid, 9);
-
-    const int SetChildSubreaper = 36;
-
-    [LibraryImport("libc", EntryPoint = "kill", SetLastError = true)]
-    private static partial int kill(int pid, int signal);
-
-    [LibraryImport("libc", EntryPoint = "prctl", SetLastError = true)]
-    private static partial int prctl(int option, nuint arg2, nuint arg3, nuint arg4, nuint arg5);
-
-    static readonly List<PosixSignalRegistration> Registrations = [];
-
-    /// <summary>Set by a front end that ends cleanly on SIGTERM and SIGHUP (<c>kc run --cli-interactive</c>): it returns true when it took the signal, and the process then exits by itself.</summary>
-    public static Func<bool>? GracefulStop { get; set; }
 
     /// <summary>
     /// Ends the children on exit, SIGTERM and SIGHUP (what an SSH disconnect sends); the signals then end the process
@@ -94,9 +98,36 @@ internal static partial class LinuxProcesses
             Registrations.Add(PosixSignalRegistration.Create(signal, context =>
             {
                 context.Cancel = true;
-                if (GracefulStop?.Invoke() == true) return;
+                if (GracefulStop?.Invoke() == true)
+                {
+                    return;
+                }
+
                 KillDescendants();
                 Environment.Exit(status);
             }));
     }
+
+    /// <summary>The parent and session ids from <c>/proc/&lt;pid&gt;/stat</c> (<c>pid (name) state ppid pgrp session …</c>; the name can hold spaces and brackets).</summary>
+    private static (int Parent, int Session)? Stat(int pid)
+    {
+        try
+        {
+            string stat = File.ReadAllText($"/proc/{pid}/stat");
+            var fields = stat[(stat.LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return fields.Length > 3 && int.TryParse(fields[1], out int parent) && int.TryParse(fields[3], out int session) ? (parent, session) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static void Kill(int pid) => _ = kill(pid, 9);
+
+    [LibraryImport("libc", EntryPoint = "kill", SetLastError = true)]
+    private static partial int kill(int pid, int signal);
+
+    [LibraryImport("libc", EntryPoint = "prctl", SetLastError = true)]
+    private static partial int prctl(int option, nuint arg2, nuint arg3, nuint arg4, nuint arg5);
 }

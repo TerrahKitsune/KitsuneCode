@@ -15,142 +15,9 @@ namespace KitsuneCode.Tests.Agent;
 /// <summary>The session tools of a coordinator, against children that run in this process on a scripted model.</summary>
 public class SessionToolsTests
 {
-    static CancellationToken Token => TestContext.Current.CancellationToken;
-    static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
-    /// <summary>Starts children in this process, each with its own pending input, the way <c>kc run --cli-interactive --parent</c> does in another one.</summary>
-    sealed class InProcessLauncher(SessionHarness h) : IChildLauncher, IDisposable
-    {
-        readonly List<(AgentSession Session, Task Run)> _runs = [];
-        readonly Dictionary<string, Task> _byId = [];
-
-        public bool IsRunning(string sessionId) => _byId.TryGetValue(sessionId, out var run) && !run.IsCompleted;
-        public Dictionary<string, PendingInput> Pending { get; } = [];
-        public int Starts { get; private set; }
-
-        public async Task<string> StartAsync(ChildStart start, CancellationToken cancellationToken)
-        {
-            Starts++;
-            var events = new EventBroadcaster(h.Sink);
-            var pending = new PendingInput();
-            var session = start.ResumeId is { } resume
-                ? AgentSession.Resume(h.Services(), events, resume, start.Agent, start.Model, start.ParentId)
-                : AgentSession.Create(h.Services(), events, start.Folder, start.Agent, start.Model, start.ParentId);
-            if (start.Title is { } title) { session.Info.Title = title; h.Store.UpdateSession(session.Info); }
-            lock (Pending) Pending[session.Id] = pending;
-            var run = new InteractiveRun(session, events, pending, new RunLimits(), null, () => true);
-            // The session closes when its run ends, as the process's `using` does, so its lock is released.
-            var running = run.RunAsync("", start.ResumeId is null ? "startup" : "resume").ContinueWith(_ => session.Dispose(), TaskScheduler.Default);
-            _runs.Add((session, running));
-            _byId[session.Id] = running;
-            var control = new SessionControl(h.Paths, h.Store);
-            for (int i = 0; i < 200; i++)
-            {
-                try { if ((await control.StatusAsync(session.Id, cancellationToken)).State != SessionStatus.Ending) return session.Id; }
-                catch (SessionException) { }
-                await Task.Delay(25, cancellationToken);
-            }
-            throw new SessionException("the in-process child never answered on its pipe");
-        }
-
-        public PendingInput PendingOf(string id) { lock (Pending) return Pending[id]; }
-
-        public void Dispose()
-        {
-            var control = new SessionControl(h.Paths, h.Store);
-            foreach (var (session, run) in _runs)
-            {
-                try { control.EndAsync(session.Id, CancellationToken.None).Wait(Patience, Token); } catch (Exception) { /* already ended */ }
-                try { run.Wait(Patience, Token); } catch (Exception) { /* ended */ }
-            }
-        }
-    }
-
-    /// <summary>A tool of the child that asks something through the child's pending input: <c>{"kind":"permission","command":…}</c>, <c>elicitation</c> or <c>question</c>.</summary>
-    sealed class ChildAskTool(InProcessLauncher launcher) : ITool
-    {
-        public string Name => "ask";
-        public string Description => "Asks the coordinator.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
-
-        public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
-        {
-            var pending = launcher.PendingOf(context.SessionId);
-            switch (input.GetProperty("kind").GetString())
-            {
-                case "permission":
-                    string? command = input.TryGetProperty("command", out var c) ? c.GetString() : null;
-                    string tool = input.TryGetProperty("tool", out var t) ? t.GetString()! : "bash";
-                    List<string> places = input.TryGetProperty("places", out var p) ? [.. p.EnumerateArray().Select(x => x.GetString()!)] : [];
-                    object arguments = command is null ? new { filePath = places[0] } : new { command };
-                    var request = new PermissionRequest(tool, JsonDocument.Parse(JsonSerializer.Serialize(arguments)).RootElement,
-                        command is null ? $"{tool} (outside the working folder: {string.Join(", ", places)})" : $"bash: {command}", $"the {tool} tool", places);
-                    return new ToolResult((await pending.WrapPermission(null).AskAsync(request, cancellationToken)).ToString());
-                case "elicitation":
-                    var form = new ElicitRequestParams
-                    {
-                        Message = "Who are you?",
-                        RequestedSchema = new ElicitRequestParams.RequestSchema { Properties = { ["name"] = new ElicitRequestParams.StringSchema { Title = "Name" } }, Required = ["name"] },
-                    };
-                    var result = await pending.WrapElicitation(null).ElicitAsync("who", form, cancellationToken);
-                    return new ToolResult($"{result.Action}:{(result.Content?.TryGetValue("name", out var v) == true ? v.GetString() : "")}");
-                default:
-                    var answers = await pending.WrapQuestions(null).AskAsync([new Question("Which colour?", "Colour", [new QuestionOption("Red", "warm"), new QuestionOption("Blue", "cold")], false)], cancellationToken);
-                    return new ToolResult(answers is null ? "declined" : string.Join(",", answers[0].Chosen));
-            }
-        }
-    }
-
-    sealed class ScriptedPrompt(params PermissionAnswer[] answers) : IPermissionPrompt
-    {
-        readonly Queue<PermissionAnswer> _answers = new(answers);
-        public List<PermissionRequest> Asked { get; } = [];
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
-        {
-            Asked.Add(request);
-            return Task.FromResult(_answers.Dequeue());
-        }
-    }
-
-    sealed class Rig : IDisposable
-    {
-        public SessionHarness H { get; } = new();
-        public InProcessLauncher Launcher { get; }
-        public AgentSession Parent { get; }
-        public GateTool Gate { get; } = new();
-        public SessionControl Control => new(H.Paths, H.Store);
-
-        public Rig()
-        {
-            Launcher = new InProcessLauncher(H);
-            H.ChildLauncher = Launcher;
-            H.Tools.Add(new ChildAskTool(Launcher));
-            H.Tools.Add(Gate);
-            Parent = H.NewSession();
-        }
-
-        public IReadOnlyList<ITool> Tools(string childPermissions = "{}", IPermissionPrompt? prompt = null, Func<string, (int? Context, bool? Vision, IReadOnlyList<string>? Levels)>? detected = null, string delegateModels = "[]") =>
-            SessionTools.Create(Parent.Children!, JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}}, "delegateModels": {{delegateModels}} }""", ConfigLoader.JsonOptions)!,
-                prompt ?? new DenyingPermissionPrompt(), Parent.Permissions, ConfigLoader.Load(H.Paths), Parent.Model.Name, () => Parent.ReasoningEffort, detected);
-
-        public async Task<ToolResult> CallAsync(IReadOnlyList<ITool> tools, string tool, object args) =>
-            await tools.Single(t => t.Name == tool).ExecuteAsync(JsonSerializer.SerializeToElement(args),
-                new ToolContext { WorkingFolder = H.Folder, SessionLogDir = H.Dir, CallId = "c" }, Token);
-
-        public async Task<string> StartAsync(IReadOnlyList<ITool> tools, string prompt = "do it")
-        {
-            var started = await CallAsync(tools, "session_start", new { prompt });
-            Assert.False(started.IsError, started.Output);
-            return started.Output.Split(' ')[2];
-        }
-
-        public void Dispose()
-        {
-            Launcher.Dispose();
-            Parent.Dispose();
-            H.Dispose();
-        }
-    }
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
     public async Task Start_gives_the_child_its_first_message_and_wait_returns_its_final_answer()
@@ -187,13 +54,6 @@ public class SessionToolsTests
         Assert.Contains("context 131072", local);
         Assert.Contains("sees images", local); // not in the config; what kc had detected
         Assert.Contains("efforts low, medium, high (default low)", local);
-    }
-
-    /// <summary>An enabled second model next to llama/local, as a user's paid model would be.</summary>
-    static void AddOtherModel(Rig rig)
-    {
-        string llama = Path.Combine(rig.H.Paths.ProvidersDir, "llama.json");
-        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", "\"models\": { \"other\": { \"id\": \"other-id\", \"reasoningLevels\": [\"a\", \"b\"] },"));
     }
 
     [Fact]
@@ -249,7 +109,7 @@ public class SessionToolsTests
     public async Task An_effort_of_the_callers_own_model_is_checked_against_the_levels_the_server_reported_when_the_entry_has_none()
     {
         using var rig = new Rig();
-        SessionHarness.EditLlama(rig.H.Paths, text => text.Replace(", \"reasoningLevels\": [\"low\", \"medium\", \"high\"], \"reasoningEffort\": \"low\"", ""));
+        SessionHarness.EditLlama(rig.H.Paths, text => text.Replace(", \"reasoningLevels\": [\"low\", \"medium\", \"high\"], \"reasoningEffort\": \"low\"", string.Empty));
         var tools = rig.Tools(detected: name => (null, null, name == "llama/local" ? ["low", "max"] : null));
 
         var bad = await rig.CallAsync(tools, "session_start", new { prompt = "go", effort = "high" });
@@ -432,19 +292,6 @@ public class SessionToolsTests
         Assert.Equal(2, rig.Launcher.Starts);
     }
 
-    // ---- answers
-
-    static async Task<(string Id, PendingInput Pending)> ChildAskingAsync(Rig rig, IReadOnlyList<ITool> tools, string ask)
-    {
-        rig.H.Provider.ToolCall("ask", ask).Text("child done");
-        string id = await rig.StartAsync(tools);
-        var waited = await rig.CallAsync(tools, "session_wait", new { ids = new[] { id }, timeout = 20 });
-        Assert.Contains("waiting for input", waited.Output);
-        return (id, rig.Launcher.PendingOf(id));
-    }
-
-    static string ChildResultOf(Rig rig) => rig.H.Provider.Requests[^1].Messages.SelectMany(m => m.ToolCalls).Last().Output;
-
     [Fact]
     public async Task A_question_is_answered_and_a_deny_goes_through_unchecked()
     {
@@ -599,7 +446,6 @@ public class SessionToolsTests
     }
 
     // ---- who is offered the tools
-
     [Fact]
     public async Task A_coordinator_is_offered_the_session_tools_and_a_child_session_is_not()
     {
@@ -612,16 +458,6 @@ public class SessionToolsTests
         using var child = AgentSession.Create(services, h.Sink, h.Folder, "coordinator", null, coordinator.Id);
         Assert.DoesNotContain(child.OfferedTools, t => t.Name.StartsWith("session_"));
         Assert.Contains(child.OfferedTools, t => t.Name == "read");
-    }
-
-    // ---- the real launcher
-
-    /// <summary>The test host is not <c>dotnet</c>, so the launcher is pointed at kc.dll and the harness's config folder.</summary>
-    static void RunKcDll(System.Diagnostics.ProcessStartInfo info, SessionHarness h)
-    {
-        info.ArgumentList.Insert(0, Path.Combine(AppContext.BaseDirectory, "kc.dll"));
-        info.FileName = "dotnet";
-        info.Environment[KitsunePaths.HomeVariable] = h.Paths.Root;
     }
 
     [Fact]
@@ -637,6 +473,7 @@ public class SessionToolsTests
         string id = await children.StartAsync(null, null, "Real child", Token);
         Assert.Equal(parent.Id, h.Store.GetSession(id)!.ParentId);
         Assert.True((await control.StatusAsync(id, Token)).Live);
+
         // A session nobody wrote to is not kept; session_start always sends a prompt, so this one gets one too (the model server is not there, and that is fine).
         await control.SendAsync(id, "hello", Token);
         await Wait.UntilAsync(() => h.Store.GetSession(id)!.Started, Token);
@@ -666,7 +503,11 @@ public class SessionToolsTests
     {
         using var h = new SessionHarness();
         List<string> arguments = [];
-        var launcher = new KcChildLauncher(info => { RunKcDll(info, h); arguments = [.. info.ArgumentList]; });
+        var launcher = new KcChildLauncher(info =>
+        {
+            RunKcDll(info, h);
+            arguments = [.. info.ArgumentList];
+        });
         h.ChildLauncher = launcher;
         using var parent = h.NewSession();
         var control = new SessionControl(h.Paths, h.Store);
@@ -679,5 +520,213 @@ public class SessionToolsTests
         var tracked = (System.Collections.IDictionary)typeof(KcChildLauncher).GetField("_children", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(launcher)!;
         await Wait.UntilAsync(() => !(tracked.Count > 0), Token);
         Assert.Empty(tracked);
+    }
+
+    /// <summary>An enabled second model next to llama/local, as a user's paid model would be.</summary>
+    private static void AddOtherModel(Rig rig)
+    {
+        string llama = Path.Combine(rig.H.Paths.ProvidersDir, "llama.json");
+        File.WriteAllText(llama, File.ReadAllText(llama).Replace("\"models\": {", "\"models\": { \"other\": { \"id\": \"other-id\", \"reasoningLevels\": [\"a\", \"b\"] },"));
+    }
+
+    // ---- answers
+    private static async Task<(string Id, PendingInput Pending)> ChildAskingAsync(Rig rig, IReadOnlyList<ITool> tools, string ask)
+    {
+        rig.H.Provider.ToolCall("ask", ask).Text("child done");
+        string id = await rig.StartAsync(tools);
+        var waited = await rig.CallAsync(tools, "session_wait", new { ids = new[] { id }, timeout = 20 });
+        Assert.Contains("waiting for input", waited.Output);
+        return (id, rig.Launcher.PendingOf(id));
+    }
+
+    private static string ChildResultOf(Rig rig) => rig.H.Provider.Requests[^1].Messages.SelectMany(m => m.ToolCalls).Last().Output;
+
+    // ---- the real launcher
+
+    /// <summary>The test host is not <c>dotnet</c>, so the launcher is pointed at kc.dll and the harness's config folder.</summary>
+    private static void RunKcDll(System.Diagnostics.ProcessStartInfo info, SessionHarness h)
+    {
+        info.ArgumentList.Insert(0, Path.Combine(AppContext.BaseDirectory, "kc.dll"));
+        info.FileName = "dotnet";
+        info.Environment[KitsunePaths.HomeVariable] = h.Paths.Root;
+    }
+
+    /// <summary>Starts children in this process, each with its own pending input, the way <c>kc run --cli-interactive --parent</c> does in another one.</summary>
+    private sealed class InProcessLauncher(SessionHarness h) : IChildLauncher, IDisposable
+    {
+        private readonly List<(AgentSession Session, Task Run)> _runs = [];
+        private readonly Dictionary<string, Task> _byId = [];
+
+        public Dictionary<string, PendingInput> Pending { get; } = [];
+        public int Starts { get; private set; }
+
+        public bool IsRunning(string sessionId) => _byId.TryGetValue(sessionId, out var run) && !run.IsCompleted;
+
+        public async Task<string> StartAsync(ChildStart start, CancellationToken cancellationToken)
+        {
+            Starts++;
+            var events = new EventBroadcaster(h.Sink);
+            var pending = new PendingInput();
+            var session = start.ResumeId is { } resume
+                ? AgentSession.Resume(h.Services(), events, resume, start.Agent, start.Model, start.ParentId)
+                : AgentSession.Create(h.Services(), events, start.Folder, start.Agent, start.Model, start.ParentId);
+            if (start.Title is { } title)
+            {
+                session.Info.Title = title;
+                h.Store.UpdateSession(session.Info);
+            }
+            lock (Pending)
+            {
+                Pending[session.Id] = pending;
+            }
+
+            var run = new InteractiveRun(session, events, pending, new RunLimits(), null, () => true);
+
+            // The session closes when its run ends, as the process's `using` does, so its lock is released.
+            var running = run.RunAsync(string.Empty, start.ResumeId is null ? "startup" : "resume").ContinueWith(_ => session.Dispose(), TaskScheduler.Default);
+            _runs.Add((session, running));
+            _byId[session.Id] = running;
+            var control = new SessionControl(h.Paths, h.Store);
+            for (int i = 0; i < 200; i++)
+            {
+                try
+                {
+                    if ((await control.StatusAsync(session.Id, cancellationToken)).State != SessionStatus.Ending)
+                    {
+                        return session.Id;
+                    }
+                }
+                catch (SessionException) { }
+                await Task.Delay(25, cancellationToken);
+            }
+            throw new SessionException("the in-process child never answered on its pipe");
+        }
+
+        public PendingInput PendingOf(string id)
+        {
+            lock (Pending)
+            {
+                return Pending[id];
+            }
+        }
+
+        public void Dispose()
+        {
+            var control = new SessionControl(h.Paths, h.Store);
+            foreach (var (session, run) in _runs)
+            {
+                try
+                {
+                    control.EndAsync(session.Id, CancellationToken.None).Wait(Patience, Token);
+                }
+                catch (Exception) { /* already ended */ }
+                try
+                {
+                    run.Wait(Patience, Token);
+                }
+                catch (Exception) { /* ended */ }
+            }
+        }
+    }
+
+    /// <summary>A tool of the child that asks something through the child's pending input: <c>{"kind":"permission","command":…}</c>, <c>elicitation</c> or <c>question</c>.</summary>
+    private sealed class ChildAskTool(InProcessLauncher launcher) : ITool
+    {
+        public string Name => "ask";
+        public string Description => "Asks the coordinator.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
+
+        public async Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
+        {
+            var pending = launcher.PendingOf(context.SessionId);
+            switch (input.GetProperty("kind").GetString())
+            {
+                case "permission":
+                    string? command = input.TryGetProperty("command", out var c) ? c.GetString() : null;
+                    string tool = input.TryGetProperty("tool", out var t) ? t.GetString()! : "bash";
+                    List<string> places = input.TryGetProperty("places", out var p) ? [.. p.EnumerateArray().Select(x => x.GetString()!)] : [];
+                    object arguments = command is null ? new { filePath = places[0] } : new { command };
+                    var request = new PermissionRequest(
+                        tool,
+                        JsonDocument.Parse(JsonSerializer.Serialize(arguments)).RootElement,
+                        command is null ? $"{tool} (outside the working folder: {string.Join(", ", places)})" : $"bash: {command}",
+                        $"the {tool} tool",
+                        places);
+                    return new ToolResult((await pending.WrapPermission(null).AskAsync(request, cancellationToken)).ToString());
+                case "elicitation":
+                    var form = new ElicitRequestParams
+                    {
+                        Message = "Who are you?",
+                        RequestedSchema = new ElicitRequestParams.RequestSchema { Properties = { ["name"] = new ElicitRequestParams.StringSchema { Title = "Name" } }, Required = ["name"] },
+                    };
+                    var result = await pending.WrapElicitation(null).ElicitAsync("who", form, cancellationToken);
+                    return new ToolResult($"{result.Action}:{(result.Content?.TryGetValue("name", out var v) == true ? v.GetString() : string.Empty)}");
+                default:
+                    var answers = await pending.WrapQuestions(null).AskAsync([new Question("Which colour?", "Colour", [new QuestionOption("Red", "warm"), new QuestionOption("Blue", "cold")], false)], cancellationToken);
+                    return new ToolResult(answers is null ? "declined" : string.Join(",", answers[0].Chosen));
+            }
+        }
+    }
+
+    private sealed class ScriptedPrompt(params PermissionAnswer[] answers) : IPermissionPrompt
+    {
+        private readonly Queue<PermissionAnswer> _answers = new(answers);
+
+        public List<PermissionRequest> Asked { get; } = [];
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Asked.Add(request);
+            return Task.FromResult(_answers.Dequeue());
+        }
+    }
+
+    private sealed class Rig : IDisposable
+    {
+        public Rig()
+        {
+            Launcher = new InProcessLauncher(H);
+            H.ChildLauncher = Launcher;
+            H.Tools.Add(new ChildAskTool(Launcher));
+            H.Tools.Add(Gate);
+            Parent = H.NewSession();
+        }
+
+        public SessionHarness H { get; } = new();
+        public InProcessLauncher Launcher { get; }
+        public AgentSession Parent { get; }
+        public GateTool Gate { get; } = new();
+        public SessionControl Control => new(H.Paths, H.Store);
+
+        public IReadOnlyList<ITool> Tools(string childPermissions = "{}", IPermissionPrompt? prompt = null, Func<string, (int? Context, bool? Vision, IReadOnlyList<string>? Levels)>? detected = null, string delegateModels = "[]") =>
+            SessionTools.Create(
+                Parent.Children!,
+                JsonSerializer.Deserialize<AgentConfig>($$"""{ "name": "coordinator", "childPermissions": {{childPermissions}}, "delegateModels": {{delegateModels}} }""", ConfigLoader.JsonOptions)!,
+                prompt ?? new DenyingPermissionPrompt(),
+                Parent.Permissions,
+                ConfigLoader.Load(H.Paths),
+                Parent.Model.Name,
+                () => Parent.ReasoningEffort,
+                detected);
+
+        public async Task<ToolResult> CallAsync(IReadOnlyList<ITool> tools, string tool, object args) =>
+            await tools.Single(t => t.Name == tool).ExecuteAsync(
+                JsonSerializer.SerializeToElement(args),
+                new ToolContext { WorkingFolder = H.Folder, SessionLogDir = H.Dir, CallId = "c" },
+                Token);
+
+        public async Task<string> StartAsync(IReadOnlyList<ITool> tools, string prompt = "do it")
+        {
+            var started = await CallAsync(tools, "session_start", new { prompt });
+            Assert.False(started.IsError, started.Output);
+            return started.Output.Split(' ')[2];
+        }
+
+        public void Dispose()
+        {
+            Launcher.Dispose();
+            Parent.Dispose();
+            H.Dispose();
+        }
     }
 }

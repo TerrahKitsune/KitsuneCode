@@ -1,21 +1,21 @@
-using KitsuneCode.Core;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Cli.Headless;
+using KitsuneCode.Core;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
-using KitsuneCode.Core.Storage;
 using KitsuneCode.Core.Processes;
+using KitsuneCode.Core.Storage;
 using KitsuneCode.Storage.Sqlite;
 
 namespace KitsuneCode.Cli.Commands;
 
 /// <summary>The commands that see and work running sessions: the CLI over <see cref="SessionControl"/>.</summary>
-static class ControlCommands
+internal static class ControlCommands
 {
     public const string Usage = """
         Usage:
@@ -35,65 +35,25 @@ static class ControlCommands
           kc events <id>
         """;
 
-    /// <summary>Writes lines through <see cref="TerminalText.Clean"/>.</summary>
-    sealed class CleanWriter(TextWriter inner)
-    {
-        public void WriteLine(string text) => inner.WriteLine(TerminalText.Clean(text));
-    }
-
-    static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
-    internal sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet, bool Subagents);
-
-    internal static Parsed Parse(string[] args)
-    {
-        var positionals = new List<string>();
-        bool json = false, all = false, wait = false, quiet = false, subagents = false;
-        int? last = null;
-        TimeSpan? timeout = null;
-        string? jsonValue = null;
-        for (int i = 1; i < args.Length; i++)
-        {
-            // After a bare -- that follows the session id everything is text, so a message can start with -- or hold --json; a later -- is part of the message.
-            if (args[i] == "--" && positionals.Count <= 1) { positionals.AddRange(args[(i + 1)..]); break; }
-            switch (args[i])
-            {
-                case "--json":
-                    // For kc answer, --json '{…}' is the elicitation's answer; elsewhere it asks for JSON output.
-                    if (args[0] == "answer" && i + 1 < args.Length && args[i + 1].TrimStart().StartsWith('{')) jsonValue = args[++i];
-                    else json = true;
-                    break;
-                case "--all": all = true; break;
-                case "--live": break;
-                case "--wait": wait = true; break;
-                case "--quiet": quiet = true; break;
-                case "--subagents": subagents = true; break;
-                case "--timeout":
-                    timeout = i + 1 < args.Length && Duration.TryParse(args[++i], out var t) ? t : throw new UsageException("--timeout takes a duration such as 90s, 10m or 2h.");
-                    break;
-                case "--last":
-                    last = i + 1 < args.Length && int.TryParse(args[++i], out int n) && n > 0 ? n : throw new UsageException("--last takes a positive whole number.");
-                    break;
-                default:
-                    if (args[i].StartsWith("--") && args[i].Length > 2) throw new UsageException($"unknown argument {args[i]}.");
-                    positionals.Add(args[i]);
-                    break;
-            }
-        }
-        if (quiet && json) throw new UsageException("--quiet and --json exclude each other.");
-        return new Parsed(args[0], positionals, json, all, last, wait, timeout, jsonValue, quiet, subagents);
-    }
+    private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
     {
         using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
         using var cancel = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            cancel.Cancel();
+        };
         try
         {
             var parsed = Parse(args);
             if (parsed.Command is "answer" or "agent" or "model" or "effort" && ToolProcess.IsToolProcess)
+            {
                 throw new SessionException($"kc {parsed.Command} is the user's: a process a tool started can't answer prompts or switch the session.");
+            }
+
             using var store = new SqliteSessionStore(paths.Database);
             var control = new SessionControl(paths, store);
             var token = cancel.Token;
@@ -132,19 +92,108 @@ static class ControlCommands
         }
     }
 
-    static string Id(Parsed parsed) => parsed.Positionals.Count > 0 ? parsed.Positionals[0] : throw new UsageException("a session id is needed.");
+    internal static Parsed Parse(string[] args)
+    {
+        var positionals = new List<string>();
+        bool json = false, all = false, wait = false, quiet = false, subagents = false;
+        int? last = null;
+        TimeSpan? timeout = null;
+        string? jsonValue = null;
+        for (int i = 1; i < args.Length; i++)
+        {
+            // After a bare -- that follows the session id everything is text, so a message can start with -- or hold --json; a later -- is part of the message.
+            if (args[i] == "--" && positionals.Count <= 1)
+            {
+                positionals.AddRange(args[(i + 1)..]);
+                break;
+            }
+            switch (args[i])
+            {
+                case "--json":
+                    // For kc answer, --json '{…}' is the elicitation's answer; elsewhere it asks for JSON output.
+                    if (args[0] == "answer" && i + 1 < args.Length && args[i + 1].TrimStart().StartsWith('{'))
+                    {
+                        jsonValue = args[++i];
+                    }
+                    else
+                    {
+                        json = true;
+                    }
+
+                    break;
+                case "--all":
+                    all = true;
+                    break;
+                case "--live": break;
+                case "--wait":
+                    wait = true;
+                    break;
+                case "--quiet":
+                    quiet = true;
+                    break;
+                case "--subagents":
+                    subagents = true;
+                    break;
+                case "--timeout":
+                    timeout = i + 1 < args.Length && Duration.TryParse(args[++i], out var t) ? t : throw new UsageException("--timeout takes a duration such as 90s, 10m or 2h.");
+                    break;
+                case "--last":
+                    last = i + 1 < args.Length && int.TryParse(args[++i], out int n) && n > 0 ? n : throw new UsageException("--last takes a positive whole number.");
+                    break;
+                default:
+                    if (args[i].StartsWith("--") && args[i].Length > 2)
+                    {
+                        throw new UsageException($"unknown argument {args[i]}.");
+                    }
+
+                    positionals.Add(args[i]);
+                    break;
+            }
+        }
+        if (quiet && json)
+        {
+            throw new UsageException("--quiet and --json exclude each other.");
+        }
+
+        return new Parsed(args[0], positionals, json, all, last, wait, timeout, jsonValue, quiet, subagents);
+    }
 
     internal static void WriteJson(TextWriter stdout, JsonObject json)
     {
         var versioned = new JsonObject { ["formatVersion"] = SessionStatus.FormatVersion };
         foreach (var (name, value) in json)
-            if (name != "formatVersion") versioned[name] = value?.DeepClone();
+            if (name != "formatVersion")
+            {
+                versioned[name] = value?.DeepClone();
+            }
+
         stdout.WriteLine(versioned.ToJsonString(JsonOptions));
     }
 
-    static async Task<int> ListLiveAsync(SessionControl control, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    internal static string LiveRow(SessionStatus s, string where) =>
+        $"{s.Id}  pid {s.Pid}  {s.Agent} · {s.Model}  {s.State}  {Percent(s)}  {TerminalText.Clean(SessionInfo.Display(s.Title))}{where}";
+
+    internal static void PrintStatus(TextWriter stdout, SessionStatus status)
     {
-        if (parsed.Positionals.Count > 0) throw new UsageException("sessions --live takes no session id.");
+        stdout.WriteLine($"Session {status.Id}: {status.State}");
+        stdout.WriteLine($"  title:    {TerminalText.Clean(SessionInfo.Display(status.Title))}");
+        stdout.WriteLine($"  folder:   {status.Folder}");
+        stdout.WriteLine($"  agent:    {status.Agent} · {status.Model}{(status.Effort is { } effort ? $" ({effort})" : string.Empty)}");
+        stdout.WriteLine($"  live:     {(status.Live ? $"yes (pid {status.Pid})" : "no")}");
+        stdout.WriteLine($"  context:  {status.ContextTokens:N0} tokens{(status.ContextWindow is { } window ? $" of {window:N0} ({Percent(status)})" : string.Empty)}");
+        stdout.WriteLine($"  messages: {status.Messages}{(status.Queued > 0 ? $", {status.Queued} queued" : string.Empty)}");
+        stdout.WriteLine($"  last use: {Timestamps.Local(status.LastUsedAt)}");
+    }
+
+    private static string Id(Parsed parsed) => parsed.Positionals.Count > 0 ? parsed.Positionals[0] : throw new UsageException("a session id is needed.");
+
+    private static async Task<int> ListLiveAsync(SessionControl control, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    {
+        if (parsed.Positionals.Count > 0)
+        {
+            throw new UsageException("sessions --live takes no session id.");
+        }
+
         string? folder = parsed.All ? null : Directory.GetCurrentDirectory();
         var live = await control.ListLiveAsync(folder, cancellationToken);
         if (parsed.Json)
@@ -159,87 +208,127 @@ static class ControlCommands
         }
         foreach (var s in live)
         {
-            string where = folder is null ? $"  {s.Folder}" : "";
+            string where = folder is null ? $"  {s.Folder}" : string.Empty;
             stdout.WriteLine(LiveRow(s, where));
         }
         return ExitCode.Ok;
     }
 
-    internal static string LiveRow(SessionStatus s, string where) =>
-        $"{s.Id}  pid {s.Pid}  {s.Agent} · {s.Model}  {s.State}  {Percent(s)}  {TerminalText.Clean(SessionInfo.Display(s.Title))}{where}";
+    private static string Percent(SessionStatus s) => s.ContextPercent is { } p ? $"{p.ToString("0.0", CultureInfo.InvariantCulture)}% ctx" : "- ctx";
 
-    static string Percent(SessionStatus s) => s.ContextPercent is { } p ? $"{p.ToString("0.0", CultureInfo.InvariantCulture)}% ctx" : "- ctx";
-
-    internal static void PrintStatus(TextWriter stdout, SessionStatus status)
-    {
-        stdout.WriteLine($"Session {status.Id}: {status.State}");
-        stdout.WriteLine($"  title:    {TerminalText.Clean(SessionInfo.Display(status.Title))}");
-        stdout.WriteLine($"  folder:   {status.Folder}");
-        stdout.WriteLine($"  agent:    {status.Agent} · {status.Model}{(status.Effort is { } effort ? $" ({effort})" : "")}");
-        stdout.WriteLine($"  live:     {(status.Live ? $"yes (pid {status.Pid})" : "no")}");
-        stdout.WriteLine($"  context:  {status.ContextTokens:N0} tokens{(status.ContextWindow is { } window ? $" of {window:N0} ({Percent(status)})" : "")}");
-        stdout.WriteLine($"  messages: {status.Messages}{(status.Queued > 0 ? $", {status.Queued} queued" : "")}");
-        stdout.WriteLine($"  last use: {Timestamps.Local(status.LastUsedAt)}");
-    }
-
-    static async Task<int> StatusAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> StatusAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
         var status = await control.StatusAsync(id, cancellationToken);
-        if (parsed.Json) WriteJson(stdout, status.ToJson());
-        else PrintStatus(stdout, status);
+        if (parsed.Json)
+        {
+            WriteJson(stdout, status.ToJson());
+        }
+        else
+        {
+            PrintStatus(stdout, status);
+        }
+
         return ExitCode.Ok;
     }
 
-    static int Stats(SessionControl control, string id, Parsed parsed, TextWriter stdout)
+    private static int Stats(SessionControl control, string id, Parsed parsed, TextWriter stdout)
     {
         var stats = control.Stats(id);
-        if (parsed.Json) WriteJson(stdout, stats.ToJson());
-        else stdout.Write(TerminalText.Clean(stats.ToText()));
+        if (parsed.Json)
+        {
+            WriteJson(stdout, stats.ToJson());
+        }
+        else
+        {
+            stdout.Write(TerminalText.Clean(stats.ToText()));
+        }
+
         return ExitCode.Ok;
     }
 
-    static int Read(SessionControl control, string id, Parsed parsed, TextWriter stdout)
+    private static int Read(SessionControl control, string id, Parsed parsed, TextWriter stdout)
     {
-        if (parsed.Json) stdout.WriteLine(control.ReadJson(id, parsed.Last, parsed.Subagents).ToJsonString(JsonOptions));
-        else stdout.Write(TerminalText.Clean(TranscriptText.Render(control.Read(id, parsed.Last, parsed.Subagents))));
+        if (parsed.Json)
+        {
+            stdout.WriteLine(control.ReadJson(id, parsed.Last, parsed.Subagents).ToJsonString(JsonOptions));
+        }
+        else
+        {
+            stdout.Write(TerminalText.Clean(TranscriptText.Render(control.Read(id, parsed.Last, parsed.Subagents))));
+        }
+
         return ExitCode.Ok;
     }
 
-    static async Task<string> TextToSendAsync(Parsed parsed, CancellationToken cancellationToken)
+    private static async Task<string> TextToSendAsync(Parsed parsed, CancellationToken cancellationToken)
     {
         string text;
-        if (parsed.Positionals.Count > 1) text = string.Join(' ', parsed.Positionals.Skip(1));
+        if (parsed.Positionals.Count > 1)
+        {
+            text = string.Join(' ', parsed.Positionals.Skip(1));
+        }
         else if (Console.IsInputRedirected)
         {
             using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
             text = (await stdin.ReadToEndAsync(cancellationToken)).TrimEnd('\r', '\n');
         }
-        else throw new UsageException("give the text, or pipe it on stdin.");
+        else
+        {
+            throw new UsageException("give the text, or pipe it on stdin.");
+        }
+
         return string.IsNullOrWhiteSpace(text) ? throw new UsageException("the message is empty.") : text;
     }
 
-    static async Task<int> SendAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> SendAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
-        if (parsed.Timeout is not null && !parsed.Wait) throw new UsageException("--timeout needs --wait.");
-        if (parsed.Quiet && !parsed.Wait) throw new UsageException("--quiet needs --wait.");
+        if (parsed.Timeout is not null && !parsed.Wait)
+        {
+            throw new UsageException("--timeout needs --wait.");
+        }
+
+        if (parsed.Quiet && !parsed.Wait)
+        {
+            throw new UsageException("--quiet needs --wait.");
+        }
+
         string text = await TextToSendAsync(parsed, cancellationToken);
-        if (parsed.Wait) return Report(stdout, parsed, await control.SendAndWaitAsync(id, text, parsed.Timeout, cancellationToken), id);
+        if (parsed.Wait)
+        {
+            return Report(stdout, parsed, await control.SendAndWaitAsync(id, text, parsed.Timeout, cancellationToken), id);
+        }
+
         string result = await control.SendAsync(id, text, cancellationToken);
-        if (parsed.Json) WriteJson(stdout, new JsonObject { ["id"] = id, ["result"] = result });
-        else stdout.WriteLine(result == ControlTarget.Queued ? $"Queued for session {id}: it joins the running turn at the next step." : $"Started a turn in session {id}.");
+        if (parsed.Json)
+        {
+            WriteJson(stdout, new JsonObject { ["id"] = id, ["result"] = result });
+        }
+        else
+        {
+            stdout.WriteLine(result == ControlTarget.Queued ? $"Queued for session {id}: it joins the running turn at the next step." : $"Started a turn in session {id}.");
+        }
+
         return ExitCode.Ok;
     }
 
-    static async Task<int> WaitAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> WaitAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
-        if (parsed.Positionals.Count > 1) throw new UsageException("wait takes only a session id.");
+        if (parsed.Positionals.Count > 1)
+        {
+            throw new UsageException("wait takes only a session id.");
+        }
+
         return Report(stdout, parsed, await control.WaitAsync(id, parsed.Timeout, cancellationToken), id);
     }
 
     /// <summary>Prints how a wait ended and returns its exit code: the headless ones when the turn ended, 4 for pending input, 5 for the timeout.</summary>
-    static int Report(TextWriter stdout, Parsed parsed, WaitOutcome outcome, string id)
+    private static int Report(TextWriter stdout, Parsed parsed, WaitOutcome outcome, string id)
     {
-        if (parsed.Quiet) return outcome.ExitCode;
+        if (parsed.Quiet)
+        {
+            return outcome.ExitCode;
+        }
+
         if (parsed.Json)
         {
             var json = outcome.ToJson();
@@ -259,14 +348,17 @@ static class ControlCommands
                 break;
             default:
                 if (outcome.Done?["finish"]?.GetValue<string>() is { } finish && finish != "stop")
+                {
                     Console.Error.WriteLine($"kc: the turn ended: {finish}.");
-                stdout.WriteLine(TerminalText.Clean(outcome.Answer ?? ""));
+                }
+
+                stdout.WriteLine(TerminalText.Clean(outcome.Answer ?? string.Empty));
                 break;
         }
         return outcome.ExitCode;
     }
 
-    static void PrintPending(TextWriter output, IReadOnlyList<PendingInfo> pending)
+    private static void PrintPending(TextWriter output, IReadOnlyList<PendingInfo> pending)
     {
         // What a session asks is its model's or an MCP server's text.
         var stdout = new CleanWriter(output);
@@ -278,15 +370,26 @@ static class ControlCommands
                 case PendingInfo.Permission:
                     bool repeated = d["repeatedCalls"] is not null;
                     stdout.WriteLine(repeated ? $"{p.Id}  permission  the model has made the same {d["tool"]} call {d["repeatedCalls"]} times and was told to stop" : $"{p.Id}  permission  the agent wants to run {d["reason"]}");
-                    foreach (var line in ((string?)d["text"] ?? "").Split('\n')) stdout.WriteLine($"    {line}");
-                    if (d["remembers"] is { } remembers) stdout.WriteLine($"    \"always\" remembers {remembers} for this session");
+                    foreach (var line in ((string?)d["text"] ?? string.Empty).Split('\n'))
+                    {
+                        stdout.WriteLine($"    {line}");
+                    }
+
+                    if (d["remembers"] is { } remembers)
+                    {
+                        stdout.WriteLine($"    \"always\" remembers {remembers} for this session");
+                    }
+
                     stdout.WriteLine(repeated ? "    answer: allow | deny" : "    answer: allow | always | deny");
                     break;
                 case PendingInfo.Elicitation:
                     stdout.WriteLine($"{p.Id}  elicitation  {d["server"]} asks: {d["message"]}");
                     if (d["schema"]?["properties"] is JsonObject properties)
+                    {
                         foreach (var (name, property) in properties)
-                            stdout.WriteLine($"    {name} ({property?["type"]}{(d["schema"]?["required"] is JsonArray required && required.Any(r => (string?)r == name) ? ", required" : "")}){(property?["description"] is { } text ? $": {text}" : "")}");
+                            stdout.WriteLine($"    {name} ({property?["type"]}{(d["schema"]?["required"] is JsonArray required && required.Any(r => (string?)r == name) ? ", required" : string.Empty)}){(property?["description"] is { } text ? $": {text}" : string.Empty)}");
+                    }
+
                     stdout.WriteLine("    answer: decline | cancel | a JSON object of the values");
                     break;
                 default:
@@ -294,9 +397,11 @@ static class ControlCommands
                     int number = 0;
                     foreach (var q in d["questions"]!.AsArray())
                     {
-                        stdout.WriteLine($"    {++number}. [{q!["header"]}] {q["question"]}{(q["multiSelect"]?.GetValue<bool>() == true ? " (several allowed: a|b)" : "")}");
+                        stdout.WriteLine($"    {++number}. [{q!["header"]}] {q["question"]}{(q["multiSelect"]?.GetValue<bool>() == true ? " (several allowed: a|b)" : string.Empty)}");
                         foreach (var option in q["options"]!.AsArray())
+                        {
                             stdout.WriteLine($"       - {option!["label"]}: {option["description"]}");
+                        }
                     }
                     stdout.WriteLine("    answer: one value per question (an option label, or other:<text>), or decline");
                     break;
@@ -304,24 +409,45 @@ static class ControlCommands
         }
     }
 
-    static async Task<int> PendingAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> PendingAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
         var pending = await control.PendingAsync(id, cancellationToken);
-        if (parsed.Json) WriteJson(stdout, new JsonObject { ["id"] = id, ["pending"] = new JsonArray([.. pending.Select(p => (JsonNode)p.ToJson())]) });
-        else if (pending.Count == 0) stdout.WriteLine($"Session {id} is not waiting for anything.");
-        else PrintPending(stdout, pending);
+        if (parsed.Json)
+        {
+            WriteJson(stdout, new JsonObject { ["id"] = id, ["pending"] = new JsonArray([.. pending.Select(p => (JsonNode)p.ToJson())]) });
+        }
+        else if (pending.Count == 0)
+        {
+            stdout.WriteLine($"Session {id} is not waiting for anything.");
+        }
+        else
+        {
+            PrintPending(stdout, pending);
+        }
+
         return ExitCode.Ok;
     }
 
-    static async Task<int> AnswerAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> AnswerAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
-        if (parsed.Positionals.Count < 2) throw new UsageException("a pending id is needed (see kc pending).");
+        if (parsed.Positionals.Count < 2)
+        {
+            throw new UsageException("a pending id is needed (see kc pending).");
+        }
+
         string pendingId = parsed.Positionals[1];
         var values = parsed.Positionals.Skip(2).ToList();
-        if (parsed.JsonValue is not null) values.Add(parsed.JsonValue);
+        if (parsed.JsonValue is not null)
+        {
+            values.Add(parsed.JsonValue);
+        }
+
         var pending = (await control.PendingAsync(id, cancellationToken)).FirstOrDefault(p => p.Id == pendingId);
         JsonObject answer;
-        if (pending is null) answer = new JsonObject();   // the session says whether it is unknown or already answered
+        if (pending is null)
+        {
+            answer = new JsonObject();   // the session says whether it is unknown or already answered
+        }
         else
         {
             string? stdin = null;
@@ -330,43 +456,91 @@ static class ControlCommands
                 using var reader = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
                 stdin = await reader.ReadToEndAsync(cancellationToken);
             }
-            if (values.Count == 0 && stdin is null) throw new UsageException("give the answer.");
+            if (values.Count == 0 && stdin is null)
+            {
+                throw new UsageException("give the answer.");
+            }
+
             answer = PendingAnswers.For(pending, values, stdin);
         }
         await control.AnswerAsync(id, pendingId, answer, cancellationToken);
-        if (parsed.Json) WriteJson(stdout, new JsonObject { ["id"] = id, ["pendingId"] = pendingId, ["answered"] = true });
-        else stdout.WriteLine($"Answered {pendingId}.");
+        if (parsed.Json)
+        {
+            WriteJson(stdout, new JsonObject { ["id"] = id, ["pendingId"] = pendingId, ["answered"] = true });
+        }
+        else
+        {
+            stdout.WriteLine($"Answered {pendingId}.");
+        }
+
         return ExitCode.Ok;
     }
 
-    static async Task<int> SwitchAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> SwitchAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
-        if (parsed.Positionals.Count != 2) throw new UsageException($"{parsed.Command} takes a session id and one value.");
+        if (parsed.Positionals.Count != 2)
+        {
+            throw new UsageException($"{parsed.Command} takes a session id and one value.");
+        }
+
         var status = await control.SwitchAsync(id, parsed.Command, parsed.Positionals[1], cancellationToken);
-        if (parsed.Json) WriteJson(stdout, status.ToJson());
-        else stdout.WriteLine($"Session {id}: {status.Agent} · {status.Model}{(status.Effort is { } effort ? $" ({effort})" : "")}.");
+        if (parsed.Json)
+        {
+            WriteJson(stdout, status.ToJson());
+        }
+        else
+        {
+            stdout.WriteLine($"Session {id}: {status.Agent} · {status.Model}{(status.Effort is { } effort ? $" ({effort})" : string.Empty)}.");
+        }
+
         return ExitCode.Ok;
     }
 
-    static async Task<int> CancelAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> CancelAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
         string result = await control.CancelAsync(id, cancellationToken);
-        if (parsed.Json) WriteJson(stdout, new JsonObject { ["id"] = id, ["result"] = result });
-        else stdout.WriteLine(result == ControlTarget.Cancelled ? $"Cancelled the running turn of session {id}." : $"Session {id} has no turn running.");
+        if (parsed.Json)
+        {
+            WriteJson(stdout, new JsonObject { ["id"] = id, ["result"] = result });
+        }
+        else
+        {
+            stdout.WriteLine(result == ControlTarget.Cancelled ? $"Cancelled the running turn of session {id}." : $"Session {id} has no turn running.");
+        }
+
         return ExitCode.Ok;
     }
 
-    static async Task<int> EndAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> EndAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
         await control.EndAsync(id, cancellationToken);
-        if (parsed.Json) WriteJson(stdout, new JsonObject { ["id"] = id, ["result"] = "ending" });
-        else stdout.WriteLine($"Ending session {id}.");
+        if (parsed.Json)
+        {
+            WriteJson(stdout, new JsonObject { ["id"] = id, ["result"] = "ending" });
+        }
+        else
+        {
+            stdout.WriteLine($"Ending session {id}.");
+        }
+
         return ExitCode.Ok;
     }
 
-    static async Task<int> EventsAsync(SessionControl control, string id, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> EventsAsync(SessionControl control, string id, TextWriter stdout, CancellationToken cancellationToken)
     {
-        await foreach (var line in control.EventsAsync(id, cancellationToken)) await stdout.WriteLineAsync(line);
+        await foreach (var line in control.EventsAsync(id, cancellationToken))
+        {
+            await stdout.WriteLineAsync(line);
+        }
+
         return ExitCode.Ok;
+    }
+
+    internal sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet, bool Subagents);
+
+    /// <summary>Writes lines through <see cref="TerminalText.Clean"/>.</summary>
+    private sealed class CleanWriter(TextWriter inner)
+    {
+        public void WriteLine(string text) => inner.WriteLine(TerminalText.Clean(text));
     }
 }

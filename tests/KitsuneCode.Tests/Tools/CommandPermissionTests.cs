@@ -15,21 +15,9 @@ namespace KitsuneCode.Tests.Tools;
 /// <summary>What a command's <c>path</c> arguments do to the permission decision: the rules of a path in <c>write</c>, and nothing else is asked.</summary>
 public class CommandPermissionTests
 {
-    sealed class ScriptedPrompt(params PermissionAnswer[] answers) : IPermissionPrompt
-    {
-        readonly Queue<PermissionAnswer> _answers = new(answers);
-        public List<PermissionRequest> Asked { get; } = [];
-        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
-        {
-            Asked.Add(request);
-            return Task.FromResult(_answers.Count > 0 ? _answers.Dequeue() : PermissionAnswer.Deny);
-        }
-    }
-
-    static AgentConfig Create(string tools = "{}", string externalPaths = "ask") =>
-        CommandToolTests.Agent($$"""{ "name": "t", "tools": {{tools}}, "externalPaths": "{{externalPaths}}", {{CreateDir}} }""");
-
-    static JsonElement Make(string dir) => JsonSerializer.SerializeToElement(new { dir });
+    private const string ReadCommand = """
+        "commands": { "peek": { "tool": "read", "arguments": { "file": { "type": "path" } }, "parameters": { "filePath": "{@file}" } } }
+        """;
 
     [Fact]
     public async Task A_path_inside_the_project_scratchpad_or_a_granted_folder_runs_without_asking()
@@ -160,10 +148,6 @@ public class CommandPermissionTests
         }
     }
 
-    const string ReadCommand = """
-        "commands": { "peek": { "tool": "read", "arguments": { "file": { "type": "path" } }, "parameters": { "filePath": "{@file}" } } }
-        """;
-
     [Fact]
     public async Task A_command_around_a_read_only_tool_follows_the_read_rules_for_its_paths()
     {
@@ -186,12 +170,14 @@ public class CommandPermissionTests
     public async Task A_command_around_bash_write_edit_or_an_mcp_tool_keeps_the_write_rules()
     {
         var prompt = new ScriptedPrompt(PermissionAnswer.Deny, PermissionAnswer.Deny, PermissionAnswer.Deny);
-        var (box, dir, context) = Box(CommandToolTests.Agent("""
+        var (box, dir, context) = Box(
+            CommandToolTests.Agent("""
             { "name": "t", "externalPaths": "ask", "commands": {
               "sh": { "tool": "bash", "arguments": { "file": { "type": "path" } }, "parameters": { "command": "cat {@file}" } },
               "put": { "tool": "write", "arguments": { "file": { "type": "path" } }, "parameters": { "filePath": "{@file}", "content": "x" } },
               "lua": { "tool": "mcp__lua__run", "arguments": { "file": { "type": "path" } }, "parameters": { "code": "{@file}" } } } }
-            """), prompt: prompt);
+            """),
+            prompt: prompt);
         using (dir)
         {
             string inGit = dir.File(".git/config", "[core]");
@@ -199,7 +185,10 @@ public class CommandPermissionTests
             string logged = logs.File("tool-output/x.txt", "full output");
             context = new ToolContext { WorkingFolder = dir.Path, SessionLogDir = logs.Path, CallId = "c1" };
             foreach (var command in new[] { "sh", "put" })
+            {
                 Assert.True((await box.RunAsync(command, JsonSerializer.SerializeToElement(new { file = inGit }), context, CancellationToken.None)).Denied);
+            }
+
             Assert.Equal([true, true], prompt.Asked.Select(a => a.InGit));
             Assert.True((await box.RunAsync("sh", JsonSerializer.SerializeToElement(new { file = logged }), context, CancellationToken.None)).Denied);
             Assert.Equal(3, prompt.Asked.Count);
@@ -212,11 +201,15 @@ public class CommandPermissionTests
     {
         var prompt = new ScriptedPrompt(PermissionAnswer.AllowOnce);
         var gate = new ChildAnswerGate(CommandToolTests.Agent("""{ "name": "coordinator" }"""), prompt, new SessionPermissions());
-        var request = new PendingInfo("p1", PendingInfo.Permission, new JsonObject
-        {
-            ["tool"] = "create_dir", ["reason"] = "create_dir (outside the working folder: C:/x)", ["input"] = new JsonObject { ["dir"] = "C:/x/new" },
-            ["places"] = new JsonArray("C:/x"),
-        }, DateTimeOffset.UtcNow);
+        var request = new PendingInfo(
+            "p1",
+            PendingInfo.Permission,
+            new JsonObject
+            {
+                ["tool"] = "create_dir", ["reason"] = "create_dir (outside the working folder: C:/x)", ["input"] = new JsonObject { ["dir"] = "C:/x/new" },
+                ["places"] = new JsonArray("C:/x"),
+            },
+            DateTimeOffset.UtcNow);
 
         var verdict = await gate.CheckAsync("c1", "builder", request, null, CancellationToken.None);
 
@@ -227,7 +220,6 @@ public class CommandPermissionTests
     }
 
     // ---- hooks, the log and the stored call see the command
-
     [Fact]
     public async Task A_pre_tool_use_hook_receives_the_commands_name_and_the_models_arguments_and_can_block_it()
     {
@@ -257,18 +249,6 @@ public class CommandPermissionTests
         Assert.Contains(h.Sink.Of<Core.Events.ToolStarted>(), e => e.Tool == "create_dir");
     }
 
-    // ---- an elicitation from the wrapped MCP tool
-
-    sealed class RecordingElicitation : IElicitationHandler
-    {
-        public List<(string Server, string Message)> Asked { get; } = [];
-        public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken)
-        {
-            Asked.Add((server, request.Message));
-            return ValueTask.FromResult(new ElicitResult { Action = "accept" });
-        }
-    }
-
     [Fact]
     public async Task An_elicitation_from_a_wrapped_mcp_tool_goes_to_the_normal_handler()
     {
@@ -284,6 +264,36 @@ public class CommandPermissionTests
             Assert.Equal("said <\"hi\"> accept", result.Output);
             Assert.Equal([("fake", "Which?")], handler.Asked);
             await fake.DisposeAsync();
+        }
+    }
+
+    private static AgentConfig Create(string tools = "{}", string externalPaths = "ask") =>
+        CommandToolTests.Agent($$"""{ "name": "t", "tools": {{tools}}, "externalPaths": "{{externalPaths}}", {{CreateDir}} }""");
+
+    private static JsonElement Make(string dir) => JsonSerializer.SerializeToElement(new { dir });
+
+    private sealed class ScriptedPrompt(params PermissionAnswer[] answers) : IPermissionPrompt
+    {
+        private readonly Queue<PermissionAnswer> _answers = new(answers);
+
+        public List<PermissionRequest> Asked { get; } = [];
+
+        public Task<PermissionAnswer> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Asked.Add(request);
+            return Task.FromResult(_answers.Count > 0 ? _answers.Dequeue() : PermissionAnswer.Deny);
+        }
+    }
+
+    // ---- an elicitation from the wrapped MCP tool
+    private sealed class RecordingElicitation : IElicitationHandler
+    {
+        public List<(string Server, string Message)> Asked { get; } = [];
+
+        public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken)
+        {
+            Asked.Add((server, request.Message));
+            return ValueTask.FromResult(new ElicitResult { Action = "accept" });
         }
     }
 }

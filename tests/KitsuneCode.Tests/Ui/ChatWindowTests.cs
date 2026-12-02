@@ -13,101 +13,23 @@ using Terminal.Gui.Views;
 
 namespace KitsuneCode.Tests.Ui;
 
-[CollectionDefinition("ui", DisableParallelization = true)]
-public class UiCollection;
-
 /// <summary>The full-screen window driven with Terminal.Gui's input injection, on a scripted model.</summary>
 [Collection("ui")]
 public class ChatWindowTests
 {
-    sealed class EchoTool : ITool
-    {
-        public string Name => "echo";
-        public string Description => "Echoes its text.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
-            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
-    }
+    private static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==");
 
-    /// <summary>Runs the window and <paramref name="script"/> (off the UI thread) against it, then stops the app.</summary>
-    static void Drive(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control = false, Action<IApplication, PendingInput>? setup = null,
-        Func<string, KitsuneCode.Core.Config.ProviderConfig, IAccountReader?>? accounts = null)
-    {
-        string processFolder = Directory.GetCurrentDirectory();
-        try { DriveIn(h, script, control, setup, accounts); }
-        finally { Directory.SetCurrentDirectory(processFolder); }
-    }
-
-    static void DriveIn(SessionHarness h, Func<IApplication, ChatWindow, Task> script, bool control, Action<IApplication, PendingInput>? setup,
-        Func<string, KitsuneCode.Core.Config.ProviderConfig, IAccountReader?>? accounts)
-    {
-        OnlyOn.Terminal();
-        using IApplication app = Application.Create();
-        app.Init(null);
-        var sink = new UiSink(app);
-        h.Tools.Add(new EchoTool());
-        var pending = new PendingInput();
-        setup?.Invoke(app, pending);
-        var events = new KitsuneCode.Core.Control.EventBroadcaster(sink);
-        using var host = new SessionHost(h.Services(), events) { AccountReaderFor = accounts };
-        host.OpenNew(h.Folder);
-        using var window = new ChatWindow(app, host, sink);
-        if (control) host.EnableControl(session => window.ControlTargetFor(session, pending), events);
-        window.ShowSession();
-        Exception? failure = null;
-        app.AddTimeout(TimeSpan.FromMilliseconds(100), () =>
-        {
-            _ = Task.Run(async () =>
-            {
-                try { await script(app, window); }
-                catch (Exception e) { failure = e; }
-                finally
-                {
-                    // A failed script may leave a dialog open, which would keep the app running.
-                    app.Invoke(() => { if (app.TopRunnableView is Dialog dialog) dialog.RequestStop(); });
-                    app.Invoke(() => app.RequestStop());
-                }
-            });
-            return false;
-        });
-        app.Run(window);
-        if (failure is not null) throw new Xunit.Sdk.XunitException("UI script failed: " + failure);
-    }
-
-    static Task OnUi(IApplication app, Action action)
-    {
-        var done = new TaskCompletionSource();
-        app.Invoke(() => { try { action(); done.SetResult(); } catch (Exception e) { done.SetException(e); } });
-        return done.Task;
-    }
-
-    static async Task Type(IApplication app, string text, bool enter = true)
-    {
-        await OnUi(app, () =>
-        {
-            foreach (var c in text) app.InjectKey(new Key(c));
-            if (enter) app.InjectKey(Key.Enter);
-        });
-    }
-
-    static async Task Until(IApplication app, Func<bool> condition, string what)
-    {
-        for (int i = 0; i < 200; i++)
-        {
-            bool met = false;
-            await OnUi(app, () => met = condition());
-            if (met) return;
-            await Task.Delay(25);
-        }
-        throw new TimeoutException("waited for " + what);
-    }
+    private static readonly AccountBalance Rich = new(true, [new BalanceAmount("USD", "8.42")]);
 
     [Fact]
     public void A_turn_streams_into_blocks_and_a_block_toggles()
     {
         using var h = new SessionHarness();
-        h.Provider.Reply(new ReasoningChunk("let me echo"), new ToolCallBegun(0, "c1", "echo"), new ToolCallArguments(0, """{"text":"hi"}"""),
-                new CallFinished("tool_calls", new ProviderUsage(1200, 0, 5, null, null, null)))
+        h.Provider.Reply(
+            new ReasoningChunk("let me echo"),
+            new ToolCallBegun(0, "c1", "echo"),
+            new ToolCallArguments(0, """{"text":"hi"}"""),
+            new CallFinished("tool_calls", new ProviderUsage(1200, 0, 5, null, null, null)))
             .Text("done");
         Drive(h, async (app, window) =>
         {
@@ -122,7 +44,13 @@ public class ChatWindowTests
             Assert.False(tool.Expanded);
 
             // Ctrl+T into the transcript, pick the last collapsible block (the tool), toggle it.
-            await OnUi(app, () => { app.InjectKey(Key.T.WithCtrl); app.InjectKey(Key.CursorDown); app.InjectKey(Key.CursorDown); app.InjectKey(Key.Enter); });
+            await OnUi(app, () =>
+            {
+                app.InjectKey(Key.T.WithCtrl);
+                app.InjectKey(Key.CursorDown);
+                app.InjectKey(Key.CursorDown);
+                app.InjectKey(Key.Enter);
+            });
             await Until(app, () => tool.Expanded, "the tool block to expand");
         });
     }
@@ -139,7 +67,11 @@ public class ChatWindowTests
             await Type(app, "go");
             await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
             IReadOnlyList<string> rows = [];
-            await OnUi(app, () => { window.Transcript.Changed(); rows = window.Transcript.Rows; });
+            await OnUi(app, () =>
+            {
+                window.Transcript.Changed();
+                rows = window.Transcript.Rows;
+            });
             int title = rows.ToList().IndexOf("Title");
             Assert.True(title >= 0, string.Join("|", rows));
             Assert.Contains("Some bold text", rows);
@@ -215,28 +147,31 @@ public class ChatWindowTests
         var gate = new GateTool();
         h.Tools.Add(gate);
         h.Provider.Text("first answer").ToolCall("gate", "{}").Text("second answer");
-        Drive(h, async (app, window) =>
-        {
-            var control = new SessionControl(h.Paths, h.Store);
-            string id = h.Store.ListRecordedLive(null).Single().Id;
-            var token = TestContext.Current.CancellationToken;
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
 
-            // Idle: send starts a turn, drawn as a typed message.
-            Assert.Equal(SessionStatus.Idle, (await control.StatusAsync(id, token)).State);
-            Assert.Equal(ControlTarget.Started, await control.SendAsync(id, "hello", token));
-            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the first answer");
-            Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "hello");
+                // Idle: send starts a turn, drawn as a typed message.
+                Assert.Equal(SessionStatus.Idle, (await control.StatusAsync(id, token)).State);
+                Assert.Equal(ControlTarget.Started, await control.SendAsync(id, "hello", token));
+                await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the first answer");
+                Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "hello");
 
-            // Running: send queues, shown as queued, and joins at the next step; status says running.
-            Assert.Equal(ControlTarget.Started, await control.SendAsync(id, "use the gate", token));
-            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
-            Assert.Equal(SessionStatus.Running, (await control.StatusAsync(id, token)).State);
-            Assert.Equal(ControlTarget.Queued, await control.SendAsync(id, "and then this", token));
-            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Body.ToString() == "and then this"), "the queued message");
-            gate.Release.SetResult();
-            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer) == 2, "the second answer");
-            Assert.Equal("and then this", h.Provider.Requests[^1].Messages.Last(m => m.Role == Role.User).Text);
-        }, control: true);
+                // Running: send queues, shown as queued, and joins at the next step; status says running.
+                Assert.Equal(ControlTarget.Started, await control.SendAsync(id, "use the gate", token));
+                await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+                Assert.Equal(SessionStatus.Running, (await control.StatusAsync(id, token)).State);
+                Assert.Equal(ControlTarget.Queued, await control.SendAsync(id, "and then this", token));
+                await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Body.ToString() == "and then this"), "the queued message");
+                gate.Release.SetResult();
+                await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer) == 2, "the second answer");
+                Assert.Equal("and then this", h.Provider.Requests[^1].Messages.Last(m => m.Role == Role.User).Text);
+            },
+            control: true);
     }
 
     [Fact]
@@ -244,23 +179,20 @@ public class ChatWindowTests
     {
         using var h = new SessionHarness();
         h.Provider.Hang();
-        Drive(h, async (app, window) =>
-        {
-            var control = new SessionControl(h.Paths, h.Store);
-            string id = h.Store.ListRecordedLive(null).Single().Id;
-            var token = TestContext.Current.CancellationToken;
-            await control.SendAsync(id, "go", token);
-            await Until(app, () => h.Provider.Requests.Count == 1, "the request");
-            Assert.Equal(ControlTarget.Cancelled, await control.CancelAsync(id, token));
-            await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
-            Assert.Equal(ControlTarget.NothingRunning, await control.CancelAsync(id, token));
-        }, control: true);
-    }
-
-    static async Task PollAsync(Func<bool> condition, string what)
-    {
-        for (int i = 0; i < 200 && !condition(); i++) await Task.Delay(25, TestContext.Current.CancellationToken);
-        if (!condition()) throw new TimeoutException("waited for " + what);
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
+                await control.SendAsync(id, "go", token);
+                await Until(app, () => h.Provider.Requests.Count == 1, "the request");
+                Assert.Equal(ControlTarget.Cancelled, await control.CancelAsync(id, token));
+                await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
+                Assert.Equal(ControlTarget.NothingRunning, await control.CancelAsync(id, token));
+            },
+            control: true);
     }
 
     [Fact]
@@ -268,27 +200,31 @@ public class ChatWindowTests
     {
         using var h = new SessionHarness();
         h.Provider.ToolCall("ask", "{}").Text("all done");
-        Drive(h, async (app, window) =>
-        {
-            var control = new SessionControl(h.Paths, h.Store);
-            string id = h.Store.ListRecordedLive(null).Single().Id;
-            var token = TestContext.Current.CancellationToken;
-            var outcome = await control.SendAndWaitAsync(id, "go", null, token);
-            Assert.Equal(ExitCode.InputPending, outcome.ExitCode);
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
+                var outcome = await control.SendAndWaitAsync(id, "go", null, token);
+                Assert.Equal(ExitCode.InputPending, outcome.ExitCode);
 
-            // The dialog is on screen, running its own loop: it is looked at without going through the UI loop.
-            await PollAsync(() => app.TopRunnableView is Dialog, "the permission dialog to show");
-            Assert.Equal(PendingInput.WaitingForPermission, (await control.StatusAsync(id, token)).State);
-            await control.AnswerAsync(id, outcome.Pending.Single().Id, PendingAnswers.Permission("allow"), token);
-            await PollAsync(() => app.TopRunnableView is not Dialog, "the dialog to close");
-            var done = await control.WaitAsync(id, null, token);
-            Assert.Equal(("all done", 0), (done.Answer, done.ExitCode));
-            Assert.Equal("AllowOnce", h.Provider.Requests[1].Messages.SelectMany(m => m.ToolCalls).Single().Output);
-        }, control: true, setup: (app, pending) =>
-        {
-            var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
-            h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
-        });
+                // The dialog is on screen, running its own loop: it is looked at without going through the UI loop.
+                await PollAsync(() => app.TopRunnableView is Dialog, "the permission dialog to show");
+                Assert.Equal(PendingInput.WaitingForPermission, (await control.StatusAsync(id, token)).State);
+                await control.AnswerAsync(id, outcome.Pending.Single().Id, PendingAnswers.Permission("allow"), token);
+                await PollAsync(() => app.TopRunnableView is not Dialog, "the dialog to close");
+                var done = await control.WaitAsync(id, null, token);
+                Assert.Equal(("all done", 0), (done.Answer, done.ExitCode));
+                Assert.Equal("AllowOnce", h.Provider.Requests[1].Messages.SelectMany(m => m.ToolCalls).Single().Output);
+            },
+            control: true,
+            setup: (app, pending) =>
+            {
+                var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
+                h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+            });
     }
 
     [Fact]
@@ -296,24 +232,28 @@ public class ChatWindowTests
     {
         using var h = new SessionHarness();
         h.Provider.ToolCall("ask", "{}").Text("never");
-        Drive(h, async (app, window) =>
-        {
-            var control = new SessionControl(h.Paths, h.Store);
-            string id = h.Store.ListRecordedLive(null).Single().Id;
-            var token = TestContext.Current.CancellationToken;
-            await control.SendAndWaitAsync(id, "go", null, token);
-            await PollAsync(() => app.TopRunnableView is Dialog, "the permission dialog to show");
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
+                await control.SendAndWaitAsync(id, "go", null, token);
+                await PollAsync(() => app.TopRunnableView is Dialog, "the permission dialog to show");
 
-            Assert.Equal(ControlTarget.Queued, await control.SendAsync(id, "one more thing", token).WaitAsync(TimeSpan.FromSeconds(10), token));
-            Assert.Equal(ControlTarget.Cancelled, await control.CancelAsync(id, token).WaitAsync(TimeSpan.FromSeconds(10), token));
-            await PollAsync(() => app.TopRunnableView is not Dialog, "the dialog to close");
-            var done = await control.WaitAsync(id, null, token);
-            Assert.Equal(ExitCode.Cancelled, done.ExitCode);
-        }, control: true, setup: (app, pending) =>
-        {
-            var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
-            h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
-        });
+                Assert.Equal(ControlTarget.Queued, await control.SendAsync(id, "one more thing", token).WaitAsync(TimeSpan.FromSeconds(10), token));
+                Assert.Equal(ControlTarget.Cancelled, await control.CancelAsync(id, token).WaitAsync(TimeSpan.FromSeconds(10), token));
+                await PollAsync(() => app.TopRunnableView is not Dialog, "the dialog to close");
+                var done = await control.WaitAsync(id, null, token);
+                Assert.Equal(ExitCode.Cancelled, done.ExitCode);
+            },
+            control: true,
+            setup: (app, pending) =>
+            {
+                var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
+                h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+            });
     }
 
     [Fact]
@@ -361,11 +301,15 @@ public class ChatWindowTests
     {
         using var h = new SessionHarness();
         h.Provider.Text("a").Text("b");
-        string firstId = "";
+        string firstId = string.Empty;
         foreach (var prompt in new[] { "first", "second" })
         {
             using var earlier = h.NewSession();
-            if (prompt == "first") firstId = earlier.Id;
+            if (prompt == "first")
+            {
+                firstId = earlier.Id;
+            }
+
             await earlier.RunAsync(prompt, CancellationToken.None);
             await Task.Delay(20, TestContext.Current.CancellationToken);
         }
@@ -389,16 +333,27 @@ public class ChatWindowTests
             await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer) == 2, "the second answer");
 
             int Answers() => window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer);
-            void Retype(string text) { window.Input.Text = text; Press(app, Key.Enter); }
-            await RunSteps(app,
+            void Retype(string text)
+            {
+                window.Input.Text = text;
+                Press(app, Key.Enter);
+            }
+            Step[] steps =
+            [
                 On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/undo"))),
+
                 // Declined: nothing is taken back.
                 On(() => DialogTitled(app, "Undo"), () =>
                 {
                     Expect(DialogShows(app, "second prompt") && DialogShows(app, "removing 2 messages"), "the prompt and the count in the confirmation");
                     Press(app, Key.Esc);
                 }),
-                On(() => app.TopRunnableView is not Dialog, () => { Expect(Answers() == 2, "nothing undone"); Press(app, Typed("/undo")); }),
+                On(() => app.TopRunnableView is not Dialog, () =>
+                {
+                    Expect(Answers() == 2, "nothing undone");
+                    Press(app, Typed("/undo"));
+                }),
+
                 // The confirmation's focus starts on Cancel, so the answer is moved to Undo first.
                 On(() => DialogTitled(app, "Undo"), () => Press(app, Key.CursorLeft, Key.Enter)),
                 On(() => app.TopRunnableView is not Dialog && window.Input.Text == "second prompt", () =>
@@ -408,9 +363,15 @@ public class ChatWindowTests
                     Expect(window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Undid the last turn") && b.Body.ToString().Contains("not reverted")), "the notice");
                     Retype("/undo");
                 }),
-                On(() => DialogTitled(app, "Undo"), () => { Expect(DialogShows(app, "first prompt"), "the first prompt in the confirmation"); Press(app, Key.CursorLeft, Key.Enter); }),
+                On(() => DialogTitled(app, "Undo"), () =>
+                {
+                    Expect(DialogShows(app, "first prompt"), "the first prompt in the confirmation");
+                    Press(app, Key.CursorLeft, Key.Enter);
+                }),
                 On(() => app.TopRunnableView is not Dialog && window.Input.Text == "first prompt", () => Retype("/undo")),
-                On(() => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Nothing to undo."), () => Expect(app.TopRunnableView is not Dialog, "no confirmation with nothing to undo")));
+                On(() => window.Transcript.Blocks.Any(b => b.Body.ToString() == "Nothing to undo."), () => Expect(app.TopRunnableView is not Dialog, "no confirmation with nothing to undo")),
+            ];
+            await RunSteps(app, steps);
         });
     }
 
@@ -444,7 +405,7 @@ public class ChatWindowTests
             await Type(app, "/clear");
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("A run is in progress")), "the first refusal");
             Assert.Equal("/clear", await Read(app, () => window.Input.Text));
-            await OnUi(app, () => window.Input.Text = "");
+            await OnUi(app, () => window.Input.Text = string.Empty);
             await Type(app, "/undo");
             await Until(app, () => window.Transcript.Blocks.Count(b => b.Body.ToString().StartsWith("A run is in progress")) == 2, "both refusals");
             Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "go");
@@ -460,7 +421,7 @@ public class ChatWindowTests
             await Type(app, "/se", enter: false);
             await OnUi(app, () => app.InjectKey(Key.Enter));
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("No sessions in")), "/sessions to run");
-            await Until(app, () => window.Input.Text == "", "the input to be cleared");
+            await Until(app, () => window.Input.Text == string.Empty, "the input to be cleared");
             Assert.DoesNotContain(window.Transcript.Blocks, b => b.Body.ToString().StartsWith("Unknown command"));
 
             await Type(app, "/he", enter: false);
@@ -472,21 +433,6 @@ public class ChatWindowTests
             await Until(app, () => window.Input.Text == "/title ", "/title to be filled in");
             Assert.DoesNotContain(window.Transcript.Blocks, b => b.Body.ToString().Contains("needs an argument"));
         });
-    }
-
-    sealed class FakeClipboard(byte[]? png) : IClipboardImageSource
-    {
-        public Task<byte[]?> ReadPngAsync(CancellationToken cancellationToken) => Task.FromResult(png);
-    }
-
-    static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEklEQVR4nGP4z8DAwMDAwMDAAAAZ/wH/2X1TjwAAAABJRU5ErkJggg==");
-
-    /// <summary>A harness whose llama.cpp server says the model takes images; the config sets nothing.</summary>
-    static SessionHarness VisionHarness()
-    {
-        var h = new SessionHarness();
-        h.Provider.LoadedVision = true;
-        return h;
     }
 
     [Fact]
@@ -526,6 +472,7 @@ public class ChatWindowTests
             h.Store.CreateSession(new KitsuneCode.Core.Storage.SessionInfo { Id = "ses_0123456789abcdef", Folder = h.Folder, ParentId = parent, LastAgent = "build" });
             await Until(app, () => window.ChildrenLine is not null, "the children line");
             Assert.Equal("children: 1 ended", await Read(app, () => window.ChildrenLine));
+
             // The state, the agent name and the model text sit on the row above the children line, so nothing of them is overdrawn by it.
             await Until(app, () => window.StatusRows is var r && r.State == r.Agent && r.Agent == r.Info && r.Info == r.Children - 1, "the status items above the children line");
         });
@@ -543,12 +490,6 @@ public class ChatWindowTests
             await OnUi(app, () => window.Width = Terminal.Gui.ViewBase.Dim.Fill());
             await Until(app, () => window.StatusRows is var r && r.State == r.Info, "one status row again");
         });
-    }
-
-    sealed class NoLauncher : KitsuneCode.Core.Sessions.IChildLauncher
-    {
-        public Task<string> StartAsync(KitsuneCode.Core.Sessions.ChildStart start, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public bool IsRunning(string sessionId) => false;
     }
 
     [Fact]
@@ -582,7 +523,7 @@ public class ChatWindowTests
             await window.PasteImageAsync();
             await Until(app, () => window.Input.Text == "[image 1] ", "the marker");
             await OnUi(app, () => app.InjectKey(Key.Backspace));
-            await Until(app, () => window.Input.Text == "", "the marker to be removed");
+            await Until(app, () => window.Input.Text == string.Empty, "the marker to be removed");
             await Type(app, "just text");
             await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
         });
@@ -607,6 +548,7 @@ public class ChatWindowTests
                 Assert.Empty(window.CollectImages("[image 1]", other));
                 var two = ToolImage.Save(Png, "image/png", other.LogDir, "second", 1);
                 queued = queued with { Images = [.. queued.Images!, two] };
+
                 // Old 3 is the first image, old 7 the second; 9 has none left and goes. The pasted list had been emptied by the send.
                 Assert.Equal("see [image 1] and [image 1] [image 2] ", window.RestoreImages(queued));
                 Assert.Equal(2, window.CollectImages("[image 1] [image 2]", other).Count);
@@ -661,9 +603,17 @@ public class ChatWindowTests
         {
             await OnUi(app, () => window.TerminalPaste(mixed));
             await Until(app, () => window.Input.Text == mixed, "the mixed paste as text");
-            await OnUi(app, () => { window.Input.Text = ""; window.TerminalPaste(missing); });
+            await OnUi(app, () =>
+            {
+                window.Input.Text = string.Empty;
+                window.TerminalPaste(missing);
+            });
             await Until(app, () => window.Input.Text == missing, "the missing file as text");
-            await OnUi(app, () => { window.Input.Text = ""; window.TerminalPaste("look at pic.png"); });
+            await OnUi(app, () =>
+            {
+                window.Input.Text = string.Empty;
+                window.TerminalPaste("look at pic.png");
+            });
             await Until(app, () => window.Input.Text == "look at pic.png", "the sentence as text");
         });
     }
@@ -693,7 +643,7 @@ public class ChatWindowTests
             window.ClipboardImages = new FakeClipboard(Png);
             await window.PasteImageAsync();
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().Contains("can't see images")), "the refusal");
-            await Until(app, () => window.Input.Text == "", "an empty input");
+            await Until(app, () => window.Input.Text == string.Empty, "an empty input");
             await Type(app, "look at @pic.png");
             await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
         });
@@ -724,113 +674,69 @@ public class ChatWindowTests
         });
     }
 
-    // ---- /model's level prompt and /sessions
-    //
-    // A command that opens a dialog runs it inside the call that delivered its keys, and a dialog opened there does not see keys injected
-    // from another thread. These tests therefore run as steps on the UI thread: each waits for a condition on what is on screen, then
-    // presses keys from a fresh loop timeout.
-
-    sealed record Step(Func<bool> When, Action Then);
-
-    static Step On(Func<bool> when, Action then) => new(when, then);
-
-    static void Press(IApplication app, params Key[] keys) =>
-        app.AddTimeout(TimeSpan.FromMilliseconds(1), () => { foreach (var key in keys) app.InjectKey(key); return false; });
-
-    static Key[] Typed(string text) => [.. text.Select(c => new Key(c)), Key.Enter];
-
-    /// <summary>Runs the steps in order on the UI thread; completes when the last has run, and throws when one fails or its condition does not come about.</summary>
-    static async Task RunSteps(IApplication app, params Step[] steps)
-    {
-        var done = new TaskCompletionSource();
-        int next = 0, ticks = 0;
-        app.Invoke(() => app.AddTimeout(TimeSpan.FromMilliseconds(50), () =>
-        {
-            try
-            {
-                if (++ticks > 400) throw new TimeoutException($"step {next + 1} never came about; on screen: {Describe(app)}");
-                if (next < steps.Length && steps[next].When()) steps[next++].Then();
-                if (next < steps.Length) return true;
-                done.TrySetResult();
-            }
-            catch (Exception e)
-            {
-                done.TrySetException(e);
-                // Invoke does not reach a dialog that opened inside a timeout, so the open dialogs are closed from here.
-                app.AddTimeout(TimeSpan.FromMilliseconds(20), () => { if (app.TopRunnableView is not Dialog open) return false; open.RequestStop(); return true; });
-            }
-            return false;
-        }));
-        await done.Task;
-    }
-
-    static string Describe(IApplication app) => app.TopRunnableView is Dialog dialog
-        ? $"dialog \"{dialog.Title}\" with {dialog.SubViews.OfType<ListView>().FirstOrDefault()?.Source?.Count} rows, selected {dialog.SubViews.OfType<ListView>().FirstOrDefault()?.SelectedItem}, buttons {string.Join("/", dialog.SubViews.OfType<Button>().Select(b => b.Text))}"
-        : app.TopRunnableView?.GetType().Name ?? "nothing";
-
-    static ListView ListOf(IApplication app) => ((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Single();
-
-    static bool DialogTitled(IApplication app, string title) => app.TopRunnableView is Dialog dialog && dialog.Title.StartsWith(title);
-
-    static bool DialogShows(IApplication app, string text) =>
-        app.TopRunnableView is Dialog dialog && (dialog.Text.Contains(text) || dialog.SubViews.Any(v => v.Text.Contains(text)));
-
     [Fact]
     public void Switching_models_waits_for_the_servers_levels_before_it_asks_for_one()
     {
         var answer = new TaskCompletionSource();
         using var h = new SessionHarness(paths =>
         {
-            SessionHarness.EditLlama(paths, text => text.Replace(", \"reasoningLevels\": [\"low\", \"medium\", \"high\"], \"reasoningEffort\": \"low\"", ""));
+            SessionHarness.EditLlama(paths, text => text.Replace(", \"reasoningLevels\": [\"low\", \"medium\", \"high\"], \"reasoningEffort\": \"low\"", string.Empty));
             SessionHarness.AddModel(paths, "zzz", """{ "id": "zzz" }""");
         });
         h.Provider.LoadedLevels = ["low", "high"];
         h.Provider.LookupWait = answer.Task;
-        Drive(h, async (app, window) => await RunSteps(app,
-            On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/model"))),
-            On(() => DialogTitled(app, "Model") && ((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Any(), () => Press(app, Key.CursorDown, Key.Enter)),
-            // The model is switched and the server has not answered: the list of levels is not asked for yet.
-            On(() => DialogTitled(app, "Model") && !((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Any(), () => answer.SetResult()),
-            On(() => DialogTitled(app, "Reasoning effort"), () => Press(app, Key.Esc)),
-            On(() => app.TopRunnableView is not Dialog, () => { })));
-    }
-
-    /// <summary>Three stored sessions in the harness's folder, the newest last created (listed first): alpha, beta, gamma.</summary>
-    static async Task<SessionHarness> HarnessWithSessions()
-    {
-        var h = new SessionHarness();
-        foreach (var prompt in new[] { "alpha", "beta", "gamma" })
+        Drive(h, async (app, window) =>
         {
-            h.Provider.Text("ok");
-            using var session = h.NewSession();
-            await session.RunAsync(prompt, TestContext.Current.CancellationToken);
-            await Task.Delay(1100, TestContext.Current.CancellationToken);
-        }
-        return h;
-    }
+            Step[] steps =
+            [
+                On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/model"))),
+                On(() => DialogTitled(app, "Model") && ((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Any(), () => Press(app, Key.CursorDown, Key.Enter)),
 
-    static void Expect(bool condition, string what) { if (!condition) throw new Xunit.Sdk.XunitException(what); }
+                // The model is switched and the server has not answered: the list of levels is not asked for yet.
+                On(() => DialogTitled(app, "Model") && !((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Any(), () => answer.SetResult()),
+                On(() => DialogTitled(app, "Reasoning effort"), () => Press(app, Key.Esc)),
+                On(() => app.TopRunnableView is not Dialog, () => { }),
+            ];
+            await RunSteps(app, steps);
+        });
+    }
 
     [Fact]
     public async Task The_session_list_stays_up_after_a_delete_with_the_selection_kept_and_after_a_declined_one()
     {
         using var h = await HarnessWithSessions();
-        Drive(h, async (app, window) => await RunSteps(app,
-            On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/sessions"))),
-            On(() => DialogTitled(app, "Sessions in"), () => { Expect(ListOf(app).Source!.Count == 3, "three rows"); Press(app, Key.CursorDown, new Key('d')); }),
-            // Declined: the list comes back with the same row selected.
-            On(() => DialogTitled(app, "Delete session"), () => Press(app, Key.Esc)),
-            On(() => DialogTitled(app, "Sessions in"), () => { Expect(ListOf(app).SelectedItem == 1 && ListOf(app).Source!.Count == 3, "row 1 of 3 kept"); Press(app, new Key('d')); }),
-            // Confirmed: the session is gone and the list comes back with one row fewer and the selection kept.
-            // The confirmation's focus starts on Cancel, so the answer is moved to Delete first.
-            On(() => DialogTitled(app, "Delete session"), () => Press(app, Key.CursorLeft, Key.Enter)),
-            On(() => DialogTitled(app, "Sessions in") && ListOf(app).Source!.Count == 2, () =>
-            {
-                Expect(ListOf(app).SelectedItem == 1, "row 1 kept after the delete");
-                Expect(!h.Store.ListSessions(h.Folder).Any(s => s.DisplayTitle == "beta") && h.Store.ListSessions(h.Folder).Count == 2, "beta deleted, two left");
-                Press(app, Key.Esc);
-            }),
-            On(() => app.TopRunnableView is not Dialog, () => Expect(window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Deleted session")), "the notice"))));
+        Drive(h, async (app, window) =>
+        {
+            Step[] steps =
+            [
+                On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/sessions"))),
+                On(() => DialogTitled(app, "Sessions in"), () =>
+                {
+                    Expect(ListOf(app).Source!.Count == 3, "three rows");
+                    Press(app, Key.CursorDown, new Key('d'));
+                }),
+
+                // Declined: the list comes back with the same row selected.
+                On(() => DialogTitled(app, "Delete session"), () => Press(app, Key.Esc)),
+                On(() => DialogTitled(app, "Sessions in"), () =>
+                {
+                    Expect(ListOf(app).SelectedItem == 1 && ListOf(app).Source!.Count == 3, "row 1 of 3 kept");
+                    Press(app, new Key('d'));
+                }),
+
+                // Confirmed: the session is gone and the list comes back with one row fewer and the selection kept.
+                // The confirmation's focus starts on Cancel, so the answer is moved to Delete first.
+                On(() => DialogTitled(app, "Delete session"), () => Press(app, Key.CursorLeft, Key.Enter)),
+                On(() => DialogTitled(app, "Sessions in") && ListOf(app).Source!.Count == 2, () =>
+                {
+                    Expect(ListOf(app).SelectedItem == 1, "row 1 kept after the delete");
+                    Expect(!h.Store.ListSessions(h.Folder).Any(s => s.DisplayTitle == "beta") && h.Store.ListSessions(h.Folder).Count == 2, "beta deleted, two left");
+                    Press(app, Key.Esc);
+                }),
+                On(() => app.TopRunnableView is not Dialog, () => Expect(window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Deleted session")), "the notice")),
+            ];
+            await RunSteps(app, steps);
+        });
     }
 
     [Fact]
@@ -842,13 +748,21 @@ public class ChatWindowTests
         {
             await Type(app, "hello");
             await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the answer");
-            await RunSteps(app,
+            Step[] steps =
+            [
                 On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/sessions"))),
+
                 // The open session is the newest, so it is the first row.
                 On(() => DialogTitled(app, "Sessions in"), () => Press(app, new Key('d'))),
                 On(() => DialogTitled(app, "Sessions in") && window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("This session is open")),
-                    () => { Expect(h.Store.ListSessions(h.Folder).Count == 4, "nothing deleted"); Press(app, Key.CursorDown, Key.Enter); }),
-                On(() => app.TopRunnableView is not Dialog, () => { }));
+                    () =>
+                    {
+                        Expect(h.Store.ListSessions(h.Folder).Count == 4, "nothing deleted");
+                        Press(app, Key.CursorDown, Key.Enter);
+                    }),
+                On(() => app.TopRunnableView is not Dialog, () => { }),
+            ];
+            await RunSteps(app, steps);
         });
     }
 
@@ -876,10 +790,14 @@ public class ChatWindowTests
         Drive(h, async (app, window) =>
         {
             await Type(app, "ab", enter: false);
-            await OnUi(app, () => { app.InjectKey(Key.Enter.WithShift); app.RaisePasteEvent("x\r\ny"); });
-            await Until(app, () => window.Input.Text.Replace("\r", "") == "ab\nx\ny", "the input to hold three lines");
+            await OnUi(app, () =>
+            {
+                app.InjectKey(Key.Enter.WithShift);
+                app.RaisePasteEvent("x\r\ny");
+            });
+            await Until(app, () => window.Input.Text.Replace("\r", string.Empty) == "ab\nx\ny", "the input to hold three lines");
 
-            await OnUi(app, () => window.Input.Text = "");
+            await OnUi(app, () => window.Input.Text = string.Empty);
             await Type(app, "/nonsense");
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Unknown command /nonsense")), "the unknown-command notice");
             await Type(app, "/help");
@@ -926,7 +844,10 @@ public class ChatWindowTests
                 Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString().StartsWith($"Working folder: {repo} (was {h.Folder})"));
             });
         }
-        finally { Directory.SetCurrentDirectory(processFolder); }
+        finally
+        {
+            Directory.SetCurrentDirectory(processFolder);
+        }
     }
 
     [Fact]
@@ -940,8 +861,6 @@ public class ChatWindowTests
             await Until(app, () => window.Input.Text is "/continue " or "/compact " or "/collapse " or "/copy ", "tab completion");
         });
     }
-
-    static Task Key_(IApplication app, Key key) => OnUi(app, () => app.InjectKey(key));
 
     [Fact]
     public void The_bar_names_the_loaded_model_of_a_single_provider_and_shows_it_offline_in_red()
@@ -958,44 +877,31 @@ public class ChatWindowTests
         });
     }
 
-    // ---- the account's balance
-
-    sealed class FakeAccount(Func<int, AccountBalance> answer) : IAccountReader
-    {
-        int _reads;
-        public int Reads => Volatile.Read(ref _reads);
-        public Task<AccountBalance> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(answer(Interlocked.Increment(ref _reads)));
-    }
-
-    static readonly AccountBalance Rich = new(true, [new BalanceAmount("USD", "8.42")]);
-
-    /// <summary>A harness whose default model is on a <c>deepseek</c> provider, beside the openai <c>llama</c> one.</summary>
-    static SessionHarness DeepSeekHarness() => new(paths =>
-    {
-        SessionHarness.AddProviderFile(paths, "deepseek", """{ "connection": { "type": "deepseek", "apiKey": "{env:KC_T_DEEPSEEK_UNSET}" }, "models": { "flash": { "id": "deepseek-v4-flash", "contextWindow": 1048576 }, "pro": { "id": "deepseek-v4-pro", "contextWindow": 1048576 } } }""");
-        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"model\": \"llama/local\"", "\"model\": \"deepseek/flash\""));
-    });
-
     [Fact]
     public void The_bar_shows_the_balance_after_the_output_count_on_a_deepseek_model_and_red_when_not_enough_for_calls()
     {
         using var h = DeepSeekHarness();
         h.Provider.Text("ok");
         var account = new FakeAccount(read => read == 1 ? Rich : new AccountBalance(false, [new BalanceAmount("USD", "0.00"), new BalanceAmount("CNY", "0.00")]));
-        Drive(h, async (app, window) =>
-        {
-            await Until(app, () => window.ShownBalance == (" · balance $8.42 ", false), "the balance in the bar");
-            await Type(app, "hello");
-            await Until(app, () => window.ShownBalance == (" · balance $0.00, ¥0.00 ", true), "the balance in red after the turn");
-        }, accounts: (_, _) => account);
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                await Until(app, () => window.ShownBalance == (" · balance $8.42 ", false), "the balance in the bar");
+                await Type(app, "hello");
+                await Until(app, () => window.ShownBalance == (" · balance $0.00, ¥0.00 ", true), "the balance in red after the turn");
+            },
+            accounts: (_, _) => account);
     }
 
     [Fact]
     public void A_balance_that_cannot_be_read_shows_as_unknown_in_the_normal_colour()
     {
         using var h = DeepSeekHarness();
-        Drive(h, async (app, window) =>
-            await Until(app, () => window.ShownBalance == (" · balance ? ", false), "an unknown balance"),
+        Drive(
+            h,
+            async (app, window) =>
+                await Until(app, () => window.ShownBalance == (" · balance ? ", false), "an unknown balance"),
             accounts: (_, _) => new FakeAccount(_ => throw new AccountException("deepseek: the balance request failed with HTTP 401")));
     }
 
@@ -1004,12 +910,19 @@ public class ChatWindowTests
     {
         using var h = new SessionHarness();
         int asked = 0;
-        Drive(h, async (app, window) =>
-        {
-            await Until(app, () => window.Input.Text is not null, "the window");
-            await OnUi(app, () => Assert.Equal((" ", false), window.ShownBalance));
-            Assert.Equal(1, asked);
-        }, accounts: (_, _) => { asked++; return null; });
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                await Until(app, () => window.Input.Text is not null, "the window");
+                await OnUi(app, () => Assert.Equal((" ", false), window.ShownBalance));
+                Assert.Equal(1, asked);
+            },
+            accounts: (_, _) =>
+            {
+                asked++;
+                return null;
+            });
     }
 
     [Fact]
@@ -1018,21 +931,24 @@ public class ChatWindowTests
         using var h = DeepSeekHarness();
         h.Provider.Text("one").Text("two");
         var account = new FakeAccount(_ => Rich);
-        Drive(h, async (app, window) =>
-        {
-            await Until(app, () => account.Reads == 1, "the read at start");
-            await Type(app, "hello");
-            await Until(app, () => account.Reads == 2, "the read after the first turn");
-            await Type(app, "/model deepseek/pro");
-            await Until(app, () => account.Reads == 3, "the read after the switch");
-            await Type(app, "again");
-            await Until(app, () => account.Reads == 4, "the read after the second turn");
-            await Type(app, "/model llama/local");
-            await Until(app, () => window.ShownBalance == (" ", false), "no balance on an openai model");
-            await Task.Delay(300, TestContext.Current.CancellationToken);
-            Assert.Equal(4, account.Reads);
-            Assert.Equal(2, h.Provider.Requests.Count);
-        }, accounts: (_, provider) => provider.Type == KitsuneCode.Core.Config.ProviderType.DeepSeek ? account : null);
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                await Until(app, () => account.Reads == 1, "the read at start");
+                await Type(app, "hello");
+                await Until(app, () => account.Reads == 2, "the read after the first turn");
+                await Type(app, "/model deepseek/pro");
+                await Until(app, () => account.Reads == 3, "the read after the switch");
+                await Type(app, "again");
+                await Until(app, () => account.Reads == 4, "the read after the second turn");
+                await Type(app, "/model llama/local");
+                await Until(app, () => window.ShownBalance == (" ", false), "no balance on an openai model");
+                await Task.Delay(300, TestContext.Current.CancellationToken);
+                Assert.Equal(4, account.Reads);
+                Assert.Equal(2, h.Provider.Requests.Count);
+            },
+            accounts: (_, provider) => provider.Type == KitsuneCode.Core.Config.ProviderType.DeepSeek ? account : null);
     }
 
     [Fact]
@@ -1040,17 +956,19 @@ public class ChatWindowTests
     {
         using var h = DeepSeekHarness();
         var account = new FakeAccount(read => read == 1 ? Rich : new AccountBalance(true, [new BalanceAmount("USD", "7.00")]));
-        Drive(h, async (app, window) =>
-        {
-            await Until(app, () => window.ShownBalance == (" · balance $8.42 ", false), "the balance at start");
-            await Type(app, "/new");
-            await Until(app, () => window.ShownBalance == (" · balance $7.00 ", false), "the balance read again for the new session");
-            Assert.Equal(2, account.Reads);
-        }, accounts: (_, provider) => provider.Type == KitsuneCode.Core.Config.ProviderType.DeepSeek ? account : null);
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                await Until(app, () => window.ShownBalance == (" · balance $8.42 ", false), "the balance at start");
+                await Type(app, "/new");
+                await Until(app, () => window.ShownBalance == (" · balance $7.00 ", false), "the balance read again for the new session");
+                Assert.Equal(2, account.Reads);
+            },
+            accounts: (_, provider) => provider.Type == KitsuneCode.Core.Config.ProviderType.DeepSeek ? account : null);
     }
 
     // ---- Tab switches agents, and the agent's colour
-
     [Fact]
     public void Tab_and_Shift_Tab_cycle_the_agents_in_picker_order_keep_the_input_focused_and_recolour_the_window()
     {
@@ -1095,15 +1013,6 @@ public class ChatWindowTests
         });
     }
 
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    static void DenyRead(string path)
-    {
-        var file = new FileInfo(path);
-        var access = file.GetAccessControl();
-        access.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!, System.Security.AccessControl.FileSystemRights.Read, System.Security.AccessControl.AccessControlType.Deny));
-        file.SetAccessControl(access);
-    }
-
     [Fact]
     public void Tab_onto_an_agent_whose_prompt_file_cannot_be_read_is_a_notice_and_the_session_stays_as_it_was()
     {
@@ -1112,7 +1021,11 @@ public class ChatWindowTests
         {
             string prompt = Path.Combine(paths.Root, "locked.md");
             File.WriteAllText(prompt, "secret prompt");
-            if (OperatingSystem.IsWindows()) DenyRead(prompt);
+            if (OperatingSystem.IsWindows())
+            {
+                DenyRead(prompt);
+            }
+
             File.WriteAllText(Path.Combine(paths.AgentsDir, "aaa.json"), $$"""{ "name": "aaa", "systemPromptFile": "{{prompt.Replace(Path.DirectorySeparatorChar, '/')}}" }""");
         });
         Drive(h, async (app, window) =>
@@ -1161,8 +1074,6 @@ public class ChatWindowTests
         });
     }
 
-    static int Answers(ChatWindow window) => window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer);
-
     [Fact]
     public void Up_and_down_step_through_history_at_the_line_boundaries_and_the_draft_comes_back()
     {
@@ -1199,7 +1110,11 @@ public class ChatWindowTests
     {
         using var h = new SessionHarness();
         h.Provider.Text("a");
-        using (var earlier = h.NewSession()) await earlier.RunAsync("from an earlier session", CancellationToken.None);
+        using (var earlier = h.NewSession())
+        {
+            await earlier.RunAsync("from an earlier session", CancellationToken.None);
+        }
+
         Drive(h, async (app, window) =>
         {
             await Key_(app, Key.CursorUp);
@@ -1221,17 +1136,10 @@ public class ChatWindowTests
             await Type(app, "bottom", enter: false);
             await Key_(app, Key.CursorUp);
             await Task.Delay(100);
-            Assert.Equal("top\nbottom", (await Read(app, () => window.Input.Text)).Replace("\r", ""));
+            Assert.Equal("top\nbottom", (await Read(app, () => window.Input.Text)).Replace("\r", string.Empty));
             await Key_(app, Key.CursorUp);
             await Until(app, () => window.Input.Text == "old one", "history from the first line");
         });
-    }
-
-    static async Task<T> Read<T>(IApplication app, Func<T> read)
-    {
-        T value = default!;
-        await OnUi(app, () => value = read());
-        return value;
     }
 
     [Fact]
@@ -1246,7 +1154,7 @@ public class ChatWindowTests
             await Type(app, "/new");
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("A run is in progress")), "the refusal");
             Assert.Equal("/new", await Read(app, () => window.Input.Text));
-            await OnUi(app, () => window.Input.Text = "");
+            await OnUi(app, () => window.Input.Text = string.Empty);
             await Key_(app, Key.Esc);
             await Key_(app, Key.Esc);
             await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
@@ -1265,7 +1173,7 @@ public class ChatWindowTests
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Tool), "the tool call");
             await Type(app, "also this");
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.User && b.Status == "queued" && b.Body.ToString() == "also this"), "the queued mark");
-            Assert.Equal("", await Read(app, () => window.Input.Text));
+            Assert.Equal(string.Empty, await Read(app, () => window.Input.Text));
             SlowTool.Release.Set();
             await Until(app, () => Answers(window) == 1 && window.State == "Ready", "the run to finish");
             Assert.DoesNotContain(window.Transcript.Blocks, b => b.Status == "queued");
@@ -1294,22 +1202,9 @@ public class ChatWindowTests
             await Key_(app, Key.Esc);
             await Key_(app, Key.Esc);
             await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
-            Assert.Equal("later\n\nand this", (await Read(app, () => window.Input.Text)).Replace("\r", ""));
+            Assert.Equal("later\n\nand this", (await Read(app, () => window.Input.Text)).Replace("\r", string.Empty));
             Assert.DoesNotContain(window.Transcript.Blocks, b => b.Status == "queued");
         });
-    }
-
-    sealed class SlowTool : ITool
-    {
-        public static readonly ManualResetEventSlim Release = new(false);
-        public string Name => "slow";
-        public string Description => "Waits until released.";
-        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
-        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
-        {
-            Release.Wait(cancellationToken);
-            return Task.FromResult(new ToolResult("ok"));
-        }
     }
 
     [Fact]
@@ -1361,7 +1256,7 @@ public class ChatWindowTests
             await Key_(app, Key.Esc);
             await Key_(app, Key.Esc);
             await Until(app, () => window.State == "Cancelled", "the run to be cancelled");
-            Assert.Equal("[image 1] and look", (await Read(app, () => window.Input.Text)).Replace("\r", ""));
+            Assert.Equal("[image 1] and look", (await Read(app, () => window.Input.Text)).Replace("\r", string.Empty));
 
             await Key_(app, Key.Enter);
             await Until(app, () => h.Provider.Requests.Count == 2 && window.State == "Ready", "the second run");
@@ -1384,5 +1279,328 @@ public class ChatWindowTests
                 Assert.Single(window.CollectImages("look at @shot.png", other));
             });
         });
+    }
+
+    /// <summary>Runs the window and <paramref name="script"/> (off the UI thread) against it, then stops the app.</summary>
+    private static void Drive(
+        SessionHarness h,
+        Func<IApplication, ChatWindow, Task> script,
+        bool control = false,
+        Action<IApplication, PendingInput>? setup = null,
+        Func<string, KitsuneCode.Core.Config.ProviderConfig, IAccountReader?>? accounts = null)
+    {
+        string processFolder = Directory.GetCurrentDirectory();
+        try
+        {
+            DriveIn(h, script, control, setup, accounts);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(processFolder);
+        }
+    }
+
+    private static void DriveIn(
+        SessionHarness h,
+        Func<IApplication, ChatWindow, Task> script,
+        bool control,
+        Action<IApplication, PendingInput>? setup,
+        Func<string, KitsuneCode.Core.Config.ProviderConfig, IAccountReader?>? accounts)
+    {
+        OnlyOn.Terminal();
+        using IApplication app = Application.Create();
+        app.Init(null);
+        var sink = new UiSink(app);
+        h.Tools.Add(new EchoTool());
+        var pending = new PendingInput();
+        setup?.Invoke(app, pending);
+        var events = new KitsuneCode.Core.Control.EventBroadcaster(sink);
+        using var host = new SessionHost(h.Services(), events) { AccountReaderFor = accounts };
+        host.OpenNew(h.Folder);
+        using var window = new ChatWindow(app, host, sink);
+        if (control)
+        {
+            host.EnableControl(session => window.ControlTargetFor(session, pending), events);
+        }
+
+        window.ShowSession();
+        Exception? failure = null;
+        app.AddTimeout(TimeSpan.FromMilliseconds(100), () =>
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await script(app, window);
+                }
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+                finally
+                {
+                    // A failed script may leave a dialog open, which would keep the app running.
+                    app.Invoke(() =>
+                    {
+                        if (app.TopRunnableView is Dialog dialog)
+                        {
+                            dialog.RequestStop();
+                        }
+                    });
+                    app.Invoke(() => app.RequestStop());
+                }
+            });
+            return false;
+        });
+        app.Run(window);
+        if (failure is not null)
+        {
+            throw new Xunit.Sdk.XunitException("UI script failed: " + failure);
+        }
+    }
+
+    private static Task OnUi(IApplication app, Action action)
+    {
+        var done = new TaskCompletionSource();
+        app.Invoke(() =>
+        {
+            try
+            {
+                action();
+                done.SetResult();
+            }
+catch (Exception e)
+{
+    done.SetException(e);
+}
+});
+        return done.Task;
+    }
+
+    private static async Task Type(IApplication app, string text, bool enter = true)
+    {
+        await OnUi(app, () =>
+        {
+            foreach (var c in text)
+            {
+                app.InjectKey(new Key(c));
+            }
+
+            if (enter)
+            {
+                app.InjectKey(Key.Enter);
+            }
+        });
+    }
+
+    private static async Task Until(IApplication app, Func<bool> condition, string what)
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            bool met = false;
+            await OnUi(app, () => met = condition());
+            if (met)
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+        throw new TimeoutException("waited for " + what);
+    }
+
+    private static async Task PollAsync(Func<bool> condition, string what)
+    {
+        for (int i = 0; i < 200 && !condition(); i++)
+        {
+            await Task.Delay(25, TestContext.Current.CancellationToken);
+        }
+
+        if (!condition())
+        {
+            throw new TimeoutException("waited for " + what);
+        }
+    }
+
+    /// <summary>A harness whose llama.cpp server says the model takes images; the config sets nothing.</summary>
+    private static SessionHarness VisionHarness()
+    {
+        var h = new SessionHarness();
+        h.Provider.LoadedVision = true;
+        return h;
+    }
+
+    private static Step On(Func<bool> when, Action then) => new(when, then);
+
+    private static void Press(IApplication app, params Key[] keys) =>
+        app.AddTimeout(TimeSpan.FromMilliseconds(1), () =>
+        {
+            foreach (var key in keys)
+            {
+                app.InjectKey(key);
+            }
+            return false;
+        });
+
+    private static Key[] Typed(string text) => [.. text.Select(c => new Key(c)), Key.Enter];
+
+    /// <summary>Runs the steps in order on the UI thread; completes when the last has run, and throws when one fails or its condition does not come about.</summary>
+    private static async Task RunSteps(IApplication app, params Step[] steps)
+    {
+        var done = new TaskCompletionSource();
+        int next = 0, ticks = 0;
+        app.Invoke(() => app.AddTimeout(TimeSpan.FromMilliseconds(50), () =>
+        {
+            try
+            {
+                if (++ticks > 400)
+                {
+                    throw new TimeoutException($"step {next + 1} never came about; on screen: {Describe(app)}");
+                }
+
+                if (next < steps.Length && steps[next].When())
+                {
+                    steps[next++].Then();
+                }
+
+                if (next < steps.Length)
+                {
+                    return true;
+                }
+
+                done.TrySetResult();
+            }
+            catch (Exception e)
+            {
+                done.TrySetException(e);
+
+                // Invoke does not reach a dialog that opened inside a timeout, so the open dialogs are closed from here.
+                app.AddTimeout(TimeSpan.FromMilliseconds(20), () =>
+                {
+                    if (app.TopRunnableView is not Dialog open)
+                    {
+                        return false;
+                    }
+                    open.RequestStop();
+                    return true;
+                });
+            }
+            return false;
+        }));
+        await done.Task;
+    }
+
+    private static string Describe(IApplication app) => app.TopRunnableView is Dialog dialog
+        ? $"dialog \"{dialog.Title}\" with {dialog.SubViews.OfType<ListView>().FirstOrDefault()?.Source?.Count} rows, selected {dialog.SubViews.OfType<ListView>().FirstOrDefault()?.SelectedItem}, buttons {string.Join("/", dialog.SubViews.OfType<Button>().Select(b => b.Text))}"
+        : app.TopRunnableView?.GetType().Name ?? "nothing";
+
+    private static ListView ListOf(IApplication app) => ((Dialog)app.TopRunnableView!).SubViews.OfType<ListView>().Single();
+
+    private static bool DialogTitled(IApplication app, string title) => app.TopRunnableView is Dialog dialog && dialog.Title.StartsWith(title);
+
+    private static bool DialogShows(IApplication app, string text) =>
+        app.TopRunnableView is Dialog dialog && (dialog.Text.Contains(text) || dialog.SubViews.Any(v => v.Text.Contains(text)));
+
+    /// <summary>Three stored sessions in the harness's folder, the newest last created (listed first): alpha, beta, gamma.</summary>
+    private static async Task<SessionHarness> HarnessWithSessions()
+    {
+        var h = new SessionHarness();
+        foreach (var prompt in new[] { "alpha", "beta", "gamma" })
+        {
+            h.Provider.Text("ok");
+            using var session = h.NewSession();
+            await session.RunAsync(prompt, TestContext.Current.CancellationToken);
+            await Task.Delay(1100, TestContext.Current.CancellationToken);
+        }
+        return h;
+    }
+
+    private static void Expect(bool condition, string what)
+    {
+        if (!condition)
+        {
+            throw new Xunit.Sdk.XunitException(what);
+        }
+    }
+
+    private static Task Key_(IApplication app, Key key) => OnUi(app, () => app.InjectKey(key));
+
+    /// <summary>A harness whose default model is on a <c>deepseek</c> provider, beside the openai <c>llama</c> one.</summary>
+    private static SessionHarness DeepSeekHarness() => new(paths =>
+    {
+        SessionHarness.AddProviderFile(paths, "deepseek", """{ "connection": { "type": "deepseek", "apiKey": "{env:KC_T_DEEPSEEK_UNSET}" }, "models": { "flash": { "id": "deepseek-v4-flash", "contextWindow": 1048576 }, "pro": { "id": "deepseek-v4-pro", "contextWindow": 1048576 } } }""");
+        File.WriteAllText(paths.ConfigFile, File.ReadAllText(paths.ConfigFile).Replace("\"model\": \"llama/local\"", "\"model\": \"deepseek/flash\""));
+    });
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void DenyRead(string path)
+    {
+        var file = new FileInfo(path);
+        var access = file.GetAccessControl();
+        access.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!, System.Security.AccessControl.FileSystemRights.Read, System.Security.AccessControl.AccessControlType.Deny));
+        file.SetAccessControl(access);
+    }
+
+    private static int Answers(ChatWindow window) => window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer);
+
+    private static async Task<T> Read<T>(IApplication app, Func<T> read)
+    {
+        T value = default!;
+        await OnUi(app, () => value = read());
+        return value;
+    }
+
+    private sealed class EchoTool : ITool
+    {
+        public string Name => "echo";
+        public string Description => "Echoes its text.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(new ToolResult("echo: " + input.GetProperty("text").GetString()));
+    }
+
+    private sealed class FakeClipboard(byte[]? png) : IClipboardImageSource
+    {
+        public Task<byte[]?> ReadPngAsync(CancellationToken cancellationToken) => Task.FromResult(png);
+    }
+
+    private sealed class NoLauncher : KitsuneCode.Core.Sessions.IChildLauncher
+    {
+        public Task<string> StartAsync(KitsuneCode.Core.Sessions.ChildStart start, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public bool IsRunning(string sessionId) => false;
+    }
+
+    // ---- /model's level prompt and /sessions
+    //
+    // A command that opens a dialog runs it inside the call that delivered its keys, and a dialog opened there does not see keys injected
+    // from another thread. These tests therefore run as steps on the UI thread: each waits for a condition on what is on screen, then
+    // presses keys from a fresh loop timeout.
+    private sealed record Step(Func<bool> When, Action Then);
+
+    // ---- the account's balance
+    private sealed class FakeAccount(Func<int, AccountBalance> answer) : IAccountReader
+    {
+        private int _reads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public Task<AccountBalance> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(answer(Interlocked.Increment(ref _reads)));
+    }
+
+    private sealed class SlowTool : ITool
+    {
+        public static readonly ManualResetEventSlim Release = new(false);
+
+        public string Name => "slow";
+        public string Description => "Waits until released.";
+        public JsonElement Parameters => JsonDocument.Parse("""{"type":"object"}""").RootElement;
+
+        public Task<ToolResult> ExecuteAsync(JsonElement input, ToolContext context, CancellationToken cancellationToken)
+        {
+            Release.Wait(cancellationToken);
+            return Task.FromResult(new ToolResult("ok"));
+        }
     }
 }
