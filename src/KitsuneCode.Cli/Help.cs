@@ -187,7 +187,9 @@ internal static class Help
               --from <id>    only the events after that message, for a client that has everything up to it (no session
                              line). When the message is gone (an undo or a clear took it away), or more than --last N
                              messages came after it, the first line is a reset event: drop what you have and take what
-                             follows as the history
+                             follows as the history. Name a message you have in full: a tool result or text added
+                             to the named message afterwards is not sent again. After being cut off in the middle
+                             of a reply, name the message before it and drop the unfinished one
               --context      what the model sees instead of the history: after a compaction its summary first, then the
                              messages it kept and everything since (no other option)
               --subagents    include the runs of its sub-agents (their events carry a subagentId)
@@ -242,7 +244,7 @@ internal static class Help
             its input), an MCP server's form (message and fields) or a question (the questions and their options).
             """,
         ["answer"] = """
-            kc answer <id> <pending id> <answer>
+            kc answer <id> <pending id> <answer> [--events [--timeout 10m]]
 
             Answer something a session waits for (see kc pending). The answer depends on what it is:
 
@@ -253,8 +255,13 @@ internal static class Help
 
             The dialog in the window closes when the answer arrives. Whoever answers first wins.
 
+              --events        go on to print the turn's events as JSON lines, attached before the answer is given,
+                              from the answered event until the turn ends or asks again (exit code 4), as
+                              kc send --events does; --timeout as for kc wait
+
             Example:
               kc answer ses_01ab p1 allow
+              kc answer ses_01ab p1 allow --events
             """,
         ["command"] = """
             kc command <id> <command> [argument] [--wait [--timeout 10m] [--quiet] | --events [--timeout 10m]] [--json]

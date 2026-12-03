@@ -30,6 +30,7 @@ internal static class ControlCommands
           kc answer <id> <pending id> allow | always | deny
           kc answer <id> <pending id> decline | cancel | '{"field":"value"}'     (elicitation; JSON may come from stdin)
           kc answer <id> <pending id> <value per question> | decline            (question: option label, other:<text>, a|b for several)
+          kc answer <id> <pending id> <answer> --events [--timeout 10m]          (answer, then the turn's events until it ends or asks again)
           kc agent <id> <name> | kc model <id> <provider/key> | kc effort <id> <level>   (between turns)
           kc command <id> <command> [argument] [--json]                           (a console command of the session: title, undo, compact, ...)
           kc command <id> compact|continue|<skill> [argument] --wait [--timeout 10m] [--quiet] | --events [--timeout 10m]
@@ -481,6 +482,16 @@ internal static class ControlCommands
             throw new UsageException("a pending id is needed (see kc pending).");
         }
 
+        if (parsed.Wait || parsed.Quiet || parsed.UntilDone || parsed.From is not null || parsed.Context || parsed.Images.Count > 0)
+        {
+            throw new UsageException("answer takes only --events and --timeout.");
+        }
+
+        if (parsed.Timeout is not null && !parsed.Events)
+        {
+            throw new UsageException("--timeout needs --events.");
+        }
+
         string pendingId = parsed.Positionals[1];
         var values = parsed.Positionals.Skip(2).ToList();
         if (parsed.JsonValue is not null)
@@ -509,6 +520,12 @@ internal static class ControlCommands
 
             answer = PendingAnswers.For(pending, values, stdin);
         }
+
+        if (parsed.Events)
+        {
+            return await FollowedAsync(stdout, onLine => control.AnswerAndFollowAsync(id, pendingId, answer, parsed.Timeout, onLine, cancellationToken));
+        }
+
         await control.AnswerAsync(id, pendingId, answer, cancellationToken);
         if (parsed.Json)
         {

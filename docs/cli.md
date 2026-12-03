@@ -200,6 +200,12 @@ session (an `undo` or a `clear` took it away), or when `--last N` is given and m
 first line is a [`reset`](#events) event: drop what you have, and take what follows as the history, which after a
 `clear` may be nothing. Without a `reset` the lines continue directly from the message.
 
+Name a message you have in full. What changes in the named message afterwards is not sent again: the `tool_end` of
+a call that was still running, or the rest of a reply that was still being written. A user message is always
+complete. A reply is complete once you have seen what follows it: its `usage` event, a `tool_end` for each of its
+`tool_start` events, or an event of a later message. A client that was cut off in the middle of a reply names the
+message before it and drops what it has of the unfinished one; the catch-up then gives that reply whole.
+
 `--context` prints what the model sees instead of the history, in the same format: after a compaction its
 `compaction` event (with the summary) first, then the messages it kept and everything since, with no compacted-away
 messages; without a compaction the whole session. It takes no other option. It reads the store, so it answers for a
@@ -226,7 +232,7 @@ process was killed or crashed) is an error on standard error and exit code 1.
 
 | Option | Meaning |
 |---|---|
-| `--from <message id>` | Start with the events after that message, as `kc read --from` gives them, all at once, then go on with the live ones on the same connection, with nothing lost or repeated between. A reply being written at that moment is in the first part as it stands, and the rest of its text follows as events |
+| `--from <message id>` | Start with the events after that message, as `kc read --from` gives them, all at once, then go on with the live ones on the same connection, with nothing lost or repeated between. A reply being written at that moment is in the first part as it stands, and the rest of its text follows as events. Name a message you have in full, as for [`kc read --from`](#kc-read) |
 | `--last N` | With `--from`: never more than the last N messages; see `kc read` for the `reset` |
 | `--until-done` | End where `kc wait` ends, with its exit codes: when the turn ends (its `done` event is the last line), when the session waits for input, or after `--timeout`; at once on an idle session |
 | `--timeout <duration>` | With `--until-done`: give up after this long. The session carries on |
@@ -299,7 +305,7 @@ Lists what a session is waiting for, each with an id: a permission request, an M
 ## kc answer
 
 ```
-kc answer <id> <pending id> <answer>
+kc answer <id> <pending id> <answer> [--events [--timeout <duration>]]
 ```
 
 | Waiting for | Answers |
@@ -309,6 +315,13 @@ kc answer <id> <pending id> <answer>
 | A question | One value per question: an option's label, `other:<text>`, or `a\|b` for several labels. `decline` declines |
 
 The answer takes the same path as the dialog in the window, so that dialog closes. Whoever answers first wins.
+
+With `--events` the command goes on to print the turn's events as JSON lines, as `kc send --events` does: one
+connection, attached before the answer is given, so nothing between the answer and the follow is lost. The first
+line is the `answered` event, and the result of the tool call that was waiting follows. It ends where `kc wait`
+ends, with its exit codes: 4 when the session asks again, so a script answers and follows in a loop until another
+code comes back. A plain `kc events --until-done` started while the session waits for input returns at once with 4
+and prints nothing; use `--events` here to follow through an answer.
 
 ## kc agent, kc model, kc effort
 

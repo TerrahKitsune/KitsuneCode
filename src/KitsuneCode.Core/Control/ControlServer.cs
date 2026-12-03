@@ -19,6 +19,9 @@ public sealed class ControlServer : IDisposable
     private const int MaxRequestChars = 1_000_000;
 
     private const int MaxFollowerBacklog = 10_000;
+
+    // An answered request leaves the pending list when whoever asked takes the answer, a moment after it is given.
+    private static readonly TimeSpan AnsweredSettles = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(2);
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -258,7 +261,7 @@ public sealed class ControlServer : IDisposable
                 await Reply(writer, ControlProtocol.Error("The request is not a JSON object with a cmd."));
                 return;
             }
-            if (command == "events" || (command is "send" or "command" && Flag(request, "events")))
+            if (command == "events" || (command is "send" or "command" or "answer" && Flag(request, "events")))
             {
                 try
                 {
@@ -359,6 +362,27 @@ public sealed class ControlServer : IDisposable
 
         var (_, result) = await _target.CommandAsync(name, request["argument"]?.GetValue<string>() ?? string.Empty, _stopping);
         return new Delivered(result.Delivery ?? ControlTarget.Started, result.Text);
+    }
+
+    /// <summary>
+    /// Answers pending input for a request that goes on to follow the turn, and returns once the session no longer lists it: a follow ends where input is
+    /// pending, and must not end on the one just answered.
+    /// </summary>
+    private async Task<Delivered> AnswerForFollowAsync(JsonObject request)
+    {
+        if (request["id"]?.GetValue<string>() is not { } id || request["answer"] is not JsonObject answer)
+        {
+            throw new SessionException("answer needs an id and an answer.");
+        }
+
+        _target.Answer(id, answer);
+        var giveUp = DateTime.UtcNow + AnsweredSettles;
+        while (_target.Pending().Any(p => p.Id == id) && DateTime.UtcNow < giveUp)
+        {
+            await Task.Delay(10, _stopping);
+        }
+
+        return new Delivered(ControlTarget.Answered);
     }
 
     private async Task<JsonObject> HandleOtherAsync(string command, JsonObject request)
@@ -605,6 +629,7 @@ public sealed class ControlServer : IDisposable
                 {
                     "send" => () => SendForWaitAsync(request),
                     "command" => () => StartCommandAsync(request),
+                    "answer" => () => AnswerForFollowAsync(request),
                     _ => null,
                 };
                 Func<Task<Delivered>>? delivery = null;

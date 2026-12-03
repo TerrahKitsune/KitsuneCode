@@ -295,6 +295,17 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "answer", ["id"] = pendingId, ["answer"] = answer }, cancellationToken);
     }
 
+    /// <summary>
+    /// Answers pending input and follows the turn that carries on, on one connection that is attached before the answer is given: every event from the
+    /// <c>answered</c> one on goes to <paramref name="onLine"/>, until the turn ends, asks again or the timeout runs out. A refusal is a <see cref="SessionException"/>.
+    /// </summary>
+    public async Task<WaitOutcome?> AnswerAndFollowAsync(string sessionId, string pendingId, JsonObject answer, TimeSpan? timeout, Func<string, Task> onLine, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var request = new JsonObject { ["cmd"] = "answer", ["id"] = pendingId, ["answer"] = answer, ["events"] = true };
+        return await FollowAsync(sessionId, request, timeout, onLine, cancellationToken);
+    }
+
     /// <summary>Switches agent, model or effort (<see cref="ControlTarget.SwitchAgent"/> and so on) between turns; returns the new status.</summary>
     public async Task<SessionStatus> SwitchAsync(string sessionId, string what, string value, CancellationToken cancellationToken) =>
         (await CommandAsync(sessionId, what, value, cancellationToken)).Status;

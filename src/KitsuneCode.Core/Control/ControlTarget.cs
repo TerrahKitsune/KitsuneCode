@@ -35,6 +35,7 @@ public sealed class ControlTarget(
     public const string Queued = "queued";
     public const string Started = "started";
     public const string Cancelled = "cancelled";
+    public const string Answered = "answered";
     public const string NothingRunning = "idle";
 
     public const string SwitchAgent = "agent";

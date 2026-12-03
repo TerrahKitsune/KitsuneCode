@@ -93,6 +93,60 @@ public class FollowTests
     }
 
     [Fact]
+    public async Task Answer_with_events_gives_the_rest_of_the_turn_from_the_answered_event_to_done()
+    {
+        using var h = new SessionHarness();
+        var pending = new PendingInput();
+        h.Tools.Add(AskingTool(pending));
+        h.Provider.ToolCall("ask", "{}").Text("carried on");
+        using var live = new LiveSession(h, pending);
+        live.Controller.Execute(new SendMessage("go"));
+        await Wait.UntilAsync(() => live.Control.PendingAsync(live.Id, Timeout).Result.Count == 1, TestContext.Current.CancellationToken);
+
+        var heard = Heard.Start(onLine => live.Control.AnswerAndFollowAsync(live.Id, "p1", PendingAnswers.Permission("allow"), null, onLine, Timeout));
+        var outcome = await heard.Outcome.WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("finished", ExitCode.Ok, "carried on"), (outcome!.Outcome, outcome.ExitCode, outcome.Answer));
+        Assert.Equal("answered", heard.Types[0]);
+        Assert.Contains("tool_end", heard.Types);
+        Assert.Equal("done", heard.Types[^1]);
+    }
+
+    [Fact]
+    public async Task Answer_with_events_ends_with_exit_4_on_the_next_prompt_and_not_on_the_one_it_answered()
+    {
+        using var h = new SessionHarness();
+        var pending = new PendingInput();
+        h.Tools.Add(AskingTool(pending));
+        h.Provider.ToolCall("ask", "{}").ToolCall("ask", "{}").Text("done");
+        using var live = new LiveSession(h, pending);
+        live.Controller.Execute(new SendMessage("go"));
+        await Wait.UntilAsync(() => live.Control.PendingAsync(live.Id, Timeout).Result.Count == 1, TestContext.Current.CancellationToken);
+
+        var heard = Heard.Start(onLine => live.Control.AnswerAndFollowAsync(live.Id, "p1", PendingAnswers.Permission("allow"), null, onLine, Timeout));
+        var outcome = await heard.Outcome.WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("pending", ExitCode.InputPending), (outcome!.Outcome, outcome.ExitCode));
+        Assert.Equal("p2", Assert.Single(outcome.Pending).Id);
+        Assert.Contains("pending", heard.Types);
+        await live.Control.AnswerAsync(live.Id, "p2", PendingAnswers.Permission("allow"), Timeout);
+        await live.FinishRunAsync();
+    }
+
+    [Fact]
+    public async Task Answer_with_events_for_something_that_is_not_pending_is_refused_before_any_event()
+    {
+        using var h = new SessionHarness();
+        using var live = new LiveSession(h, new PendingInput());
+
+        var heard = Heard.Start(onLine => live.Control.AnswerAndFollowAsync(live.Id, "p9", PendingAnswers.Permission("allow"), null, onLine, Timeout));
+        var refusal = await Assert.ThrowsAsync<SessionException>(() => heard.Outcome.WaitAsync(Patience, TestContext.Current.CancellationToken));
+
+        Assert.Contains("p9", refusal.Message);
+        Assert.Empty(heard.Events);
+    }
+
+    [Fact]
     public async Task Until_done_ends_with_exit_5_when_the_timeout_runs_out()
     {
         using var h = new SessionHarness();
@@ -223,6 +277,8 @@ public class FollowTests
             ["command", id, "title", "X", "--wait"],
             ["command", id, "undo", "--events"],
             ["command", id, "compact", "--events", "--wait"],
+            ["answer", id, "p1", "allow", "--wait"],
+            ["answer", id, "p1", "allow", "--timeout", "5s"],
             ["events", id, "--timeout", "5s"],
             ["events", id, "--last", "3"],
             ["read", id, "--context", "--last", "3"],
@@ -427,6 +483,14 @@ public class FollowTests
         [new KitsuneCode.Core.Providers.TextChunk(text), new KitsuneCode.Core.Providers.CallFinished("stop", new KitsuneCode.Core.Providers.ProviderUsage(prompt, 0, 10, null, null, null))];
 
     /// <summary>A follow running in the background: the event lines it has heard, and its outcome once it ends.</summary>
+    /// <summary>A tool that asks for permission through <paramref name="pending"/> each time it is called.</summary>
+    private static AskTool AskingTool(PendingInput pending)
+    {
+        var prompt = pending.WrapPermission(null);
+        var request = new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool");
+        return new AskTool(ct => prompt.AskAsync(request, ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default));
+    }
+
     private sealed class Heard
     {
         private readonly ConcurrentQueue<string> _lines = new();
