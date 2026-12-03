@@ -34,7 +34,7 @@ internal sealed partial class ChatWindow
         new("/collapse", "collapse all blocks"),
         new("/copy", "copy the last answer"),
         new("/mcp", "MCP servers: connect, disconnect, tools, add, remove; /mcp reconnect <name>"),
-        new("/exit", "quit (Ctrl+C doesn't)"),
+        new("/exit", "quit (Ctrl+C doesn't); /quit does the same"),
     ];
 
     private const string Keys = "Keys: Enter sends · Shift+Enter new line · Ctrl+V or terminal paste · drop an image file to attach it · Tab / Shift+Tab next / previous agent · Ctrl+T moves into the transcript (Esc or Ctrl+T back) · " +
@@ -238,7 +238,7 @@ internal sealed partial class ChatWindow
                 case "/mcp":
                     Mcp(arg);
                     break;
-                case "/exit":
+                case "/exit" or "/quit":
                     Exit();
                     break;
                 case "/title":
