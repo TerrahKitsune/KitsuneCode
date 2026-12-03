@@ -221,7 +221,8 @@ kc events <id> [--from <message id> [--last N]] [--until-done [--timeout <durati
 
 Follows a live session's events as JSON lines, the same events `kc run` writes, until the session ends or you press
 Ctrl+C. Stopping the follow never stops the turn; that is `kc cancel`. The last line of a stream that ends because the
-session ended is a `closed` event.
+session ended is a `closed` event, and `kc events` then exits with 0. A stream that ends without one (the session's
+process was killed or crashed) is an error on standard error and exit code 1.
 
 | Option | Meaning |
 |---|---|

@@ -21,6 +21,71 @@ public class ControlClientTests
     public async Task A_refusal_carries_the_sessions_reason() =>
         Assert.Equal("no way", await RequestAnsweredWithAsync("""{"ok":false,"error":"no way"}"""));
 
+    [Fact]
+    public async Task A_stream_that_ends_with_a_closed_event_ended_as_it_should()
+    {
+        string[] events = ["""{"type":"notice","text":"hi"}""", """{"type":"closed","ts":"2026-01-01T00:00:00.000Z"}"""];
+
+        var (heard, refusal) = await FollowAnsweredWithAsync(events);
+
+        Assert.Equal(events, heard);
+        Assert.Null(refusal);
+    }
+
+    [Fact]
+    public async Task A_stream_that_ends_without_a_closed_event_is_reported_after_its_lines_are_handed_over()
+    {
+        string[] events = ["""{"type":"notice","text":"hi"}"""];
+
+        var (heard, refusal) = await FollowAnsweredWithAsync(events);
+
+        Assert.Equal(events, heard);
+        Assert.Contains("went away", refusal);
+    }
+
+    /// <summary>Serves an accepted follow with the given event lines on the pipe of a made-up session, then drops the connection.</summary>
+    private static async Task<(List<string> Heard, string? Refusal)> FollowAnsweredWithAsync(string[] events)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string id = "ses_clienttest" + Guid.NewGuid().ToString("N")[..8];
+        var server = new NamedPipeServerStream(ControlProtocol.PipeName(id), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var serving = Task.Run(
+            async () =>
+            {
+                await using (server)
+                {
+                    await server.WaitForConnectionAsync(token);
+                    using var reader = new StreamReader(server, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+                    await reader.ReadLineAsync(token);
+                    string sent = string.Concat(new[] { """{"ok":true,"events":true}""" }.Concat(events).Select(line => line + "\n"));
+                    await server.WriteAsync(Encoding.UTF8.GetBytes(sent), token);
+                    await server.FlushAsync(token);
+                }
+            },
+            token);
+        var heard = new List<string>();
+        string? refusal = null;
+        try
+        {
+            await ControlClient.FollowAsync(
+                id,
+                new JsonObject { ["cmd"] = "events" },
+                line =>
+                {
+                    heard.Add(line);
+                    return Task.CompletedTask;
+                },
+                token);
+        }
+        catch (SessionException e)
+        {
+            refusal = e.Message;
+        }
+
+        await serving;
+        return (heard, refusal);
+    }
+
     /// <summary>Serves one canned line on the pipe of a made-up session.</summary>
     private static async Task<string> RequestAnsweredWithAsync(string line)
     {

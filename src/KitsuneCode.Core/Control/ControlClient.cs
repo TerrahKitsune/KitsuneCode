@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Events;
 
 namespace KitsuneCode.Core.Control;
 
@@ -13,6 +14,9 @@ public static class ControlClient
     public static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
+
+    // Every event line starts with its type.
+    private static readonly string ClosedEvent = "{\"type\":\"" + EventType.Closed.Wire() + "\"";
 
     /// <summary>
     /// Sends one request and returns the reply; a refusal is a <see cref="SessionException"/>. The reply has <paramref name="replyTimeout"/>
@@ -59,7 +63,7 @@ public static class ControlClient
     /// <summary>
     /// Sends a request that is answered with a stream of events (<c>events</c>, or <c>send</c> and <c>command</c> with <c>events</c>), hands each event line to
     /// <paramref name="onLine"/> and returns the outcome the session closes the stream with, or null when the stream ended without one (a plain follow). A refusal is
-    /// a <see cref="SessionException"/> before any line.
+    /// a <see cref="SessionException"/> before any line, and so is a stream that ends with neither an outcome nor a closed event.
     /// </summary>
     public static async Task<JsonObject?> FollowAsync(string sessionId, JsonObject request, Func<string, Task> onLine, CancellationToken cancellationToken)
     {
@@ -67,6 +71,7 @@ public static class ControlClient
         using var reader = ControlProtocol.Reader(pipe);
         await SendOnlyAsync(pipe, request, cancellationToken);
         await ReadReplyAsync(reader, cancellationToken);
+        bool closed = false;
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
         {
             // An event always starts with its type; the outcome is the one line that starts with ok.
@@ -75,7 +80,14 @@ public static class ControlClient
                 return JsonNode.Parse(line) as JsonObject;
             }
 
+            closed = line.StartsWith(ClosedEvent, StringComparison.Ordinal);
             await onLine(line);
+        }
+
+        // A session that stops hosting says so with its last event. Without it the process was killed or crashed.
+        if (!closed)
+        {
+            throw new SessionException($"The process of session {sessionId} went away: the stream ended without a closed event.");
         }
 
         return null;

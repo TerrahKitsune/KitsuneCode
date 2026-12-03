@@ -328,7 +328,7 @@ internal static class Help
 
             Follow a live session's events as JSON lines, the same events kc run writes, until the session ends (the
             last line is then a closed event) or you press Ctrl+C. Stopping the follow does not stop the turn: that is
-            kc cancel.
+            kc cancel. A stream that ends without a closed event (the session's process was killed) is exit code 1.
 
               --from <id>      first the events after that message, as kc read --from gives them (with its reset), then
                                the live ones on the same connection, with nothing lost or repeated between
