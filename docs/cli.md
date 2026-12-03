@@ -241,7 +241,7 @@ sub-agent's, `subagentId`, then `eventId` and `ts`.
 |---|---|---|
 | `session` | `id`, `agent`, `model`, `resumed` | The session; first line of a run and of `kc read` |
 | `user` | `text`, `images`, `synthetic`, `source` | A user message as stored: a prompt, a queued message that joined the turn, or one `kc` wrote itself (`source`: `compaction`, `output limit`, `stop hook`, `working folder`) |
-| `reasoning`, `text` | `text` | The model's reasoning or answer. Live it arrives a little at a time; in `kc read` each part is one event |
+| `reasoning`, `text` | `text` | The model's reasoning or answer. Live it arrives a little at a time, as several events with the same `messageId` whose `text` a client appends: the first piece at once, then what came in during each 100 ms as one event. In `kc read` each part is one event |
 | `tool_start` | `callId`, `tool`, `input` | A tool call begins |
 | `tool_end` | `callId`, `tool`, `status`, `output`, `truncated`, `ms`, `images` | Its result |
 | `compaction` | `trigger`, `summary`, `keepFromSeq`, `promptSeq` | After it the model sees the summary and the messages from `keepFromSeq` on |
