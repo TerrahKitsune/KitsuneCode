@@ -8,28 +8,35 @@ namespace KitsuneCode.Core.Control;
 /// </summary>
 public sealed class EventBroadcaster(IRunEventSink inner) : IRunEventSink
 {
-    private readonly List<Action<RunEvent>> _subscribers = [];
+    private readonly List<Action<SessionEvent>> _subscribers = [];
+    private readonly Lock _emitting = new();
+    private long _lastEventId;
 
-    public void Emit(RunEvent e)
+    public void Emit(SessionEvent e)
     {
-        inner.Emit(e);
-        Action<RunEvent>[] subscribers;
-        lock (_subscribers)
+        // Numbering and delivery are one step, so every follower hears the events in the order of their ids.
+        lock (_emitting)
         {
-            subscribers = [.. _subscribers];
-        }
-
-        foreach (var subscriber in subscribers)
-        {
-            try
+            e = e with { EventId = ++_lastEventId };
+            inner.Emit(e);
+            Action<SessionEvent>[] subscribers;
+            lock (_subscribers)
             {
-                subscriber(e);
+                subscribers = [.. _subscribers];
             }
-            catch (Exception) { }
+
+            foreach (var subscriber in subscribers)
+            {
+                try
+                {
+                    subscriber(e);
+                }
+                catch (Exception) { }
+            }
         }
     }
 
-    public IDisposable Subscribe(Action<RunEvent> subscriber)
+    public IDisposable Subscribe(Action<SessionEvent> subscriber)
     {
         lock (_subscribers)
         {
@@ -39,7 +46,7 @@ public sealed class EventBroadcaster(IRunEventSink inner) : IRunEventSink
         return new Subscription(this, subscriber);
     }
 
-    private sealed class Subscription(EventBroadcaster owner, Action<RunEvent> subscriber) : IDisposable
+    private sealed class Subscription(EventBroadcaster owner, Action<SessionEvent> subscriber) : IDisposable
     {
         public void Dispose()
         {

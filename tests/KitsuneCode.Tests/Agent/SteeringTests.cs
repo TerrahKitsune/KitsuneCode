@@ -180,7 +180,7 @@ public class SteeringTests
     {
         private bool _done;
 
-        public void Emit(RunEvent e)
+        public void Emit(SessionEvent e)
         {
             if (e is TextDelta && !_done)
             {

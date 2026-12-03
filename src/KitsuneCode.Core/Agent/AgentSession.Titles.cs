@@ -25,6 +25,7 @@ public sealed partial class AgentSession
     {
         Info.Title = title;
         _services.Store.UpdateSession(Info);
+        RaiseChanged();
     }
 
     private static string Clip(string text) => text.Length <= TitleClip ? text : text[..TitleClip];
@@ -99,6 +100,7 @@ public sealed partial class AgentSession
 
             Info.Title = title;
             _services.Store.UpdateSession(Info);
+            RaiseChanged();
             Log.Write($"generated title: {title}");
         }
         catch (Exception e)

@@ -50,7 +50,7 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
     }
 
     /// <summary>Applies one live event. Returns false for events that don't change blocks.</summary>
-    public bool Apply(RunEvent e)
+    public bool Apply(SessionEvent e)
     {
         switch (e)
         {

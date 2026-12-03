@@ -92,6 +92,9 @@ public sealed partial class McpServers : IAsyncDisposable
     /// <summary>Where the session's notices go: a server whose tool definitions changed.</summary>
     public Action<string>? Notice { get; set; }
 
+    /// <summary>Called when what the servers offer or their state changed: a connection, a drop, a removal, new tool definitions. May be called on any thread.</summary>
+    public Action? Changed { get; set; }
+
     /// <summary>
     /// The tools of every server, whatever its state: a server that is down offers the tools it reported last (live or cached), and a
     /// call finds out what it can do. Only a server that has never reported any tools offers none.
@@ -203,6 +206,7 @@ public sealed partial class McpServers : IAsyncDisposable
                 _servers = _servers.Where(s => s.Key != gone.Name).ToDictionary();
                 await gone.DisposeClientAsync();
                 log.Write($"mcp {gone.Name}: removed");
+                Changed?.Invoke();
             }
             foreach (var (name, settings) in config.Servers)
             {
@@ -450,8 +454,10 @@ public sealed partial class McpServers : IAsyncDisposable
 
     private void Add(Server server)
     {
+        server.Changed = () => Changed?.Invoke();
         _servers = new Dictionary<string, Server>(_servers) { [server.Name] = server };
         LoadCache(server);
+        Changed?.Invoke();
     }
 
     private async Task ConnectAsync(Server server, CancellationToken cancellationToken)
@@ -569,6 +575,8 @@ public sealed partial class McpServers : IAsyncDisposable
             {
                 Notice?.Invoke($"{server.Name}: tool definitions changed; the prompt cache starts over");
             }
+
+            Changed?.Invoke();
         }
         server.ToolsFromCache = fromCache;
     }
@@ -645,6 +653,8 @@ public sealed partial class McpServers : IAsyncDisposable
 
     private sealed class Server(string name, McpServerConfig config)
     {
+        private McpServerState _state;
+
         public string Name { get; } = name;
 
         /// <summary>The name in tool names: <see cref="Name"/> with what a model API does not take replaced by <c>_</c>.</summary>
@@ -652,7 +662,28 @@ public sealed partial class McpServers : IAsyncDisposable
 
         /// <summary>Replaced when <c>mcp.json</c> changes; <c>disabledTools</c> is read from it at every call.</summary>
         public McpServerConfig Config { get; set; } = config;
-        public McpServerState State { get; set; }
+
+        public McpServerState State
+        {
+            get
+            {
+                return _state;
+            }
+
+            set
+            {
+                if (_state == value)
+                {
+                    return;
+                }
+
+                _state = value;
+                Changed?.Invoke();
+            }
+        }
+
+        /// <summary>Called when <see cref="State"/> changes; set by the owner.</summary>
+        public Action? Changed { get; set; }
         public string? Error { get; set; }
         public McpClient? Client { get; set; }
 

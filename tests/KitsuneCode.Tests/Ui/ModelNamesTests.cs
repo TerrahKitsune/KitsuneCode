@@ -105,5 +105,5 @@ public class ModelNamesTests
     }
 
     private static KitsuneCode.Core.Control.SessionStatus Status() =>
-        new("ses_1", "C:/work", "a title", "build", "llama/local", "low", true, 42, "idle", 1000, 131072, 3, 0, DateTimeOffset.UtcNow);
+        new("ses_1", "C:/work", "a title", "build", "llama/local", "low", true, 42, "idle", 1000, 131072, 3, 0, null, 0, DateTimeOffset.UtcNow);
 }

@@ -15,6 +15,7 @@ and its options. `kc --version` prints the version.
 | [`kc providers`](#kc-providers), [`kc models`](#kc-models) | List providers; turn models on and off |
 | [`kc status`](#kc-status), [`kc read`](#kc-read), [`kc stats`](#kc-stats), [`kc events`](#kc-events) | Look at a session |
 | [`kc send`](#kc-send), [`kc wait`](#kc-wait) | Talk to a live session and wait for it |
+| [`kc mcp`](#kc-mcp), [`kc queue`](#kc-queue), [`kc unqueue`](#kc-unqueue) | A live session's MCP servers and queued messages |
 | [`kc pending`](#kc-pending), [`kc answer`](#kc-answer) | See and answer what a session waits for |
 | [`kc agent`](#kc-agent-kc-model-kc-effort), `kc model`, `kc effort` | Switch a live session's agent, model or reasoning level |
 | [`kc command`](#kc-command) | Run a console command (`title`, `undo`, `compact` and more) of a live session |
@@ -40,8 +41,8 @@ and its options. `kc --version` prints the version.
 | 1 | A failure, a session that is not live, or a refused request |
 | 2 | A usage error, or a session that is open in another `kc` |
 | 3 | A run limit was reached |
-| 4 | `kc wait` and `kc send --wait`: the session is waiting for input |
-| 5 | `kc wait` and `kc send --wait`: the `--timeout` ran out |
+| 4 | `kc wait`, `kc send --wait`, `kc events --until-done` and the like: the session is waiting for input |
+| 5 | The same: the `--timeout` ran out |
 | 6 | The context is full and compaction cannot make room |
 | 130 | The turn was cancelled |
 
@@ -69,7 +70,7 @@ kc run --cli-interactive [--idle-timeout 30m] [options] [< first-prompt.txt]
 ```
 
 Runs one turn without the window. The prompt comes on standard input. Standard output is JSON lines, one event
-per line: `session` first (with the id), then `reasoning`, `text`, `tool_start`, `tool_end`, `usage`, `compaction`
+per line: `session` first (with the id), then `user`, `reasoning`, `text`, `tool_start`, `tool_end`, `usage`, `compaction`
 and `error` as they happen, and `done` last with the finish reason and totals. Diagnostics go to standard error.
 The session is saved as it goes, so a killed run leaves its record.
 
@@ -135,11 +136,12 @@ sessions of one folder at another, for a project that was moved or renamed.
 ## kc export
 
 ```
-kc export <id> [--out file.json]
+kc export <id> [--text] [--out file]
 ```
 
 Writes one session as JSON, to standard output or to the file after `--out`. The format is described in
-[export-format.md](export-format.md).
+[export-format.md](export-format.md). With `--text` it writes the transcript as plain text instead, for a person to read:
+each message with its text, and one line per tool call with the first lines of its output.
 
 ## kc compact
 
@@ -182,11 +184,26 @@ is live and reads the store otherwise.
 ## kc read
 
 ```
-kc read <id> [--last N] [--subagents] [--json]
+kc read <id> [--last N | --from <message id> [--last N] | --context] [--subagents] [--json]
 ```
 
-Prints the transcript from the store. `--last N` gives only the last N messages, and `--subagents` includes the
-runs of the session's sub-agents.
+Prints the stored history as events, one JSON object per line, in the format described under [Events](#events). The
+first line is the `session` line (the session's last agent and model), then each message gives its `user` event, or its
+`reasoning`, `text`, `tool_start`, `tool_end` or `compaction` events. A message's text comes as one event per part
+and no line has an `eventId`. It reads the store, so it also works for a session that is not live. `--last N` gives
+only the last N messages, and `--subagents` includes the runs of the session's sub-agents, their events marked with a
+`subagentId`. `--json` is accepted and changes nothing. For a transcript to read, use [`kc export --text`](#kc-export).
+
+`--from <message id>` gives only the events after that message, for a client that has everything up to it and wants
+the rest (there is no `session` line then, and `--subagents` is not allowed). When the message is no longer in the
+session (an `undo` or a `clear` took it away), or when `--last N` is given and more than N messages came after it, the
+first line is a [`reset`](#events) event: drop what you have, and take what follows as the history, which after a
+`clear` may be nothing. Without a `reset` the lines continue directly from the message.
+
+`--context` prints what the model sees instead of the history, in the same format: after a compaction its
+`compaction` event (with the summary) first, then the messages it kept and everything since, with no compacted-away
+messages; without a compaction the whole session. It takes no other option. It reads the store, so it answers for a
+session that is not live too.
 
 ## kc stats
 
@@ -199,16 +216,53 @@ Totals of a session: turns, steps, finish reasons, tool calls, tokens, compactio
 ## kc events
 
 ```
-kc events <id>
+kc events <id> [--from <message id> [--last N]] [--until-done [--timeout <duration>]]
 ```
 
 Follows a live session's events as JSON lines, the same events `kc run` writes, until the session ends or you press
-Ctrl+C.
+Ctrl+C. Stopping the follow never stops the turn; that is `kc cancel`. The last line of a stream that ends because the
+session ended is a `closed` event.
+
+| Option | Meaning |
+|---|---|
+| `--from <message id>` | Start with the events after that message, as `kc read --from` gives them, all at once, then go on with the live ones on the same connection, with nothing lost or repeated between. A reply being written at that moment is in the first part as it stands, and the rest of its text follows as events |
+| `--last N` | With `--from`: never more than the last N messages; see `kc read` for the `reset` |
+| `--until-done` | End where `kc wait` ends, with its exit codes: when the turn ends (its `done` event is the last line), when the session waits for input, or after `--timeout`; at once on an idle session |
+| `--timeout <duration>` | With `--until-done`: give up after this long. The session carries on |
+
+### Events
+
+Every line that `kc run`, `kc events` and `kc read` print is one JSON object. `type` is always first, then the fields
+of the event's own kind, then (for an event of a stored message) `messageId`, `seq`, `agent`, `model` and, for a
+sub-agent's, `subagentId`, then `eventId` and `ts`.
+
+| `type` | Fields of its own | Meaning |
+|---|---|---|
+| `session` | `id`, `agent`, `model`, `resumed` | The session; first line of a run and of `kc read` |
+| `user` | `text`, `images`, `synthetic`, `source` | A user message as stored: a prompt, a queued message that joined the turn, or one `kc` wrote itself (`source`: `compaction`, `output limit`, `stop hook`, `working folder`) |
+| `reasoning`, `text` | `text` | The model's reasoning or answer. Live it arrives a little at a time; in `kc read` each part is one event |
+| `tool_start` | `callId`, `tool`, `input` | A tool call begins |
+| `tool_end` | `callId`, `tool`, `status`, `output`, `truncated`, `ms`, `images` | Its result |
+| `compaction` | `trigger`, `summary`, `keepFromSeq`, `promptSeq` | After it the model sees the summary and the messages from `keepFromSeq` on |
+| `queued_sent` | `text` | A message sent during a turn joined the conversation |
+| `usage` | `prompt`, `cached`, `output`, `reasoning`, `finish`, `ms`, `cacheWrite`, `firstTokenMs`, `timings`, `purpose`, `model` | One model call; live only |
+| `limit`, `error`, `subagent`, `notice` | | A run limit hit, a problem, a sub-agent's progress, something to show; live only |
+| `done` | `finish`, `exit`, `totals` | The turn ended; live only |
+| `command` | `name`, `argument`, `result`, `lastSeq` | A console command was carried out (`undo`, `clear`, `title`, `compact`, a skill, ...), from the window or over the pipe; live only. `lastSeq` is the `seq` of the session's last stored message once the command is done, 0 for a session with none: drop every entry of the chat log above it, so an `undo` takes back its turn and a `clear` everything |
+| `state` | `status` | The status object (as `kc status --json` returns it, with `lastMessageId` and `lastSeq`) whenever the agent, model, reasoning effort, title, folder or the tools on offer change, and when the session goes between idle, running and waiting for input; live only |
+| `pending` | `id`, `kind`, `since`, `details` | The session started waiting for an answer (the item `kc pending` lists); live only |
+| `answered` | `id` | That input was answered, or dropped with its run; live only |
+| `closed` | | The last line of every stream: this process no longer hosts the session (it exited, or the window opened another one); live only. A stream that ends without it broke |
+| `reset` | | The first line of a catch-up (`kc read --from`, `kc events --from`) that does not join onto what the client has: drop everything and take what follows as the history. It has no `eventId` |
+
+An event with a `messageId` is part of the stored conversation and is in `kc read`; an event without one is live only.
+`messageId` is the message's id and `seq` its place in the session. `eventId` counts the events of the live stream of one
+process up by one, so a gap means events were lost; it is absent in `kc read`. `ts` is the UTC time of the event.
 
 ## kc send
 
 ```
-kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]
+kc send <id> [text] [--image <file>]... [--wait [--timeout 10m] [--quiet] | --events [--timeout 10m]] [--json]
 ```
 
 Sends a message to a live session. While a turn runs it is steering, picked up in that turn; otherwise it starts a
@@ -216,10 +270,12 @@ turn. Without `text` the message is read from standard input, and everything aft
 
 | Option | Meaning |
 |---|---|
+| `--image <file>` | Attach an image file (png, jpg, gif or webp), as an image attached in the window is; repeat for several. The file is copied into the session's log folder and the `user` event carries the reference. A model that can't see images refuses the message, and so does a file that is not an image |
 | `--wait` | Wait until the turn ends or the session asks for input, as `kc wait` does |
 | `--timeout <duration>` | With `--wait`: give up after this long. The session carries on |
 | `--quiet` | With `--wait`: print nothing, only the exit code |
 | `--json` | With `--wait`: print the `done` event, not the answer |
+| `--events` | Print the events of the turn that takes the message as JSON lines, from the `user` event to `done`, instead of the answer. One connection, attached before the message is delivered, so nothing is missed. It excludes `--wait` and `--quiet`; `--timeout` applies; the exit code is `kc wait`'s. A refusal goes to standard error with exit 1 before any event |
 
 ## kc wait
 
@@ -267,7 +323,7 @@ between turns: they are refused while a turn runs.
 ## kc command
 
 ```
-kc command <id> <command> [argument] [--json]
+kc command <id> <command> [argument] [--wait [--timeout 10m] [--quiet] | --events [--timeout 10m]] [--json]
 ```
 
 Runs a console command of a live session, as the slash command does in the window, with one difference: a command
@@ -294,7 +350,10 @@ The others are refused and change nothing: wait for the turn with `kc wait`, or 
 again. A command that reaches a window while a dialog is open (a prompt, a picker, a confirmation) is refused too.
 
 `compact`, `continue` and a skill reply once the run has started; `kc wait` gives the outcome. A compaction finishes
-as `compacted`, or as `nothing` when there was nothing to summarize.
+as `compacted`, or as `nothing` when there was nothing to summarize. With `--wait` the command waits for the run itself,
+as `kc send --wait` does (`--timeout` and `--quiet` apply), and with `--events` it prints the run's events as JSON
+lines until its `done`, as `kc send --events` does. Both are for these commands only: on any other built-in command they are a usage
+error (exit 2), and a name that is no skill of the agent is refused (exit 1); nothing is done.
 Without `--json` the result text is printed. With it the output has the session's `status`, the `result` text and,
 for `undo`, `undone` with the `prompt` that was taken back and the `changedFiles` of its turn. A refused command
 exits with 1.
@@ -306,6 +365,35 @@ a model cannot change its own session through its shell tool.
 kc command ses_01ab title "Fix the login bug"
 kc command ses_01ab undo --json
 ```
+
+## kc mcp
+
+```
+kc mcp <id> [--json]
+```
+
+The MCP servers of a live session, one line each: name, transport (`stdio` or `http`), state, number of tools and the
+error of a failed server. The state is the running session's and is not stored, so a session that is not live is
+refused. With `--json`: `{"id", "servers": [{"name", "transport", "state", "toolCount", "error", "toolsFromCache"}]}`,
+where `state` is the state's name in lower camel case. To reconnect a server use `kc command <id> mcp reconnect <server>`.
+
+## kc queue
+
+```
+kc queue <id> [--json]
+```
+
+The messages waiting for the running turn to take them as steering, oldest first, each with an id (`q1`, `q2`, ...)
+that `kc unqueue` takes. Empty between turns. With `--json`: `{"id", "queued": [{"id", "text", "images"}]}`.
+
+## kc unqueue
+
+```
+kc unqueue <id> <queued id> [--json]
+```
+
+Takes a message back out of the queue and prints it. A message the turn has taken already is no longer queued: the
+command then fails with exit 1 and changes nothing.
 
 ## kc cancel
 

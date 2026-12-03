@@ -70,5 +70,5 @@ Times are UTC ISO 8601 with milliseconds. Fields whose value is unknown are `nul
   every model; which of it was sent back depends on the model's `preserveReasoning` and is not repeated here.
 - `messages` is the session's own conversation. The `subagent` tool's runs are in `subagentMessages`, each message marked
   with `info.subagentId`: the tool call's id (`callId` of the `subagent` call in `messages`), plus `#<task number>` when the
-  call ran several tasks. Their usage rows have purpose `subagent`. `kc read --json --subagents` has the same field (empty
+  call ran several tasks. Their usage rows have purpose `subagent`. `kc read --subagents` has the same field, as `subagentId` on its events (absent
   without `--subagents`).

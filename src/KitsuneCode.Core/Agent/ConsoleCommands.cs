@@ -1,11 +1,13 @@
 using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Events;
 
 namespace KitsuneCode.Core.Agent;
 
 /// <summary>
 /// The console commands of one session (<c>/title</c>, <c>/undo</c>, <c>/compact</c> and the like), the logic once: the window's
 /// slash commands and the control pipe both call it, and a front end only carries a command out (confirms, shows, redraws).
-/// A command never asks; the rules for a turn in progress are enforced here.
+/// A command never asks; the rules for a turn in progress are enforced here. Every command carried out is reported to the session's followers
+/// as a <see cref="CommandRan"/> event, so a front end that runs one gets it on the stream without doing anything.
 /// </summary>
 /// <param name="session">The session the commands act on.</param>
 /// <param name="running">Whether a turn is running.</param>
@@ -28,6 +30,12 @@ public sealed class ConsoleCommands(
 
     /// <summary>The name a command is looked up by: without a leading slash, in lower case.</summary>
     public static string Canonical(string name) => name.Trim().TrimStart('/').ToLowerInvariant();
+
+    /// <summary>Whether <paramref name="name"/> is one of the built-in commands rather than a skill.</summary>
+    public static bool IsBuiltIn(string name) => Canonical(name) is "title" or "undo" or "continue" or "clear" or "compact" or "cd" or "agent" or "model" or "effort" or "mcp";
+
+    /// <summary>Whether a built-in command starts a run (<c>compact</c>, <c>continue</c>); a skill does too, which only the session knows.</summary>
+    public static bool StartsRun(string name) => Canonical(name) is "compact" or "continue";
 
     /// <summary>
     /// Runs a command by name: a built-in one, else the agent's skill of that name. A refusal (an unknown name, a missing argument, a turn in
@@ -68,7 +76,7 @@ public sealed class ConsoleCommands(
     {
         title = Required("title", title, "the new title");
         session.Rename(title);
-        return new CommandResult($"Renamed the session to \"{title}\".");
+        return Report("title", title, new CommandResult($"Renamed the session to \"{title}\"."));
     }
 
     public CommandResult Undo()
@@ -76,10 +84,10 @@ public sealed class ConsoleCommands(
         RefuseWhileRunning();
         if (session.UndoLastTurn() is not { } undone)
         {
-            return new CommandResult("Nothing to undo.");
+            return Report("undo", string.Empty, new CommandResult("Nothing to undo."));
         }
 
-        return new CommandResult($"Undid the last turn. File changes are not reverted.{undone.ChangedFilesNote}", undone);
+        return Report("undo", string.Empty, new CommandResult($"Undid the last turn. File changes are not reverted.{undone.ChangedFilesNote}", undone));
     }
 
     public CommandResult Clear()
@@ -87,13 +95,16 @@ public sealed class ConsoleCommands(
         RefuseWhileRunning();
         session.Clear();
 
+        // Reported before the hooks, which may add messages: the cut is never hidden behind what follows it.
+        var cleared = Report("clear", string.Empty, new CommandResult("Cleared the session."));
+
         // The hooks start before anyone can start a run, so that run finds them pending and waits for them.
         _ = session.StartAsync("clear", CancellationToken.None).ContinueWith(
             hooks => session.Notify($"SessionStart hooks failed: {hooks.Exception!.GetBaseException().Message}"),
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted,
             TaskScheduler.Default);
-        return new CommandResult("Cleared the session.");
+        return cleared;
     }
 
     /// <summary>Moves the session to <paramref name="folder"/>; without one, tells the current folder (which works during a turn).</summary>
@@ -101,43 +112,43 @@ public sealed class ConsoleCommands(
     {
         if (folder.Length == 0)
         {
-            return new CommandResult($"Working folder: {session.WorkingFolder}");
+            return Report("cd", folder, new CommandResult($"Working folder: {session.WorkingFolder}"));
         }
 
         RefuseWhileRunning();
         string old = session.WorkingFolder;
         session.ChangeFolder(folder);
-        return session.WorkingFolder == old
+        return Report("cd", folder, session.WorkingFolder == old
             ? new CommandResult($"Already in {old}.")
-            : new CommandResult($"Working folder: {session.WorkingFolder} (was {old}). The session moved with it; the model is told.");
+            : new CommandResult($"Working folder: {session.WorkingFolder} (was {old}). The session moved with it; the model is told."));
     }
 
     public CommandResult SwitchAgent(string name)
     {
         RefuseWhileRunning();
         session.SwitchAgent(name);
-        return new CommandResult($"Agent: {session.Agent.Name}. From the next call on, its system prompt and tools apply.");
+        return Report("agent", name, new CommandResult($"Agent: {session.Agent.Name}. From the next call on, its system prompt and tools apply."));
     }
 
     public CommandResult SwitchModel(string name)
     {
         RefuseWhileRunning();
         session.SwitchModel(name);
-        return new CommandResult(ModelSummary(session));
+        return Report("model", name, new CommandResult(ModelSummary(session)));
     }
 
     public CommandResult SetEffort(string level)
     {
         RefuseWhileRunning();
         session.SetReasoningEffort(level);
-        return new CommandResult($"Reasoning effort: {level}.");
+        return Report("effort", level, new CommandResult($"Reasoning effort: {level}."));
     }
 
     public CommandResult Compact()
     {
         RefuseWhileRunning();
         StartRun(new CompactNow());
-        return new CommandResult("Compacting the session. kc wait gives the outcome.");
+        return Report("compact", string.Empty, new CommandResult("Compacting the session. kc wait gives the outcome.", Delivery: ControlTarget.Started));
     }
 
     public CommandResult Continue()
@@ -146,7 +157,7 @@ public sealed class ConsoleCommands(
         RequireFolder();
         SessionController.EnsureCanContinue(session);
         StartRun(new ContinueRun());
-        return new CommandResult("Continuing the turn that stopped. kc wait gives the outcome.");
+        return Report("continue", string.Empty, new CommandResult("Continuing the turn that stopped. kc wait gives the outcome.", Delivery: ControlTarget.Started));
     }
 
     /// <summary>
@@ -165,11 +176,11 @@ public sealed class ConsoleCommands(
         if (action == "disconnect")
         {
             await session.Mcp.DisconnectAsync(server, cancellationToken);
-            return new CommandResult($"{server} is disconnected for this session: its tools stay offered, and a call to one says it is offline.");
+            return Report("mcp", $"{action} {server}", new CommandResult($"{server} is disconnected for this session: its tools stay offered, and a call to one says it is offline."));
         }
 
         var status = await session.Mcp.ReconnectAsync(server, session.Agent.Config, cancellationToken);
-        return new CommandResult($"{status.Name}: {status.State}{(status.Error is null ? $", {status.ToolCount} tools" : $" ({status.Error})")}");
+        return Report("mcp", $"{action} {server}", new CommandResult($"{status.Name}: {status.State}{(status.Error is null ? $", {status.ToolCount} tools" : $" ({status.Error})")}"));
     }
 
     /// <summary>A skill is a message: its instructions, then <paramref name="argument"/>, steering a running turn as a sent message does.</summary>
@@ -182,9 +193,10 @@ public sealed class ConsoleCommands(
 
         RequireFolder();
         string sent = await send(argument.Length == 0 ? skill.Body : skill.Body + "\n\n" + argument, cancellationToken);
-        return new CommandResult(sent == ControlTarget.Queued
+        string text = sent == ControlTarget.Queued
             ? $"Queued skill {skill.Name}: it joins the running turn at the next step."
-            : $"Started a turn with skill {skill.Name}. kc wait gives the outcome.");
+            : $"Started a turn with skill {skill.Name}. kc wait gives the outcome.";
+        return Report(skill.Name, argument, new CommandResult(text, Delivery: sent));
     }
 
     private static string Required(string command, string value, string what) =>
@@ -214,5 +226,11 @@ public sealed class ConsoleCommands(
         }
 
         startRun(run);
+    }
+
+    private CommandResult Report(string name, string argument, CommandResult result)
+    {
+        session.Emit(new CommandRan(name, argument, result.Text, session.LastSeq));
+        return result;
     }
 }

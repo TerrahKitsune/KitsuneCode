@@ -148,7 +148,8 @@ internal static class RunCommand
                 cancel.Cancel();
                 return Task.FromResult(ControlTarget.Cancelled);
             },
-            exitsOnCancel: true);
+            exitsOnCancel: true,
+            sendWithImages: (text, images, _) => session.TryQueueMessage(text, images) ? Task.FromResult(ControlTarget.Queued) : throw new SessionException("The run is past its last step and can't take the message."));
         try
         {
             return new ControlServer(session.Id, target, events);

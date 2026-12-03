@@ -17,7 +17,7 @@ public class UiSinkTests
         sink.Emit(new Notice("interrupted run"));
 
         app.Init(null);
-        var received = new List<RunEvent>();
+        var received = new List<SessionEvent>();
         sink.Target = received.Add;
         sink.Emit(new Notice("later"));
         app.AddTimeout(TimeSpan.FromMilliseconds(200), () =>

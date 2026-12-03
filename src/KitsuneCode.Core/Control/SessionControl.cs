@@ -2,7 +2,9 @@ using System.Text.Json.Nodes;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Export;
+using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Core.Control;
@@ -55,7 +57,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
             store.Release(sessionId, stale);
         }
 
-        return SessionStatus.FromStore(row, LastContextTokens(sessionId), live: false, SessionStatus.NotLive);
+        return SessionStatus.FromStore(row, LastContextTokens(sessionId), live: false, SessionStatus.NotLive, store.LastMessage(sessionId));
     }
 
     /// <summary>
@@ -81,6 +83,32 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
 
         int from = kept[0].Seq;
         return [.. messages.Where(m => m.Seq >= from)];
+    }
+
+    /// <summary>
+    /// What <see cref="Read"/> returns as events (<see cref="SessionReplay"/>): the session's line, then the events of its messages.
+    /// </summary>
+    public IReadOnlyList<SessionEvent> Replay(string sessionId, int? last, bool subagents = false)
+    {
+        var info = Known(sessionId);
+        var agentNames = store.AgentSnapshots(sessionId).ToDictionary(s => s.Hash, s => s.Name);
+        return [.. SessionReplay.Of(info, Read(sessionId, last, subagents), agentNames)];
+    }
+
+    /// <summary>The events after message <paramref name="from"/>, from the store (see <see cref="SessionReplay.Since"/>): what a client that has everything up to it is missing.</summary>
+    public IReadOnlyList<SessionEvent> ReplaySince(string sessionId, string from, int? last)
+    {
+        Known(sessionId);
+        var agentNames = store.AgentSnapshots(sessionId).ToDictionary(s => s.Hash, s => s.Name);
+        return [.. SessionReplay.Since(store.Messages(sessionId), from, last, agentNames)];
+    }
+
+    /// <summary>The events of what the model sees (<see cref="AgentSession.ContextOf"/>), from the store, so it answers for a session that is not open.</summary>
+    public IReadOnlyList<SessionEvent> ReplayContext(string sessionId)
+    {
+        var info = Known(sessionId);
+        var agentNames = store.AgentSnapshots(sessionId).ToDictionary(s => s.Hash, s => s.Name);
+        return [.. SessionReplay.ContextOf(info, store.Messages(sessionId), agentNames)];
     }
 
     /// <summary>The stored sessions of a folder (every folder when <paramref name="folder"/> is null), newest first, as the <c>--json</c> shape of <c>kc sessions</c>: <c>sessions</c> with id, folder, title, UTC times, last agent and model, message count, size and whether a kc has it open.</summary>
@@ -115,12 +143,39 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         return SessionExporter.Export(store, sessionId, last, subagents);
     }
 
-    /// <summary>Delivers a user message: <see cref="ControlTarget.Queued"/> for a running session, <see cref="ControlTarget.Started"/> for an idle one.</summary>
-    public async Task<string> SendAsync(string sessionId, string text, CancellationToken cancellationToken)
+    /// <summary>
+    /// Delivers a user message: <see cref="ControlTarget.Queued"/> for a running session, <see cref="ControlTarget.Started"/> for an idle one. <paramref name="images"/> are
+    /// image files (full paths) that go with it, as images attached in the window do; a model that can't see images refuses the message.
+    /// </summary>
+    public async Task<string> SendAsync(string sessionId, string text, CancellationToken cancellationToken, IReadOnlyList<string>? images = null)
     {
         RequireLive(sessionId);
-        var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "send", ["text"] = text }, cancellationToken);
+        var reply = await ControlClient.RequestAsync(sessionId, SendRequest(text, images), cancellationToken);
         return reply["result"]!.GetValue<string>();
+    }
+
+    /// <summary>The session's MCP servers: name, transport, state, tool count and error, from the live session (their state is not stored).</summary>
+    public async Task<IReadOnlyList<McpServerStatus>> McpServersAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "mcp" }, cancellationToken);
+        return [.. reply["servers"]!.AsArray().Select(s => McpServerJson.FromJson(s!.AsObject()))];
+    }
+
+    /// <summary>The messages waiting for the running turn, oldest first.</summary>
+    public async Task<IReadOnlyList<QueuedInfo>> QueuedAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "queue" }, cancellationToken);
+        return [.. reply["queued"]!.AsArray().Select(q => QueuedInfo.FromJson(q!.AsObject()))];
+    }
+
+    /// <summary>Takes a message back out of the queue and returns it; a <see cref="SessionException"/> when the turn has taken it already.</summary>
+    public async Task<QueuedInfo> UnqueueAsync(string sessionId, string queuedId, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var reply = await ControlClient.RequestAsync(sessionId, new JsonObject { ["cmd"] = "unqueue", ["id"] = queuedId }, cancellationToken);
+        return QueuedInfo.FromJson(reply["removed"]!.AsObject());
     }
 
     /// <summary>Cancels the running turn: <see cref="ControlTarget.Cancelled"/>, or <see cref="ControlTarget.NothingRunning"/>.</summary>
@@ -143,11 +198,67 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         return ControlClient.EventsAsync(sessionId, cancellationToken);
     }
 
-    /// <summary>Sends, then waits for the turn to end or the session to ask for input; see <see cref="WaitOutcome"/>.</summary>
-    public async Task<WaitOutcome> SendAndWaitAsync(string sessionId, string text, TimeSpan? timeout, CancellationToken cancellationToken)
+    /// <summary>
+    /// Follows the session's events as JSON lines, handed to <paramref name="onLine"/>, from <see cref="FollowOptions.From"/> on when given, until the
+    /// session closes its pipe. With <see cref="FollowOptions.UntilDone"/> it ends where <see cref="WaitAsync"/> ends and returns that outcome.
+    /// </summary>
+    public async Task<WaitOutcome?> FollowAsync(string sessionId, FollowOptions options, Func<string, Task> onLine, CancellationToken cancellationToken)
     {
         RequireLive(sessionId);
-        var request = new JsonObject { ["cmd"] = "send", ["text"] = text, ["wait"] = true };
+        var request = new JsonObject { ["cmd"] = "events" };
+        if (options.From is { } from)
+        {
+            request["from"] = from;
+        }
+
+        if (options.Last is { } last)
+        {
+            request["last"] = last;
+        }
+
+        if (options.UntilDone)
+        {
+            request["untilDone"] = true;
+        }
+
+        return await FollowAsync(sessionId, request, options.Timeout, onLine, cancellationToken);
+    }
+
+    /// <summary>Sends, with the events of the turn that takes the message handed to <paramref name="onLine"/> from its first to its <c>done</c>; the outcome is as <see cref="SendAndWaitAsync"/>'s.</summary>
+    public async Task<WaitOutcome?> SendAndFollowAsync(string sessionId, string text, TimeSpan? timeout, Func<string, Task> onLine, CancellationToken cancellationToken, IReadOnlyList<string>? images = null)
+    {
+        RequireLive(sessionId);
+        var request = SendRequest(text, images);
+        request["events"] = true;
+        return await FollowAsync(sessionId, request, timeout, onLine, cancellationToken);
+    }
+
+    /// <summary>Runs a command that starts a run (<c>compact</c>, <c>continue</c>, a skill) and waits for the run to end, as <see cref="SendAndWaitAsync"/> does.</summary>
+    public async Task<WaitOutcome> CommandAndWaitAsync(string sessionId, string name, string argument, TimeSpan? timeout, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        var request = new JsonObject { ["cmd"] = "command", ["name"] = name, ["argument"] = argument, ["wait"] = true };
+        if (timeout is { } t)
+        {
+            request["timeoutMs"] = t.TotalMilliseconds;
+        }
+
+        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, Timeout.InfiniteTimeSpan));
+    }
+
+    /// <summary>Runs a command that starts a run, with the events of the run handed to <paramref name="onLine"/> until its <c>done</c>.</summary>
+    public async Task<WaitOutcome?> CommandAndFollowAsync(string sessionId, string name, string argument, TimeSpan? timeout, Func<string, Task> onLine, CancellationToken cancellationToken)
+    {
+        RequireLive(sessionId);
+        return await FollowAsync(sessionId, new JsonObject { ["cmd"] = "command", ["name"] = name, ["argument"] = argument, ["events"] = true }, timeout, onLine, cancellationToken);
+    }
+
+    /// <summary>Sends, then waits for the turn to end or the session to ask for input; see <see cref="WaitOutcome"/>.</summary>
+    public async Task<WaitOutcome> SendAndWaitAsync(string sessionId, string text, TimeSpan? timeout, CancellationToken cancellationToken, IReadOnlyList<string>? images = null)
+    {
+        RequireLive(sessionId);
+        var request = SendRequest(text, images);
+        request["wait"] = true;
         if (timeout is { } t)
         {
             request["timeoutMs"] = t.TotalMilliseconds;
@@ -210,6 +321,28 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         await WaitUntilGoneAsync(sessionId, cancellationToken);
     }
 
+    private static JsonObject SendRequest(string text, IReadOnlyList<string>? images)
+    {
+        var request = new JsonObject { ["cmd"] = "send", ["text"] = text };
+        if (images is { Count: > 0 })
+        {
+            request["images"] = new JsonArray([.. images.Select(i => (JsonNode)JsonValue.Create(i)!)]);
+        }
+
+        return request;
+    }
+
+    private static async Task<WaitOutcome?> FollowAsync(string sessionId, JsonObject request, TimeSpan? timeout, Func<string, Task> onLine, CancellationToken cancellationToken)
+    {
+        if (timeout is { } t)
+        {
+            request["timeoutMs"] = t.TotalMilliseconds;
+        }
+
+        var outcome = await ControlClient.FollowAsync(sessionId, request, onLine, cancellationToken);
+        return outcome is null ? null : WaitOutcome.FromReply(outcome);
+    }
+
     private bool IsLive(string sessionId) => SessionLock.IsHeld(paths.SessionLogDir(sessionId));
 
     private SessionInfo Known(string sessionId) => store.GetSession(sessionId) ?? throw new UnknownSessionException(sessionId);
@@ -231,7 +364,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         }
         catch (SessionException)
         {
-            return SessionStatus.FromStore(row, LastContextTokens(row.Id), live: true, SessionStatus.Ending);
+            return SessionStatus.FromStore(row, LastContextTokens(row.Id), live: true, SessionStatus.Ending, store.LastMessage(row.Id));
         }
     }
 

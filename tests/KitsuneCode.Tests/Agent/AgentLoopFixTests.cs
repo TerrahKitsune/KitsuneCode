@@ -78,7 +78,7 @@ public class AgentLoopFixTests
     /// <summary>A sink that throws for one kind of event, like a front end that fails in the middle of a step.</summary>
     private sealed class ThrowingSink(IRunEventSink inner) : IRunEventSink
     {
-        public void Emit(RunEvent e)
+        public void Emit(SessionEvent e)
         {
             if (e is ToolStarted)
             {
@@ -92,7 +92,7 @@ public class AgentLoopFixTests
     /// <summary>A sink that fails whenever a tool call is reported finished, as a store that fails to save the result would.</summary>
     private sealed class FailingOnFinishSink(IRunEventSink inner) : IRunEventSink
     {
-        public void Emit(RunEvent e)
+        public void Emit(SessionEvent e)
         {
             if (e is ToolFinished)
             {

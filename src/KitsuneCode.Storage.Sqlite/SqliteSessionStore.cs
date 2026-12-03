@@ -298,6 +298,18 @@ public sealed class SqliteSessionStore : ISessionStore
         }
     }
 
+    public (string Id, int Seq)? LastMessage(string sessionId)
+    {
+        lock (_gate)
+        {
+            var last = Query(
+                "SELECT id, seq FROM messages WHERE session_id = $s AND subagent_id IS NULL ORDER BY seq DESC LIMIT 1",
+                r => (r.GetString(0), r.GetInt32(1)),
+                ("$s", sessionId));
+            return last.Count == 0 ? null : last[0];
+        }
+    }
+
     public IReadOnlyList<Message> Messages(string sessionId, bool subagents = false)
     {
         lock (_gate)

@@ -24,7 +24,7 @@ internal static class SessionCommands
           kc sessions move <id> <folder>
           kc projects
           kc projects move <old folder> <new folder>
-          kc export <id> [--out file.json]
+          kc export <id> [--text] [--out file]
           kc compact <id>
         """;
 
@@ -47,8 +47,7 @@ internal static class SessionCommands
                 ["sessions", "move", var id, var folder] => Move(paths, store, id, folder),
                 ["projects"] => ListProjects(store),
                 ["projects", "move", var from, var to] => MoveProject(paths, store, from, to),
-                ["export", var id] => Export(store, id, null),
-                ["export", var id, "--out", var file] => Export(store, id, file),
+                ["export", var id, .. var options] when ParseExport(options) is { } export => Export(store, id, export),
                 ["compact", var id] => await CompactAsync(paths, store, id),
                 _ => UsageError(),
             };
@@ -134,18 +133,52 @@ internal static class SessionCommands
         return ExitCode.Ok;
     }
 
-    private static int Export(ISessionStore store, string id, string? file)
+    /// <summary>The options after the id of <c>kc export</c>: <c>--text</c> and <c>--out &lt;file&gt;</c> in any order; null when there is anything else.</summary>
+    private static ExportOptions? ParseExport(string[] options)
     {
-        string json = SessionExporter.ExportText(store, id);
-        if (file is null)
+        bool text = false;
+        string? file = null;
+        for (int i = 0; i < options.Length; i++)
         {
-            using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
-            stdout.WriteLine(json);
+            if (options[i] == "--text" && !text)
+            {
+                text = true;
+            }
+            else if (options[i] == "--out" && file is null && i + 1 < options.Length)
+            {
+                file = options[++i];
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return new ExportOptions(text, file);
+    }
+
+    private static int Export(ISessionStore store, string id, ExportOptions options)
+    {
+        string document;
+        if (options.Text)
+        {
+            _ = store.GetSession(id) ?? throw new SessionException($"No session {id}.");
+            document = TranscriptText.Render(store.Messages(id, subagents: true));
         }
         else
         {
-            File.WriteAllText(file, json + "\n", new UTF8Encoding(false));
-            Console.Error.WriteLine($"Exported session {id} to {Path.GetFullPath(file)}.");
+            document = SessionExporter.ExportText(store, id) + "\n";
+        }
+
+        if (options.File is null)
+        {
+            using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+            stdout.Write(options.Text ? TerminalText.Clean(document) : document);
+        }
+        else
+        {
+            File.WriteAllText(options.File, document, new UTF8Encoding(false));
+            Console.Error.WriteLine($"Exported session {id} to {Path.GetFullPath(options.File)}.");
         }
         return ExitCode.Ok;
     }
@@ -156,7 +189,7 @@ internal static class SessionCommands
         var config = ConfigLoader.Load(paths);
         using var http = ProviderFactory.CreateHttpClient();
         var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
-        var sink = new JsonLinesSink(stdout, Console.Error);
+        var sink = new EventBroadcaster(new JsonLinesSink(stdout, Console.Error));
         var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer("decline"));
         using var cancel = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
@@ -188,4 +221,6 @@ internal static class SessionCommands
             await stdout.FlushAsync();
         }
     }
+
+    private sealed record ExportOptions(bool Text, string? File);
 }

@@ -4,9 +4,9 @@ namespace KitsuneCode.Tests.Agent;
 
 internal sealed class RecordingSink : IRunEventSink
 {
-    public List<RunEvent> Events { get; } = [];
+    public List<SessionEvent> Events { get; } = [];
 
-    public void Emit(RunEvent e)
+    public void Emit(SessionEvent e)
     {
         lock (Events)
         {

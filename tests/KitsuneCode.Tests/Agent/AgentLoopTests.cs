@@ -36,7 +36,7 @@ public class AgentLoopTests
         Assert.Equal(2, h.Provider.Requests[1].Messages.Count);
         Assert.Contains(h.Provider.Requests[0].Tools, t => t.Name == "echo");
         var kinds = h.Sink.Events.Select(e => e.GetType().Name).ToList();
-        Assert.Equal(["UsageReported", "ToolStarted", "ToolFinished", "TextDelta", "UsageReported", "RunDone"], kinds);
+        Assert.Equal(["UserMessage", "UsageReported", "ToolStarted", "ToolFinished", "TextDelta", "UsageReported", "RunDone"], kinds);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Tools;
 
 namespace KitsuneCode.Cli.Ui;
 
@@ -12,7 +13,8 @@ internal sealed partial class ChatWindow
         pending,
         (text, ct) => pending.Waiting is null ? OnUi(() => RemoteSend(session, text), ct) : Task.FromResult(QueueWhileAsking(session, text)),
         ct => pending.Waiting is null ? OnUi(() => RemoteCancel(session), ct) : Task.FromResult(CancelWhileAsking()),
-        (name, argument, ct) => RemoteCommand(session, pending, name, argument, ct));
+        (name, argument, ct) => RemoteCommand(session, pending, name, argument, ct),
+        sendWithImages: (text, images, ct) => pending.Waiting is null ? OnUi(() => RemoteSend(session, text, images: images), ct) : Task.FromResult(QueueWhileAsking(session, text, images)));
 
     private Task<string> OnUi(Func<string> action, CancellationToken cancellationToken)
     {
@@ -35,9 +37,9 @@ internal sealed partial class ChatWindow
 
     // While a dialog is open it runs its own loop, which doesn't serve calls from other threads, so these two (which the dialog
     // doesn't need the window for) act on the session directly; cancelling also closes the dialog.
-    private string QueueWhileAsking(AgentSession session, string text)
+    private string QueueWhileAsking(AgentSession session, string text, IReadOnlyList<ToolImage>? images = null)
     {
-        session.QueueMessage(text);
+        session.QueueMessage(text, images);
         return ControlTarget.Queued;
     }
 
@@ -48,7 +50,7 @@ internal sealed partial class ChatWindow
     }
 
     /// <summary>A message from outside: steering while a run is going, else a new turn, drawn like a typed one.</summary>
-    private string RemoteSend(AgentSession session, string text, bool fromInputBox = false)
+    private string RemoteSend(AgentSession session, string text, bool fromInputBox = false, IReadOnlyList<ToolImage>? images = null)
     {
         EnsureOpen(session);
         if (session.FolderMissing)
@@ -57,7 +59,7 @@ internal sealed partial class ChatWindow
         }
 
         bool steering = _host.Running;
-        if (!Send(text, fromInputBox))
+        if (!Send(text, fromInputBox, images))
         {
             throw new SessionException("The session did not take the message.");
         }

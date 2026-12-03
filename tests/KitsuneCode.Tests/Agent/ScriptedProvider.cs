@@ -73,6 +73,13 @@ internal sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoade
         return this;
     }
 
+    /// <summary>A call that streams <paramref name="first"/>, waits until <paramref name="gate"/> is done, then streams <paramref name="rest"/> and finishes.</summary>
+    public ScriptedProvider Paused(string first, Task gate, string rest)
+    {
+        _calls.Enqueue(ct => Pausing(first, gate, rest, ct));
+        return this;
+    }
+
     public IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, CancellationToken cancellationToken)
     {
         Requests.Add(request);
@@ -91,6 +98,14 @@ internal sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoade
         {
             throw error;
         }
+    }
+
+    private static async IAsyncEnumerable<ProviderEvent> Pausing(string first, Task gate, string rest, [EnumeratorCancellation] CancellationToken ct)
+    {
+        yield return new TextChunk(first);
+        await gate.WaitAsync(ct);
+        yield return new TextChunk(rest);
+        yield return new CallFinished("stop", new ProviderUsage(100, 10, 5, null, null, null));
     }
 
     private static async IAsyncEnumerable<ProviderEvent> Hanging([EnumeratorCancellation] CancellationToken ct)

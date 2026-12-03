@@ -57,6 +57,26 @@ public sealed partial class AgentSession
 
     private Message? LastCompaction => _messages.LastOrDefault(IsCompaction);
 
+    /// <summary>What <see cref="Context"/> selects from <paramref name="messages"/>, which may be a stored session's: nothing here needs the session to be open.</summary>
+    public static IReadOnlyList<Message> ContextOf(IReadOnlyList<Message> messages)
+    {
+        var marker = messages.LastOrDefault(IsCompaction);
+        if (marker is null)
+        {
+            return [.. messages.Where(m => m.State == MessageState.Complete).Select(WithPrunedOutputs)];
+        }
+
+        var compaction = marker.Parts.OfType<CompactionPart>().Single();
+
+        // The turn that was running when the compaction happened keeps its thinking: its tool_use needs it.
+        var before = messages.Where(m => m.State == MessageState.Complete && m.Seq < marker.Seq && !IsCompaction(m)).ToList();
+        bool midTurn = before.LastOrDefault() is { Role: Role.Assistant } last && last.Parts.OfType<ToolCallPart>().Any();
+        int keepThinkingFrom = compaction.PromptSeq is not null ? 0 : midTurn ? before.Where(m => m.Role == Role.User).Select(m => m.Seq).DefaultIfEmpty(0).Max() : marker.Seq;
+        var kept = messages.Where(m => m.State == MessageState.Complete && !IsCompaction(m)
+            && (m.Seq >= compaction.KeepFromSeq || m.Seq == compaction.PromptSeq));
+        return [SummaryMessage(compaction), .. kept.Select(m => m.Seq < keepThinkingFrom ? WithoutSignedReasoning(m) : m).Select(WithPrunedOutputs)];
+    }
+
     /// <summary>
     /// Compacts now (<paramref name="trigger"/>: auto, manual or overflow). Returns false when there is nothing new to
     /// summarize before the kept turns, or the model gave no summary; the history is then left as it is.
@@ -70,6 +90,7 @@ public sealed partial class AgentSession
     public async Task<RunResult> CompactRunAsync(CancellationToken cancellationToken)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
+        SetWorking(true);
         try
         {
             bool compacted = await CompactAsync("manual", cancellationToken);
@@ -85,6 +106,10 @@ public sealed partial class AgentSession
             _sink.Emit(new RunError(e.Message, false));
             return Done("error", ExitCode.Failure, 1);
         }
+        finally
+        {
+            SetWorking(false);
+        }
 
         RunResult Done(string finish, int exit, int steps)
         {
@@ -94,7 +119,7 @@ public sealed partial class AgentSession
         }
     }
 
-    private static bool IsCompaction(Message m) => m.Parts.Any(p => p is CompactionPart);
+    internal static bool IsCompaction(Message m) => m.Parts.Any(p => p is CompactionPart);
 
     /// <summary>
     /// A kept message from before a compaction, without its signed or redacted (Anthropic) thinking: the rebuilt
@@ -327,14 +352,19 @@ public sealed partial class AgentSession
             KeepFromSeq = keepFrom < context.Count ? context[keepFrom].Seq : context[^1].Seq + 1,
         });
         _services.Store.AppendMessage(marker);
-        lock (_messagesLock)
+        var compaction = marker.Parts.OfType<CompactionPart>().Single();
+        lock (_streamLock)
         {
-            _messages.Add(marker);
+            lock (_messagesLock)
+            {
+                _messages.Add(marker);
+            }
+
+            _sink.Emit(new CompactionHappened(trigger, summary, compaction.KeepFromSeq, compaction.PromptSeq) { Stored = StoredOf(marker) });
         }
 
         _services.Store.AddUsage(UsageOf(finished, timer, Model, marker.Id, CompactionPurpose));
         Log.Write($"compacted ({trigger}): {context.Count} messages → summary of {summary.Length} chars + {context.Count - keepFrom} kept");
-        _sink.Emit(new CompactionHappened(trigger, summary));
 
         // The state follows the marker at once: the hooks below can be cancelled, and the history is compacted either way.
         // A run that was working (the history ends with a step, not the user's prompt) carries on: the model is told so.

@@ -59,6 +59,9 @@ public interface ISessionStore : IDisposable
     /// <summary>The session's own messages; with <paramref name="subagents"/>, also those of its sub-agent runs (<see cref="Message.SubagentId"/>), in time order.</summary>
     IReadOnlyList<Message> Messages(string sessionId, bool subagents = false);
 
+    /// <summary>The id and <see cref="Message.Seq"/> of the session's own last message, or null when it has none.</summary>
+    (string Id, int Seq)? LastMessage(string sessionId);
+
     /// <summary>Deletes the session's messages with <see cref="Message.Seq"/> from <paramref name="fromSeq"/> on, with their parts and usage; from 1 (or less) it deletes all of them and all usage, the title call's included. The session stays.</summary>
     void DeleteMessagesFrom(string sessionId, int fromSeq);
 

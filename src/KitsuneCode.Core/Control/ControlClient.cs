@@ -47,14 +47,45 @@ public static class ControlClient
     public static async IAsyncEnumerable<string> EventsAsync(string sessionId, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await using var pipe = await ConnectAsync(sessionId, cancellationToken);
-        using var writer = ControlProtocol.Writer(pipe);
         using var reader = ControlProtocol.Reader(pipe);
-        await writer.WriteLineAsync(new JsonObject { ["cmd"] = "events" }.ToJsonString());
+        await SendOnlyAsync(pipe, new JsonObject { ["cmd"] = "events" }, cancellationToken);
         await ReadReplyAsync(reader, cancellationToken);
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
         {
             yield return line;
         }
+    }
+
+    /// <summary>
+    /// Sends a request that is answered with a stream of events (<c>events</c>, or <c>send</c> and <c>command</c> with <c>events</c>), hands each event line to
+    /// <paramref name="onLine"/> and returns the outcome the session closes the stream with, or null when the stream ended without one (a plain follow). A refusal is
+    /// a <see cref="SessionException"/> before any line.
+    /// </summary>
+    public static async Task<JsonObject?> FollowAsync(string sessionId, JsonObject request, Func<string, Task> onLine, CancellationToken cancellationToken)
+    {
+        await using var pipe = await ConnectAsync(sessionId, cancellationToken);
+        using var reader = ControlProtocol.Reader(pipe);
+        await SendOnlyAsync(pipe, request, cancellationToken);
+        await ReadReplyAsync(reader, cancellationToken);
+        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        {
+            // An event always starts with its type; the outcome is the one line that starts with ok.
+            if (line.StartsWith("{\"ok\":", StringComparison.Ordinal))
+            {
+                return JsonNode.Parse(line) as JsonObject;
+            }
+
+            await onLine(line);
+        }
+
+        return null;
+    }
+
+    /// <summary>Writes the request of a stream and lets go of the writer at once: the session ends the stream by closing its end, and a writer that is flushed then finds the pipe broken.</summary>
+    private static async Task SendOnlyAsync(Stream pipe, JsonObject request, CancellationToken cancellationToken)
+    {
+        using var writer = ControlProtocol.Writer(pipe);
+        await writer.WriteLineAsync(request.ToJsonString().AsMemory(), cancellationToken);
     }
 
     private static async Task<NamedPipeClientStream> ConnectAsync(string sessionId, CancellationToken cancellationToken)

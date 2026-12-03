@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Providers;
+using KitsuneCode.Core.Tools;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Input;
@@ -323,7 +324,7 @@ internal sealed partial class ChatWindow : Window
     }
 
     // ---- events
-    private void OnEvent(RunEvent e)
+    private void OnEvent(SessionEvent e)
     {
         // The state line follows the turn only while it shows the turn: a note, a cancel or a compaction keeps its own text.
         string shown = _activity.Text;
@@ -725,7 +726,7 @@ internal sealed partial class ChatWindow : Window
     }
 
     /// <summary>Starts a turn, or during a run queues the message for the next step. False when it was refused.</summary>
-    private bool Send(string text, bool fromInputBox = true)
+    private bool Send(string text, bool fromInputBox = true, IReadOnlyList<ToolImage>? attached = null)
     {
         if (_host.Session is not { } session)
         {
@@ -734,7 +735,7 @@ internal sealed partial class ChatWindow : Window
 
         if (_host.Running)
         {
-            session.QueueMessage(text, CollectImages(text, session, fromInputBox));
+            session.QueueMessage(text, [.. CollectImages(text, session, fromInputBox), .. attached ?? []]);
             _builder.User(text, queued: true);
             _transcript.Changed();
             return true;
@@ -744,7 +745,7 @@ internal sealed partial class ChatWindow : Window
             OfferMove(session);
             return false;
         }
-        var images = CollectImages(text, session, fromInputBox);
+        IReadOnlyList<ToolImage> images = [.. CollectImages(text, session, fromInputBox), .. attached ?? []];
         _builder.User(text);
         _transcript.Changed();
         SetWorking(true, "Working…");

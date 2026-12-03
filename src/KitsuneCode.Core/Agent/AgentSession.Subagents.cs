@@ -213,7 +213,7 @@ public sealed partial class AgentSession
         public string? Limit { get; private set; }
         public string? Error { get; private set; }
 
-        public void Emit(RunEvent e)
+        public void Emit(SessionEvent e)
         {
             switch (e)
             {

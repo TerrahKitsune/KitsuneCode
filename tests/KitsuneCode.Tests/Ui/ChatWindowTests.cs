@@ -340,6 +340,37 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void An_event_emitted_while_a_dialog_is_open_does_not_hold_up_whoever_emits_it()
+    {
+        using var h = new SessionHarness();
+        h.Provider.ToolCall("ask", "{}").Text("all done");
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
+                var outcome = await control.SendAndWaitAsync(id, "go", null, token);
+                await PollAsync(() => app.TopRunnableView is Dialog, "the permission dialog to show");
+
+                // Queueing changes the status, so each of these emits a state event on the pipe's thread while the dialog holds the UI thread.
+                Assert.Equal(ControlTarget.Queued, await control.SendAsync(id, "first", token).WaitAsync(TimeSpan.FromSeconds(10), token));
+                Assert.Equal(ControlTarget.Queued, await control.SendAsync(id, "second", token).WaitAsync(TimeSpan.FromSeconds(10), token));
+                Assert.Equal(2, (await control.StatusAsync(id, token)).Queued);
+
+                await control.AnswerAsync(id, outcome.Pending.Single().Id, PendingAnswers.Permission("allow"), token);
+                await PollAsync(() => app.TopRunnableView is not Dialog, "the dialog to close");
+            },
+            control: true,
+            setup: (app, pending) =>
+            {
+                var prompt = pending.WrapPermission(new DialogPermissionPrompt(app));
+                h.Tools.Add(new AskTool(ct => prompt.AskAsync(new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool"), ct).ContinueWith(t => t.Result.ToString(), TaskScheduler.Default)));
+            });
+    }
+
+    [Fact]
     public async Task Resume_of_a_session_open_in_another_kc_is_refused_and_the_current_session_stays()
     {
         using var h = new SessionHarness();
@@ -456,6 +487,55 @@ public class ChatWindowTests
             ];
             await RunSteps(app, steps);
         });
+    }
+
+    [Fact]
+    public void Slash_commands_in_the_window_give_command_events_on_the_stream_with_lastSeq()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Text("first answer");
+        Drive(
+            h,
+            async (app, window) =>
+            {
+                var control = new SessionControl(h.Paths, h.Store);
+                string id = h.Store.ListRecordedLive(null).Single().Id;
+                var token = TestContext.Current.CancellationToken;
+                var heard = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                _ = Task.Run(
+                    async () =>
+                    {
+                        await foreach (var line in control.EventsAsync(id, token))
+                        {
+                            heard.Enqueue(line);
+                        }
+                    },
+                    token);
+
+                // A command over the pipe is heard once the follower is attached.
+                for (int i = 0; i < 100 && !heard.Any(l => l.Contains("\"argument\":\"ping\"")); i++)
+                {
+                    await control.CommandAsync(id, "title", "ping", token);
+                    await Task.Delay(50, token);
+                }
+
+                await Type(app, "first");
+                await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Count(b => b.Kind == BlockKind.Answer) == 1, "the answer");
+                await Type(app, "/title Slash title");
+                await PollAsync(() => heard.Any(l => l.Contains("\"argument\":\"Slash title\"")), "the title command event");
+                await RunSteps(
+                    app,
+                    On(() => app.TopRunnableView is not Dialog, () => Press(app, Typed("/undo"))),
+                    On(() => DialogTitled(app, "Undo"), () => Press(app, Key.CursorLeft, Key.Enter)),
+                    On(() => app.TopRunnableView is not Dialog && heard.Any(l => l.Contains("\"name\":\"undo\"")), () => { }));
+
+                var commands = heard.Select(l => System.Text.Json.Nodes.JsonNode.Parse(l)!.AsObject()).Where(n => n["type"]!.GetValue<string>() == "command").ToList();
+                var title = commands.Single(n => n["argument"]!.GetValue<string>() == "Slash title");
+                var undo = commands.Single(n => n["name"]!.GetValue<string>() == "undo");
+                Assert.Equal(2, title["lastSeq"]!.GetValue<int>());
+                Assert.Equal(0, undo["lastSeq"]!.GetValue<int>());
+            },
+            control: true);
     }
 
     [Fact]

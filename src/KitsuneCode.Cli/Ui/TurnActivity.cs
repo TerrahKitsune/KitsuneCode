@@ -19,7 +19,7 @@ internal sealed class TurnActivity
     }
 
     /// <summary>Takes one event of the turn. True when <see cref="Text"/> changed.</summary>
-    public bool Apply(RunEvent e)
+    public bool Apply(SessionEvent e)
     {
         string? text = e switch
         {

@@ -27,6 +27,12 @@ public sealed class PendingInput
     private readonly Queue<string> _finishedOrder = new();
     private int _next;
 
+    /// <summary>Raised when the session starts waiting for something; may be raised on any thread.</summary>
+    public event Action<PendingInfo>? Opened;
+
+    /// <summary>Raised with the id of a request that is over, answered by whoever or dropped with its run; may be raised on any thread.</summary>
+    public event Action<string>? Closed;
+
     /// <summary>What the oldest open request makes the session wait for, or null when nothing waits.</summary>
     public string? Waiting
     {
@@ -71,12 +77,15 @@ public sealed class PendingInput
 
     private Item Open(string kind, JsonObject details, Action<JsonObject> apply)
     {
+        Item item;
         lock (_gate)
         {
-            var item = new Item(new PendingInfo($"p{++_next}", kind, details, DateTimeOffset.UtcNow), apply);
+            item = new Item(new PendingInfo($"p{++_next}", kind, details, DateTimeOffset.UtcNow), apply);
             _open.Add(item);
-            return item;
         }
+
+        Opened?.Invoke(item.Info);
+        return item;
     }
 
     private void Close(Item item)
@@ -95,6 +104,8 @@ public sealed class PendingInput
                 _finished.Remove(_finishedOrder.Dequeue());
             }
         }
+
+        Closed?.Invoke(item.Info.Id);
     }
 
     /// <summary>
@@ -114,8 +125,9 @@ public sealed class PendingInput
                 throw new SessionException($"{item.Info.Id} was already answered.");
             }
 
-            Close(item);
+            // The answer goes first: closing reports it to followers, which may wait on the UI thread the dialog is holding.
             remote.TrySetResult(value);
+            Close(item);
         });
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = cancellationToken.Register(() => cancelled.TrySetResult());

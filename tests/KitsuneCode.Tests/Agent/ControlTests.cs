@@ -125,7 +125,7 @@ public class ControlTests
 
         var types = lines.Select(l => JsonNode.Parse(l)!["type"]!.GetValue<string>()).ToList();
         Assert.Contains("text", types);
-        Assert.Equal("done", types[^1]);
+        Assert.Equal(["done", "state", "closed"], types[^3..]);
         Assert.Equal("notice", types[0]);
         Assert.Equal("streamed answer", string.Concat(lines.Select(l => JsonNode.Parse(l)!).Where(n => n["type"]!.GetValue<string>() == "text").Select(n => n["text"]!.GetValue<string>())));
         Assert.All(lines, l => Assert.NotNull(JsonNode.Parse(l)!["ts"]));
@@ -137,7 +137,7 @@ public class ControlTests
         using var h = new SessionHarness();
         using var live = new LiveSession(h);
         var status = (await live.Control.StatusAsync(live.Id, Timeout)).ToJson();
-        foreach (var field in new[] { "id", "folder", "title", "agent", "model", "effort", "live", "pid", "state", "contextTokens", "contextWindow", "contextPercent", "messages", "queued", "lastUsedAt" })
+        foreach (var field in new[] { "id", "folder", "title", "agent", "model", "effort", "live", "pid", "state", "contextTokens", "contextWindow", "contextPercent", "messages", "queued", "lastMessageId", "lastSeq", "lastUsedAt" })
         {
             Assert.True(status.ContainsKey(field), field);
         }

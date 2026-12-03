@@ -11,7 +11,7 @@ internal sealed class JsonLinesSink(TextWriter stdout, TextWriter stderr) : IRun
     private static readonly JsonSerializerOptions Options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Lock _gate = new();
 
-    public void Emit(RunEvent e)
+    public void Emit(SessionEvent e)
     {
         lock (_gate)
         {

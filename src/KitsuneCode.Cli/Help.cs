@@ -14,16 +14,17 @@ internal static class Help
                  headless, alive between turns; asks wait for kc answer; ends with kc end, Ctrl+C or SIGTERM
           kc sessions [--folder <path> | --all] [--json]   kc sessions delete <id>        kc sessions move <id> <folder>
           kc projects                                  kc projects move <old folder> <new folder>
-          kc export <id> [--out file.json]             kc compact <id>
+          kc export <id> [--text] [--out file]         kc compact <id>
           kc providers [--json]                        the providers, their models, which are enabled and the default
           kc models enable|disable <provider/key>      turn a model on or off (not the default; not in a .jsonc file)
 
         Running sessions (every command takes --json; the output then has a formatVersion):
           kc sessions --live [--all]                   live sessions of this folder (--all: every folder)
           kc status <id>                               one session's details
-          kc read <id> [--last N] [--subagents]        the transcript, from the store (--subagents: with the sub-agent runs)
+          kc read <id> [--last N | --from <message id> | --context] [--subagents]   the stored events as JSON lines (--from: only those after a message;
+                                                       --context: what the model sees; --subagents: with the sub-agent runs)
           kc stats <id>                                turns, steps, finishes, tool calls, tokens, compactions, kc messages, time
-          kc send <id> [text] [--wait [--timeout 10m]] a message: steering while a turn runs, else it starts one
+          kc send <id> [text] [--image <file>]... [--wait [--timeout 10m] | --events]   a message: steering while a turn runs, else it starts one
           kc wait <id> [--timeout 10m]                 until the turn ends or the session asks for input
                                                        wait and send --wait print the final answer on stdout (--json: the done
                                                        event instead; --quiet: nothing, only the exit code, read it with kc read)
@@ -33,17 +34,20 @@ internal static class Help
           kc agent <id> <name>   kc model <id> <provider/key>   kc effort <id> <level>   between turns only
           kc command <id> <command> [argument]         a console command: title, undo, continue, clear, compact, cd, agent, model,
                                                        effort, mcp, or a skill (kc command --help)
+          kc mcp <id>                                  the session's MCP servers: state, tools, error
+          kc queue <id>                                the messages waiting for the running turn
+          kc unqueue <id> <queued id>                  take a queued message back
           kc cancel <id>                               stop the running turn, like Esc Esc
           kc end <id>                                  end a kc run --cli-interactive session
-          kc events <id>                               follow the live events as JSON lines
+          kc events <id> [--from <message id>] [--until-done [--timeout 10m]]   follow the live events as JSON lines
 
         Exit codes:
           0    done (a turn that finished; a command that worked)
           1    failure, a session that is not live, or a refused request
           2    usage error, or a session that is open in another kc
           3    a run limit was reached
-          4    kc wait / kc send --wait: the session is waiting for input (see kc pending)
-          5    kc wait / kc send --wait: the --timeout ran out
+          4    kc wait / kc send --wait and the like: the session is waiting for input (see kc pending)
+          5    kc wait / kc send --wait and the like: the --timeout ran out
           6    the run ended with finish "context": the context is full and compaction can't make room
           130  the turn was cancelled (Esc Esc, kc cancel, Ctrl+C in kc run)
 
@@ -127,13 +131,15 @@ internal static class Help
               kc projects move C:\old\repo C:\new\repo
             """,
         ["export"] = """
-            kc export <id> [--out file.json]
+            kc export <id> [--text] [--out file]
 
             Write one session as JSON: its messages with their parts, the agent configurations it used and the usage
             of every model call. Without --out it goes to standard output. The format is in docs/export-format.md.
+            With --text it writes the transcript as plain text instead, for a person to read.
 
             Example:
               kc export ses_01ab --out session.json
+              kc export ses_01ab --text
             """,
         ["compact"] = """
             kc compact <id>
@@ -170,13 +176,22 @@ internal static class Help
             use. Read from the running kc when the session is live, otherwise from the store.
             """,
         ["read"] = """
-            kc read <id> [--last N] [--subagents] [--json]
+            kc read <id> [--last N | --from <message id> [--last N] | --context] [--subagents] [--json]
 
-            Print a session's transcript from the store, so it also works for a session that is not live.
+            Print a session's stored history as events, one JSON object per line: a session line, then each message as
+            its user message, reasoning, text, tool_start, tool_end and compaction events, the same events kc events
+            streams. It reads the store, so it also works for a session that is not live. For a transcript to read,
+            use kc export --text.
 
               --last <N>     only the last N messages
-              --subagents    include the runs of its sub-agents
-              --json         messages and parts as JSON, with a formatVersion
+              --from <id>    only the events after that message, for a client that has everything up to it (no session
+                             line). When the message is gone (an undo or a clear took it away), or more than --last N
+                             messages came after it, the first line is a reset event: drop what you have and take what
+                             follows as the history
+              --context      what the model sees instead of the history: after a compaction its summary first, then the
+                             messages it kept and everything since (no other option)
+              --subagents    include the runs of its sub-agents (their events carry a subagentId)
+              --json         accepted, and changes nothing
             """,
         ["stats"] = """
             kc stats <id> [--json]
@@ -184,18 +199,23 @@ internal static class Help
             Totals of a session: turns, steps, finish reasons, tool calls, tokens, compactions and time.
             """,
         ["send"] = """
-            kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]
+            kc send <id> [text] [--image <file>]... [--wait [--timeout 10m] [--quiet] | --events [--timeout 10m]] [--json]
 
             Send a message to a live session. While a turn runs it is steering, picked up in that turn; otherwise it
             starts a turn. Without text the message is read from standard input. Everything after -- is text, for a
             message that starts with a dash.
 
+              --image <file>         attach an image file (png, jpg, gif or webp), as an image attached in the window; repeat for
+                                     several. A model that can't see images refuses the message
               --wait                 wait until the turn ends or the session asks for input, like kc wait
               --timeout <duration>   with --wait: give up after this long (exit code 5); the session carries on
               --quiet                with --wait: print nothing, only the exit code
               --json                 with --wait: the done event, not the answer
+              --events               print the turn's events as JSON lines, from the user event to done, on one connection
+                                     attached before the message is delivered; not with --wait or --quiet; a refusal goes
+                                     to standard error with exit 1 before any event
 
-            Exit codes with --wait: 0 finished, 1 failure or not live, 3 a run limit, 4 waiting for input (see
+            Exit codes with --wait or --events: 0 finished, 1 failure or not live, 3 a run limit, 4 waiting for input (see
             kc pending), 5 the timeout ran out, 130 cancelled.
 
             Example:
@@ -237,7 +257,7 @@ internal static class Help
               kc answer ses_01ab p1 allow
             """,
         ["command"] = """
-            kc command <id> <command> [argument] [--json]
+            kc command <id> <command> [argument] [--wait [--timeout 10m] [--quiet] | --events [--timeout 10m]] [--json]
 
             Run a console command of a live session, as the slash command does in the window, but without asking:
             the window confirms /undo and /clear, kc command carries them out. The argument is everything after the
@@ -259,7 +279,9 @@ internal static class Help
 
             Only title, cd without a folder and a skill work while a turn runs; the others are refused: wait for the
             turn (kc wait) or stop it (kc cancel) first. compact, continue and a skill reply once the run has started;
-            kc wait gives the outcome (a compaction finishes as compacted or nothing). A command that reaches a window
+            kc wait gives the outcome (a compaction finishes as compacted or nothing); --wait does the waiting and --events
+            prints the run's events until its done, as kc send does, for these commands only (a usage error on another
+            built-in command). A command that reaches a window
             while a dialog is open is refused. A built-in command wins over a skill of the same name. After --
             everything is text, so an argument can start with --.
 
@@ -271,6 +293,25 @@ internal static class Help
         ["agent"] = SwitchTopic,
         ["model"] = SwitchTopic,
         ["effort"] = SwitchTopic,
+        ["mcp"] = """
+            kc mcp <id> [--json]
+
+            The MCP servers of a live session, one line each: name, transport (stdio or http), state (connected, failed,
+            ...), number of tools and the error of a failed one. The state is the running session's; it is not stored.
+            To reconnect a server: kc command <id> mcp reconnect <server>.
+            """,
+        ["queue"] = """
+            kc queue <id> [--json]
+
+            The messages waiting for the running turn to take them as steering, oldest first, each with an id (q1, q2, ...),
+            its text and its images. Empty between turns.
+            """,
+        ["unqueue"] = """
+            kc unqueue <id> <queued id> [--json]
+
+            Take a message back out of the queue (the id is in kc queue) and print it. A message the turn has taken already
+            is no longer queued: the command then fails with exit 1.
+            """,
         ["cancel"] = """
             kc cancel <id> [--json]
 
@@ -283,10 +324,18 @@ internal static class Help
             End a kc run --cli-interactive session. It exits with code 0 and the session is released.
             """,
         ["events"] = """
-            kc events <id>
+            kc events <id> [--from <message id> [--last N]] [--until-done [--timeout 10m]]
 
-            Follow a live session's events as JSON lines, the same events kc run writes, until the session ends or
-            you press Ctrl+C.
+            Follow a live session's events as JSON lines, the same events kc run writes, until the session ends (the
+            last line is then a closed event) or you press Ctrl+C. Stopping the follow does not stop the turn: that is
+            kc cancel.
+
+              --from <id>      first the events after that message, as kc read --from gives them (with its reset), then
+                               the live ones on the same connection, with nothing lost or repeated between
+              --last <N>       with --from: never more than the last N messages
+              --until-done     end where kc wait ends, with its exit codes: the turn ended (done is the last line), the
+                               session waits for input (4), or the timeout ran out (5); at once on an idle session
+              --timeout <d>    with --until-done: give up after this long
             """,
     };
 

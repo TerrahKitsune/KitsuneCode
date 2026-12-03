@@ -8,6 +8,7 @@ using KitsuneCode.Core;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Processes;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Storage.Sqlite;
@@ -21,9 +22,9 @@ internal static class ControlCommands
         Usage:
           kc sessions --live [--all] [--json]
           kc status <id> [--json]
-          kc read <id> [--last N] [--subagents] [--json]
+          kc read <id> [--last N | --from <message id> [--last N] | --context] [--subagents] [--json]
           kc stats <id> [--json]
-          kc send <id> [text] [--wait [--timeout 10m] [--quiet]] [--json]     (the text comes from stdin when it is not given; after -- it is all text)
+          kc send <id> [text] [--image <file>]... [--wait [--timeout 10m] [--quiet] | --events [--timeout 10m]] [--json]     (the text comes from stdin when it is not given; after -- it is all text)
           kc wait <id> [--timeout 10m] [--quiet | --json]
           kc pending <id> [--json]
           kc answer <id> <pending id> allow | always | deny
@@ -31,9 +32,13 @@ internal static class ControlCommands
           kc answer <id> <pending id> <value per question> | decline            (question: option label, other:<text>, a|b for several)
           kc agent <id> <name> | kc model <id> <provider/key> | kc effort <id> <level>   (between turns)
           kc command <id> <command> [argument] [--json]                           (a console command of the session: title, undo, compact, ...)
+          kc command <id> compact|continue|<skill> [argument] --wait [--timeout 10m] [--quiet] | --events [--timeout 10m]
+          kc mcp <id> [--json]                                                   (the session's MCP servers and how each is doing)
+          kc queue <id> [--json]                                                 (the messages waiting for the running turn)
+          kc unqueue <id> <queued id> [--json]                                   (take a queued message back)
           kc cancel <id> [--json]
           kc end <id> [--json]                                                   (a kc run --cli-interactive session)
-          kc events <id>
+          kc events <id> [--from <message id> [--last N]] [--until-done [--timeout 10m]]
         """;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -70,9 +75,12 @@ internal static class ControlCommands
                 "answer" => await AnswerAsync(control, Id(parsed), parsed, stdout, token),
                 "agent" or "model" or "effort" => await SwitchAsync(control, Id(parsed), parsed, stdout, token),
                 "command" => await CommandAsync(control, Id(parsed), parsed, stdout, token),
+                "mcp" => await McpAsync(control, Id(parsed), parsed, stdout, token),
+                "queue" => await QueueAsync(control, Id(parsed), parsed, stdout, token),
+                "unqueue" => await UnqueueAsync(control, Id(parsed), parsed, stdout, token),
                 "cancel" => await CancelAsync(control, Id(parsed), parsed, stdout, token),
                 "end" => await EndAsync(control, Id(parsed), parsed, stdout, token),
-                "events" => await EventsAsync(control, Id(parsed), stdout, token),
+                "events" => await EventsAsync(control, Id(parsed), parsed, stdout, token),
                 _ => throw new UsageException($"unknown command {parsed.Command}."),
             };
         }
@@ -97,7 +105,9 @@ internal static class ControlCommands
     internal static Parsed Parse(string[] args)
     {
         var positionals = new List<string>();
-        bool json = false, all = false, wait = false, quiet = false, subagents = false;
+        bool json = false, all = false, wait = false, quiet = false, subagents = false, events = false, untilDone = false, context = false;
+        string? from = null;
+        var images = new List<string>();
         int? last = null;
         TimeSpan? timeout = null;
         string? jsonValue = null;
@@ -133,6 +143,21 @@ internal static class ControlCommands
                 case "--quiet":
                     quiet = true;
                     break;
+                case "--events":
+                    events = true;
+                    break;
+                case "--until-done":
+                    untilDone = true;
+                    break;
+                case "--image":
+                    images.Add(i + 1 < args.Length && args[i + 1].Length > 0 ? Path.GetFullPath(args[++i]) : throw new UsageException("--image takes an image file."));
+                    break;
+                case "--context":
+                    context = true;
+                    break;
+                case "--from":
+                    from = i + 1 < args.Length && args[i + 1].Length > 0 ? args[++i] : throw new UsageException("--from takes a message id.");
+                    break;
                 case "--subagents":
                     subagents = true;
                     break;
@@ -157,7 +182,7 @@ internal static class ControlCommands
             throw new UsageException("--quiet and --json exclude each other.");
         }
 
-        return new Parsed(args[0], positionals, json, all, last, wait, timeout, jsonValue, quiet, subagents);
+        return new Parsed(args[0], positionals, json, all, last, wait, timeout, jsonValue, quiet, subagents, events, untilDone, from, context, images);
     }
 
     internal static void WriteJson(TextWriter stdout, JsonObject json)
@@ -250,13 +275,36 @@ internal static class ControlCommands
 
     private static int Read(SessionControl control, string id, Parsed parsed, TextWriter stdout)
     {
-        if (parsed.Json)
+        if (parsed.Context && (parsed.From is not null || parsed.Last is not null || parsed.Subagents))
         {
-            stdout.WriteLine(control.ReadJson(id, parsed.Last, parsed.Subagents).ToJsonString(JsonOptions));
+            throw new UsageException("--context takes no --from, --last or --subagents.");
+        }
+
+        if (parsed.From is not null && parsed.Subagents)
+        {
+            throw new UsageException("--from takes no --subagents.");
+        }
+
+        RequireNoFollowOptions(parsed);
+
+        // One event per line whatever the options: --json is accepted for the scripts that pass it.
+        IReadOnlyList<SessionEvent> replay;
+        if (parsed.Context)
+        {
+            replay = control.ReplayContext(id);
+        }
+        else if (parsed.From is { } from)
+        {
+            replay = control.ReplaySince(id, from, parsed.Last);
         }
         else
         {
-            stdout.Write(TerminalText.Clean(TranscriptText.Render(control.Read(id, parsed.Last, parsed.Subagents))));
+            replay = control.Replay(id, parsed.Last, parsed.Subagents);
+        }
+
+        foreach (var e in replay)
+        {
+            stdout.WriteLine(RunEventJson.ToJson(e).ToJsonString(JsonOptions));
         }
 
         return ExitCode.Ok;
@@ -284,23 +332,19 @@ internal static class ControlCommands
 
     private static async Task<int> SendAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
-        if (parsed.Timeout is not null && !parsed.Wait)
-        {
-            throw new UsageException("--timeout needs --wait.");
-        }
-
-        if (parsed.Quiet && !parsed.Wait)
-        {
-            throw new UsageException("--quiet needs --wait.");
-        }
-
+        RequireWaitOptions(parsed);
         string text = await TextToSendAsync(parsed, cancellationToken);
+        if (parsed.Events)
+        {
+            return await FollowedAsync(stdout, onLine => control.SendAndFollowAsync(id, text, parsed.Timeout, onLine, cancellationToken, parsed.Images));
+        }
+
         if (parsed.Wait)
         {
-            return Report(stdout, parsed, await control.SendAndWaitAsync(id, text, parsed.Timeout, cancellationToken), id);
+            return Report(stdout, parsed, await control.SendAndWaitAsync(id, text, parsed.Timeout, cancellationToken, parsed.Images), id);
         }
 
-        string result = await control.SendAsync(id, text, cancellationToken);
+        string result = await control.SendAsync(id, text, cancellationToken, parsed.Images);
         if (parsed.Json)
         {
             WriteJson(stdout, new JsonObject { ["id"] = id, ["result"] = result });
@@ -505,9 +549,27 @@ internal static class ControlCommands
             throw new UsageException("a command is needed (kc command --help lists them).");
         }
 
+        RequireWaitOptions(parsed);
+
         // The argument is everything after the command name, so a title or a skill's text needs no quoting.
+        string name = parsed.Positionals[1];
         string argument = string.Join(' ', parsed.Positionals.Skip(2));
-        var (status, result) = await control.CommandAsync(id, parsed.Positionals[1], argument, cancellationToken);
+        if ((parsed.Wait || parsed.Events) && ConsoleCommands.IsBuiltIn(name) && !ConsoleCommands.StartsRun(name))
+        {
+            throw new UsageException($"--wait and --events apply to the commands that start a run (compact, continue, a skill), not to {name}.");
+        }
+
+        if (parsed.Events)
+        {
+            return await FollowedAsync(stdout, onLine => control.CommandAndFollowAsync(id, name, argument, parsed.Timeout, onLine, cancellationToken));
+        }
+
+        if (parsed.Wait)
+        {
+            return Report(stdout, parsed, await control.CommandAndWaitAsync(id, name, argument, parsed.Timeout, cancellationToken), id);
+        }
+
+        var (status, result) = await control.CommandAsync(id, name, argument, cancellationToken);
         if (parsed.Json)
         {
             var json = new JsonObject { ["id"] = id, ["status"] = status.ToJson(), ["result"] = result.Text };
@@ -524,6 +586,84 @@ internal static class ControlCommands
         }
 
         return ExitCode.Ok;
+    }
+
+    private static async Task<int> McpAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    {
+        RequireOnlyId(parsed);
+        var servers = await control.McpServersAsync(id, cancellationToken);
+        if (parsed.Json)
+        {
+            WriteJson(stdout, new JsonObject { ["id"] = id, ["servers"] = new JsonArray([.. servers.Select(s => (JsonNode)McpServerJson.ToJson(s))]) });
+            return ExitCode.Ok;
+        }
+
+        if (servers.Count == 0)
+        {
+            stdout.WriteLine($"Session {id} has no MCP servers.");
+            return ExitCode.Ok;
+        }
+
+        foreach (var s in servers)
+        {
+            string error = s.Error is null ? string.Empty : $"  {s.Error}";
+            stdout.WriteLine(TerminalText.Clean($"{s.Name}  {McpServerJson.ToJson(s)["transport"]}  {McpServerJson.State(s.State)}  {s.ToolCount} tools{error}"));
+        }
+
+        return ExitCode.Ok;
+    }
+
+    private static async Task<int> QueueAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    {
+        RequireOnlyId(parsed);
+        var queued = await control.QueuedAsync(id, cancellationToken);
+        if (parsed.Json)
+        {
+            WriteJson(stdout, new JsonObject { ["id"] = id, ["queued"] = new JsonArray([.. queued.Select(q => (JsonNode)q.ToJson())]) });
+            return ExitCode.Ok;
+        }
+
+        if (queued.Count == 0)
+        {
+            stdout.WriteLine($"Session {id} has no queued messages.");
+            return ExitCode.Ok;
+        }
+
+        foreach (var q in queued)
+        {
+            string images = q.Images.Count == 0 ? string.Empty : $"  [{q.Images.Count} image{(q.Images.Count == 1 ? string.Empty : "s")}]";
+            stdout.WriteLine(TerminalText.Clean($"{q.Id}  {q.Text.ReplaceLineEndings(" ")}{images}"));
+        }
+
+        return ExitCode.Ok;
+    }
+
+    private static async Task<int> UnqueueAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
+    {
+        if (parsed.Positionals.Count != 2)
+        {
+            throw new UsageException("unqueue takes a session id and the id of a queued message (see kc queue).");
+        }
+
+        var removed = await control.UnqueueAsync(id, parsed.Positionals[1], cancellationToken);
+        if (parsed.Json)
+        {
+            WriteJson(stdout, new JsonObject { ["id"] = id, ["removed"] = removed.ToJson() });
+        }
+        else
+        {
+            stdout.WriteLine(TerminalText.Clean($"Took back {removed.Id}: {removed.Text.ReplaceLineEndings(" ")}"));
+        }
+
+        return ExitCode.Ok;
+    }
+
+    private static void RequireOnlyId(Parsed parsed)
+    {
+        if (parsed.Positionals.Count != 1)
+        {
+            throw new UsageException($"{parsed.Command} takes only a session id.");
+        }
     }
 
     private static async Task<int> CancelAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
@@ -556,17 +696,76 @@ internal static class ControlCommands
         return ExitCode.Ok;
     }
 
-    private static async Task<int> EventsAsync(SessionControl control, string id, TextWriter stdout, CancellationToken cancellationToken)
+    private static async Task<int> EventsAsync(SessionControl control, string id, Parsed parsed, TextWriter stdout, CancellationToken cancellationToken)
     {
-        await foreach (var line in control.EventsAsync(id, cancellationToken))
+        if (parsed.Timeout is not null && !parsed.UntilDone)
         {
-            await stdout.WriteLineAsync(line);
+            throw new UsageException("--timeout needs --until-done.");
         }
 
-        return ExitCode.Ok;
+        if (parsed.Last is not null && parsed.From is null)
+        {
+            throw new UsageException("--last needs --from.");
+        }
+
+        if (parsed.Wait || parsed.Events || parsed.Quiet || parsed.Context || parsed.Subagents)
+        {
+            throw new UsageException("events takes only --from, --last, --until-done and --timeout.");
+        }
+
+        var options = new FollowOptions(parsed.From, parsed.Last, parsed.UntilDone, parsed.Timeout);
+        return await FollowedAsync(stdout, onLine => control.FollowAsync(id, options, onLine, cancellationToken), parsed.UntilDone);
     }
 
-    internal sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet, bool Subagents);
+    /// <summary>Prints the events of a follow as they come and returns the exit code of the wait it ended with: that of a turn that ended, 4 for pending input, 5 for the timeout.</summary>
+    private static async Task<int> FollowedAsync(TextWriter stdout, Func<Func<string, Task>, Task<WaitOutcome?>> follow, bool endsWithOutcome = true)
+    {
+        var outcome = await follow(line => stdout.WriteLineAsync(line));
+        if (outcome is null && endsWithOutcome)
+        {
+            throw new SessionException("The session closed the stream before the turn ended.");
+        }
+
+        return outcome?.ExitCode ?? ExitCode.Ok;
+    }
+
+    private static void RequireWaitOptions(Parsed parsed)
+    {
+        if (parsed.Images.Count > 0 && parsed.Command != "send")
+        {
+            throw new UsageException("--image belongs to kc send.");
+        }
+
+        if (parsed.Events && (parsed.Wait || parsed.Quiet))
+        {
+            throw new UsageException("--events excludes --wait and --quiet.");
+        }
+
+        if (parsed.Timeout is not null && !parsed.Wait && !parsed.Events)
+        {
+            throw new UsageException("--timeout needs --wait or --events.");
+        }
+
+        if (parsed.Quiet && !parsed.Wait)
+        {
+            throw new UsageException("--quiet needs --wait.");
+        }
+
+        if (parsed.UntilDone || parsed.From is not null || parsed.Context)
+        {
+            throw new UsageException($"{parsed.Command} takes no --until-done, --from or --context.");
+        }
+    }
+
+    private static void RequireNoFollowOptions(Parsed parsed)
+    {
+        if (parsed.Wait || parsed.Events || parsed.Quiet || parsed.UntilDone || parsed.Timeout is not null)
+        {
+            throw new UsageException("read takes only --last, --from, --context and --subagents.");
+        }
+    }
+
+    internal sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet, bool Subagents, bool Events, bool UntilDone, string? From, bool Context, IReadOnlyList<string> Images);
 
     /// <summary>Writes lines through <see cref="TerminalText.Clean"/>.</summary>
     private sealed class CleanWriter(TextWriter inner)

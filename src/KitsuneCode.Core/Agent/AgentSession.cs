@@ -35,6 +35,9 @@ public sealed partial class AgentSession : IDisposable
     /// <summary>Guards the list itself (add, remove, clear, and the readers on other threads), not the messages in it.</summary>
     private readonly object _messagesLock = new();
 
+    /// <summary>Held while a reply's text or reasoning is changed and announced, and by <see cref="CatchUp"/>.</summary>
+    private readonly Lock _streamLock = new();
+
     /// <summary>The session whose <c>subagent</c> call this run is; null for a session.</summary>
     private readonly AgentSession? _parent;
 
@@ -50,6 +53,8 @@ public sealed partial class AgentSession : IDisposable
     private SessionLock? _lock;
 
     private bool _disposed;
+
+    private bool _working;
 
     /// <summary>
     /// The name of the <c>single</c> model the user last saw, as its server reported it (or as the session was saved with): a swap is told
@@ -93,6 +98,7 @@ public sealed partial class AgentSession : IDisposable
         Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, new SubAgentElicitation(services.Elicitation, () => Volatile.Read(ref _subAgentsRunning) > 0), Log, services.Config.Paths.McpCacheDir, services.Config.Paths.SessionScratchDir(info.Id))
         {
             Notice = Notify,
+            Changed = RaiseChanged,
         };
     }
 
@@ -110,6 +116,9 @@ public sealed partial class AgentSession : IDisposable
         SubagentId = subagentId;
         _parent = parent;
     }
+
+    /// <summary>Raised when something the status shows changed: agent, model, reasoning effort, title, folder, the tools on offer, running or idle. May be raised on any thread.</summary>
+    public event Action? Changed;
 
     public SessionInfo Info { get; }
     public string Id => Info.Id;
@@ -138,6 +147,33 @@ public sealed partial class AgentSession : IDisposable
             }
         }
     }
+
+    /// <summary>The id of the session's last stored message; null when it has none.</summary>
+    public string? LastMessageId
+    {
+        get
+        {
+            lock (_messagesLock)
+            {
+                return _messages.LastOrDefault()?.Id;
+            }
+        }
+    }
+
+    /// <summary>The <see cref="Message.Seq"/> of the session's last stored message; 0 when it has none.</summary>
+    public int LastSeq
+    {
+        get
+        {
+            lock (_messagesLock)
+            {
+                return _messages.LastOrDefault()?.Seq ?? 0;
+            }
+        }
+    }
+
+    /// <summary>True while a turn or a compaction run is going; a front end's own idea of running may lag it by a moment.</summary>
+    public bool Working => Volatile.Read(ref _working);
 
     public IReadOnlyList<ToolDefinition> OfferedTools => _tools.Definitions;
 
@@ -412,6 +448,9 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
+    /// <summary>Puts an event on the session's stream for what happened around the loop (a console command).</summary>
+    public void Emit(SessionEvent e) => _sink.Emit(e);
+
     /// <summary>Emits a notice for the user (shown in the UI, on stderr headless) and logs it.</summary>
     public void Notify(string message)
     {
@@ -492,6 +531,7 @@ public sealed partial class AgentSession : IDisposable
         ReasoningEffort = effort;
         Info.ReasoningEffort = effort;
         _services.Store.UpdateSession(Info);
+        RaiseChanged();
     }
 
     /// <summary>
@@ -516,6 +556,7 @@ public sealed partial class AgentSession : IDisposable
     public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null, IReadOnlyList<ToolImage>? images = null)
     {
         _runInProgress = true;
+        SetWorking(true);
         try
         {
             return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, images, null);
@@ -525,6 +566,7 @@ public sealed partial class AgentSession : IDisposable
             _runInProgress = false;
             _runTotals = null;
             _runLimits = null;
+            SetWorking(false);
         }
     }
 
@@ -535,6 +577,7 @@ public sealed partial class AgentSession : IDisposable
     public async Task<RunResult> ContinueAsync(CancellationToken cancellationToken)
     {
         _runInProgress = true;
+        SetWorking(true);
         try
         {
             return await RunCoreAsync(null, cancellationToken, false, null, null, null);
@@ -544,6 +587,7 @@ public sealed partial class AgentSession : IDisposable
             _runInProgress = false;
             _runTotals = null;
             _runLimits = null;
+            SetWorking(false);
         }
     }
 
@@ -553,6 +597,8 @@ public sealed partial class AgentSession : IDisposable
         {
             _queued.Add(new QueuedMessage(text, images));
         }
+
+        RaiseChanged();
     }
 
     /// <summary>
@@ -569,13 +615,16 @@ public sealed partial class AgentSession : IDisposable
             }
 
             _queued.Add(new QueuedMessage(text, images));
-            return true;
         }
+
+        RaiseChanged();
+        return true;
     }
 
     /// <summary>Removes and returns the newest queued message, or null when none is waiting.</summary>
     public QueuedMessage? UnqueueNewest()
     {
+        QueuedMessage newest;
         lock (_queued)
         {
             if (_queued.Count == 0)
@@ -583,15 +632,18 @@ public sealed partial class AgentSession : IDisposable
                 return null;
             }
 
-            var newest = _queued[^1];
+            newest = _queued[^1];
             _queued.RemoveAt(_queued.Count - 1);
-            return newest;
         }
+
+        RaiseChanged();
+        return newest;
     }
 
     /// <summary>Removes and returns the oldest queued message, or null when none is waiting.</summary>
     public QueuedMessage? UnqueueOldest()
     {
+        QueuedMessage oldest;
         lock (_queued)
         {
             if (_queued.Count == 0)
@@ -599,21 +651,58 @@ public sealed partial class AgentSession : IDisposable
                 return null;
             }
 
-            var oldest = _queued[0];
+            oldest = _queued[0];
             _queued.RemoveAt(0);
-            return oldest;
         }
+
+        RaiseChanged();
+        return oldest;
+    }
+
+    /// <summary>The queued messages, oldest first, as they wait.</summary>
+    public IReadOnlyList<QueuedMessage> Queued()
+    {
+        lock (_queued)
+        {
+            return [.. _queued];
+        }
+    }
+
+    /// <summary>Removes and returns the queued message <paramref name="id"/>; null when it is not waiting (it may have been taken into the turn).</summary>
+    public QueuedMessage? Unqueue(string id)
+    {
+        QueuedMessage? found;
+        lock (_queued)
+        {
+            found = _queued.FirstOrDefault(q => q.Id == id);
+            if (found is null)
+            {
+                return null;
+            }
+
+            _queued.Remove(found);
+        }
+
+        RaiseChanged();
+        return found;
     }
 
     /// <summary>Removes and returns every queued message, oldest first.</summary>
     public IReadOnlyList<QueuedMessage> UnqueueAll()
     {
+        List<QueuedMessage> all;
         lock (_queued)
         {
-            var all = _queued.ToList();
+            all = _queued.ToList();
             _queued.Clear();
-            return all;
         }
+
+        if (all.Count > 0)
+        {
+            RaiseChanged();
+        }
+
+        return all;
     }
 
     /// <summary>
@@ -664,24 +753,7 @@ public sealed partial class AgentSession : IDisposable
     }
 
     /// <summary>The messages the model sees: complete ones only; incomplete and interrupted replies stay in storage.</summary>
-    public IReadOnlyList<Message> Context()
-    {
-        var marker = LastCompaction;
-        if (marker is null)
-        {
-            return [.. _messages.Where(m => m.State == MessageState.Complete).Select(WithPrunedOutputs)];
-        }
-
-        var compaction = marker.Parts.OfType<CompactionPart>().Single();
-
-        // The turn that was running when the compaction happened keeps its thinking: its tool_use needs it.
-        var before = _messages.Where(m => m.State == MessageState.Complete && m.Seq < marker.Seq && !IsCompaction(m)).ToList();
-        bool midTurn = before.LastOrDefault() is { Role: Role.Assistant } last && last.Parts.OfType<ToolCallPart>().Any();
-        int keepThinkingFrom = compaction.PromptSeq is not null ? 0 : midTurn ? before.Where(m => m.Role == Role.User).Select(m => m.Seq).DefaultIfEmpty(0).Max() : marker.Seq;
-        var kept = _messages.Where(m => m.State == MessageState.Complete && !IsCompaction(m)
-            && (m.Seq >= compaction.KeepFromSeq || m.Seq == compaction.PromptSeq));
-        return [SummaryMessage(compaction), .. kept.Select(m => m.Seq < keepThinkingFrom ? WithoutSignedReasoning(m) : m).Select(WithPrunedOutputs)];
-    }
+    public IReadOnlyList<Message> Context() => ContextOf(_messages);
 
     private static string TitleFrom(string prompt)
     {
@@ -763,6 +835,25 @@ public sealed partial class AgentSession : IDisposable
         Info.LastModel = model;
         Info.ReasoningEffort = effort;
         _services.Store.UpdateSession(Info);
+        RaiseChanged();
+    }
+
+    private void RaiseChanged()
+    {
+        try
+        {
+            Changed?.Invoke();
+        }
+        catch (Exception e)
+        {
+            Log.Write("a listener of the session's changes failed", e);
+        }
+    }
+
+    private void SetWorking(bool working)
+    {
+        Volatile.Write(ref _working, working);
+        RaiseChanged();
     }
 
     /// <summary>
@@ -1096,12 +1187,16 @@ public sealed partial class AgentSession : IDisposable
         }
     }
 
+    /// <summary>The reference events of <paramref name="message"/> carry once the message is stored.</summary>
+    private StoredMessage StoredOf(Message message) => StoredMessage.Of(message, Agent.Name);
+
     private void AddUserMessage(string text, bool synthetic, IReadOnlyList<ToolImage>? images = null, string? source = null)
     {
         if (string.IsNullOrEmpty(Info.Title) && !synthetic && !IsSubAgent)
         {
             Info.Title = TitleFrom(text);
             _services.Store.UpdateSession(Info);
+            RaiseChanged();
         }
         var message = new Message
         {
@@ -1114,9 +1209,16 @@ public sealed partial class AgentSession : IDisposable
         }
 
         _services.Store.AppendMessage(message);
-        lock (_messagesLock)
+
+        // Joining the history and being announced are one step for a follower that is catching up, as a reply's pieces are.
+        lock (_streamLock)
         {
-            _messages.Add(message);
+            lock (_messagesLock)
+            {
+                _messages.Add(message);
+            }
+
+            _sink.Emit(new UserMessage(text, [.. images ?? []], synthetic, source) { Stored = StoredOf(message) });
         }
 
         _pendingChars += text.Length;
@@ -1451,8 +1553,12 @@ public sealed partial class AgentSession : IDisposable
                 }
 
                 ReportProgress(totals);
-                call.StartedAt = DateTimeOffset.UtcNow;
-                _sink.Emit(new ToolStarted(call.CallId, call.Tool, call.Input));
+                lock (_streamLock)
+                {
+                    call.StartedAt = DateTimeOffset.UtcNow;
+                    _sink.Emit(new ToolStarted(call.CallId, call.Tool, call.Input) { Stored = StoredOf(reply) });
+                }
+
                 var watch = Stopwatch.StartNew();
                 var result = await RunToolAsync(call, cancellationToken);
                 Finish(call, result, watch.ElapsedMilliseconds);
@@ -1486,11 +1592,20 @@ public sealed partial class AgentSession : IDisposable
             call.Truncated = result.Truncated;
             call.FullOutputPath = result.FullOutputPath;
             call.Images = [.. result.Images];
-            call.Status = result.Denied ? ToolStatus.Denied : result.IsError ? ToolStatus.Error : ToolStatus.Ok;
-            _services.Store.UpdateMessage(reply);
-            if (call.StartedAt is not null)
+            var status = result.Denied ? ToolStatus.Denied : result.IsError ? ToolStatus.Error : ToolStatus.Ok;
+            lock (_streamLock)
             {
-                _sink.Emit(new ToolFinished(call.CallId, call.Tool, call.Status.ToString().ToLowerInvariant(), call.Output, call.Truncated, ms) { Images = call.Images });
+                call.Status = status;
+                _services.Store.UpdateMessage(reply);
+                if (call.StartedAt is not null)
+                {
+                    var finished = new ToolFinished(call.CallId, call.Tool, status.ToString().ToLowerInvariant(), call.Output, call.Truncated, ms)
+                    {
+                        Images = call.Images,
+                        Stored = StoredOf(reply),
+                    };
+                    _sink.Emit(finished);
+                }
             }
         }
     }
@@ -1538,7 +1653,13 @@ public sealed partial class AgentSession : IDisposable
     private bool FilledContextWindow() => ContextWindow is { } window && LastUsage is { } u && u.PromptTokens + u.OutputTokens >= window * 0.99;
 
     /// <summary>A message the user sent during a run. It joins the conversation as a user message at the next step boundary.</summary>
-    public sealed record QueuedMessage(string Text, IReadOnlyList<ToolImage>? Images);
+    public sealed record QueuedMessage(string Text, IReadOnlyList<ToolImage>? Images)
+    {
+        private static int _lastId;
+
+        /// <summary>Names the message while it waits (<c>q1</c>, <c>q2</c>, ...), so it can be taken back whatever has been taken into the turn since.</summary>
+        public string Id { get; } = "q" + Interlocked.Increment(ref _lastId);
+    }
 
     /// <summary>The context is full and compacting didn't help (or was already tried): the run ends with finish <c>context</c>.</summary>
     private sealed class ContextFullException(string message) : Exception(message);
@@ -1581,16 +1702,20 @@ public sealed partial class AgentSession : IDisposable
             switch (e)
             {
                 case ReasoningChunk r:
-                    if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } open)
+                    lock (session._streamLock)
                     {
-                        open.Text += r.Text;
-                    }
-                    else
-                    {
-                        parts.Add(new ReasoningPart { Text = r.Text });
+                        if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } open)
+                        {
+                            open.Text += r.Text;
+                        }
+                        else
+                        {
+                            parts.Add(new ReasoningPart { Text = r.Text });
+                        }
+
+                        session._sink.Emit(new ReasoningDelta(r.Text) { Stored = session.StoredOf(Current) });
                     }
 
-                    session._sink.Emit(new ReasoningDelta(r.Text));
                     break;
                 case ReasoningSigned s:
                     if (parts.LastOrDefault() is ReasoningPart { Signature: null, Redacted: null } signed)
@@ -1607,16 +1732,20 @@ public sealed partial class AgentSession : IDisposable
                     parts.Add(new ReasoningPart { Redacted = redacted.Data });
                     break;
                 case TextChunk t:
-                    if (parts.LastOrDefault() is TextPart text)
+                    lock (session._streamLock)
                     {
-                        text.Text += t.Text;
-                    }
-                    else
-                    {
-                        parts.Add(new TextPart { Text = t.Text });
+                        if (parts.LastOrDefault() is TextPart text)
+                        {
+                            text.Text += t.Text;
+                        }
+                        else
+                        {
+                            parts.Add(new TextPart { Text = t.Text });
+                        }
+
+                        session._sink.Emit(new TextDelta(t.Text) { Stored = session.StoredOf(Current) });
                     }
 
-                    session._sink.Emit(new TextDelta(t.Text));
                     break;
                 case ToolCallBegun b:
                     var call = new ToolCallPart { CallId = b.CallId, Tool = b.Name };

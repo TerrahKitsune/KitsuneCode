@@ -2,6 +2,7 @@ using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Processes;
+using KitsuneCode.Core.Tools;
 
 namespace KitsuneCode.Cli.Headless;
 
@@ -66,7 +67,8 @@ internal sealed class InteractiveRun : IDisposable
             (text, _) => Task.FromResult(Send(text)),
             _ => Task.FromResult(Cancel()),
             end: End,
-            startRun: StartRun);
+            startRun: StartRun,
+            sendWithImages: (text, images, _) => Task.FromResult(Send(text, images)));
         ConsoleCancelEventHandler onCtrlC = (_, e) =>
         {
             e.Cancel = true;
@@ -142,7 +144,7 @@ internal sealed class InteractiveRun : IDisposable
     }
 
     /// <summary>A message: steering while a turn runs, else a new turn.</summary>
-    private string Send(string text)
+    private string Send(string text, IReadOnlyList<ToolImage>? images = null)
     {
         lock (_gate)
         {
@@ -153,10 +155,10 @@ internal sealed class InteractiveRun : IDisposable
 
             if (_turn is { IsCompleted: false })
             {
-                _session.QueueMessage(text);
+                _session.QueueMessage(text, images);
                 return ControlTarget.Queued;
             }
-            StartTurn(text);
+            StartTurn(text, images);
             return ControlTarget.Started;
         }
     }
@@ -190,7 +192,7 @@ internal sealed class InteractiveRun : IDisposable
         }
     }
 
-    private void StartTurn(string text) => StartTurn(token => _session.RunAsync(text, token, limits: _limits));
+    private void StartTurn(string text, IReadOnlyList<ToolImage>? images = null) => StartTurn(token => _session.RunAsync(text, token, limits: _limits, images: images));
 
     private void StartTurn(Func<CancellationToken, Task<RunResult>> work)
     {
@@ -222,14 +224,14 @@ internal sealed class InteractiveRun : IDisposable
                 var stopped = _session.UnqueueAll();
                 if (stopped.Count > 0)
                 {
-                    StartTurn(string.Join("\n\n", stopped.Select(m => m.Text)));
+                    StartTurn(string.Join("\n\n", stopped.Select(m => m.Text)), [.. stopped.SelectMany(m => m.Images ?? [])]);
                 }
 
                 return;
             }
             if (_session.UnqueueOldest() is { } next)
             {
-                StartTurn(next.Text);
+                StartTurn(next.Text, next.Images);
             }
         }
     }

@@ -22,6 +22,8 @@ public sealed record SessionStatus(
     int? ContextWindow,
     int Messages,
     int Queued,
+    string? LastMessageId,
+    int LastSeq,
     DateTimeOffset LastUsedAt)
 {
     public const int FormatVersion = 1;
@@ -49,10 +51,12 @@ public sealed record SessionStatus(
         session.ContextWindow,
         session.MessageCount,
         session.QueuedCount,
+        session.LastMessageId,
+        session.LastSeq,
         session.Info.LastUsedAt);
 
     /// <summary>Read from the store. The context window is a config matter, so a stored status has none.</summary>
-    public static SessionStatus FromStore(SessionInfo info, long contextTokens, bool live, string state) => new(
+    public static SessionStatus FromStore(SessionInfo info, long contextTokens, bool live, string state, (string Id, int Seq)? lastMessage = null) => new(
         info.Id,
         info.Folder,
         info.Title,
@@ -66,6 +70,8 @@ public sealed record SessionStatus(
         null,
         info.MessageCount,
         0,
+        lastMessage?.Id,
+        lastMessage?.Seq ?? 0,
         info.LastUsedAt);
 
     public static SessionStatus FromJson(JsonObject json) => new(
@@ -82,6 +88,8 @@ public sealed record SessionStatus(
         (int?)json["contextWindow"],
         (int)json["messages"]!,
         (int)json["queued"]!,
+        (string?)json["lastMessageId"],
+        (int?)json["lastSeq"] ?? 0,
         Timestamps.ParseUtc((string)json["lastUsedAt"]!));
 
     public JsonObject ToJson() => new()
@@ -89,6 +97,6 @@ public sealed record SessionStatus(
         ["id"] = Id, ["folder"] = Folder, ["title"] = Title, ["agent"] = Agent, ["model"] = Model, ["effort"] = Effort,
         ["live"] = Live, ["pid"] = Pid, ["state"] = State, ["contextTokens"] = ContextTokens, ["contextWindow"] = ContextWindow,
         ["contextPercent"] = ContextPercent is { } p ? Math.Round(p, 1) : null, ["messages"] = Messages, ["queued"] = Queued,
-        ["lastUsedAt"] = Timestamps.Utc(LastUsedAt),
+        ["lastMessageId"] = LastMessageId, ["lastSeq"] = LastSeq, ["lastUsedAt"] = Timestamps.Utc(LastUsedAt),
     };
 }
