@@ -8,7 +8,7 @@ namespace KitsuneCode.Cli.Ui;
 
 /// <summary>
 /// The <c>question</c> tool's dialog: one page per question, with the question and what each choice means written out in full.
-/// Esc or Decline on any page declines them all.
+/// Enter goes on to the next page and submits on the last; Esc on any page declines them all.
 /// </summary>
 internal sealed class DialogQuestions(IApplication app) : IQuestionAsker
 {
@@ -57,7 +57,8 @@ internal sealed class DialogQuestions(IApplication app) : IQuestionAsker
         var screen = Dialogs.ScreenSize(app);
         int width = Math.Max(40, screen.Width * 85 / 100);
         var text = PageText(question, width - 6);
-        string hint = question.MultiSelect ? "Space ticks an answer; several may be ticked." : "Pick one:";
+        string keys = last ? "Enter submits · Esc declines" : "Enter goes to the next question · Esc declines them all";
+        string hint = (question.MultiSelect ? "Space ticks an answer; several may be ticked" : "Pick one") + " · " + keys;
         string otherHint = question.MultiSelect ? "Or add an answer of your own:" : "Or type your own answer instead:";
 
         int listRow = text.Count + 3, otherRow = listRow + question.Options.Count + 1;
@@ -110,14 +111,7 @@ internal sealed class DialogQuestions(IApplication app) : IQuestionAsker
             e.Handled = true;
             Leave(Step.Next);
         };
-        var decline = new Button { Text = "Decline" };
-        decline.Accepting += (_, e) =>
-        {
-            e.Handled = true;
-            dialog.RequestStop();
-        };
         dialog.AddButton(next);
-        dialog.AddButton(decline);
 
         // Cancelled by the run, or answered through kc answer: the dialog closes too.
         using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => dialog);

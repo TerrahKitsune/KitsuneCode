@@ -266,8 +266,10 @@ internal sealed class ProviderDialogs(IApplication app, KitsunePaths paths, Http
             e.Handled = true;
             dialog.RequestStop();
         };
-        dialog.AddButton(add);
+
+        // Enter presses the button that was added last, whatever IsDefault says.
         dialog.AddButton(cancel);
+        dialog.AddButton(add);
         Dialogs.Run(app, dialog, fields);
         return result;
     }

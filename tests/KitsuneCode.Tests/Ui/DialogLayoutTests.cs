@@ -9,6 +9,7 @@ namespace KitsuneCode.Tests.Ui;
 /// Where the dialogs put their controls when they are really laid out (120 x 30): every control must lie inside the dialog's content area,
 /// which the border, buttons and shadow take rows from, and no two may overlap. A text field outside it is never drawn.
 /// </summary>
+[Collection("ui")]
 public class DialogLayoutTests
 {
     private const string LongMessage = "The server needs to know how you want the release notes written before it goes on, and it will not ask again for the rest of this session.";

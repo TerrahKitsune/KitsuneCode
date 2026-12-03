@@ -196,9 +196,11 @@ internal sealed class DialogElicitation(IApplication app) : IElicitationHandler
             e.Handled = true;
             dialog.RequestStop();
         };
-        dialog.AddButton(next);
+
+        // Enter presses the button that was added last, whatever IsDefault says, so the one that goes on comes last.
         dialog.AddButton(decline);
         dialog.AddButton(cancel);
+        dialog.AddButton(next);
 
         // Cancelled by the run, or answered through kc answer: the dialog closes too.
         using var closeOnCancel = Dialogs.CloseWhenCancelled(app, cancellationToken, () => dialog);
