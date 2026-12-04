@@ -71,6 +71,7 @@ Only `name` is required.
 | `hooks` | None | External commands run on events; see [Hooks](#hooks) |
 | `limits` | None | Run limits; see [Limits](#limits) |
 | `repeatLimit` | `3` | Identical tool calls in a row before the next is refused. `0` turns the guard off |
+| `textRepeatLimit` | `3` | How many times in a row a reply may say the same passage before it is stopped as a loop; see [Limits](#limits). `0` turns the guard off |
 | `output.maxLines`, `output.maxBytes` | `2000`, `51200` | Where a tool's output is cut for the model. The full output is saved in the session's log folder |
 | `compaction` | | See [Compaction](#compaction) |
 | `onOutputLimit` | Stop | What happens when a reply reaches the model's output limit; see [Limits](#limits) |
@@ -270,6 +271,12 @@ command line.
 
 `action` is `stop` (the default) or `retry`, which sends `message` to the model so it carries on, at most
 `maxRetries` times in a row.
+
+`textRepeatLimit` stops a reply that is caught in a loop instead of letting it run to the output limit. While the
+reasoning or the answer streams, `kc` checks whether it ends with the same passage, word for word, that many times
+in a row, the repeats together being at least 2,000 characters. Such a reply is stopped and kept in the session
+marked as incomplete, but not sent to the model again; the model is told why and asked once more. If the next reply
+loops too, the run ends with the limit `textRepeatLimit`. A passage that changes a little each time is not caught.
 
 ## Compaction
 

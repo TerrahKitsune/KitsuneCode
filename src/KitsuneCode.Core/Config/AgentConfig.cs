@@ -50,6 +50,9 @@ public sealed class AgentConfig
     public List<string> DelegateModels { get; set; } = [];
     public Permission ExternalPaths { get; set; } = Permission.Ask;
     public int RepeatLimit { get; set; } = 3;
+
+    /// <summary>How many times in a row a reply may say the same passage before it is stopped as a loop. 0 turns the guard off.</summary>
+    public int TextRepeatLimit { get; set; } = 3;
     public RunLimits Limits { get; set; } = new();
     public OutputLimits Output { get; set; } = new();
     public CompactionConfig Compaction { get; set; } = new();

@@ -91,6 +91,7 @@ public sealed partial class AgentSession
         var token = wallClock.Token;
         string finish = "stop";
         int stopContinues = 0;
+        bool askedAgainAfterRepeats = false;
         bool promptStored = false;
         if (FolderMissing)
         {
@@ -170,6 +171,16 @@ public sealed partial class AgentSession
                         throw new ContextFullException(again.Message);
                     }
                 }
+                catch (RepeatingReplyException e) when (!askedAgainAfterRepeats)
+                {
+                    // The stopped reply is marked incomplete, so the model is not sent its own loop to carry on from.
+                    askedAgainAfterRepeats = true;
+                    Log.Write("the reply repeated itself; asking again once: " + e.Message);
+                    Notify($"{e.Message} Asking the model again.");
+                    AddUserMessage(RepeatingReplyException.Note, synthetic: true, source: "repeat");
+                    continue;
+                }
+                askedAgainAfterRepeats = false;
                 finish = reply.Finish ?? "stop";
                 if (finish == "length" && !reply.ToolCalls.Any() && FilledContextWindow())
                 {
@@ -230,6 +241,11 @@ public sealed partial class AgentSession
         catch (LimitReachedException e)
         {
             return Limit(e.Limit);
+        }
+        catch (RepeatingReplyException e)
+        {
+            Notify($"{e.Message} It did so again after being told; the run ends here.");
+            return Limit("textRepeatLimit");
         }
         catch (ContextFullException e)
         {
@@ -545,13 +561,23 @@ public sealed partial class AgentSession
     /// <summary>The context is full and compacting didn't help (or was already tried): the run ends with finish <c>context</c>.</summary>
     private sealed class ContextFullException(string message) : Exception(message);
 
+    /// <summary>A reply was stopped while it streamed: it ended with the same passage over and over.</summary>
+    private sealed class RepeatingReplyException(int passage, int repeats)
+        : Exception($"The reply was stopped: it said the same {passage} characters at least {repeats} times in a row.")
+    {
+        /// <summary>What the model is told before it is asked again.</summary>
+        public const string Note = "Your last reply was stopped because it repeated the same passage over and over. Do not repeat it. Carry on with the task from where you were.";
+    }
+
     /// <summary>Builds the assistant message of one call from streamed provider events, saving it as it grows.</summary>
     private sealed class StreamingReply(AgentSession session)
     {
+        private const int RepeatCheckEvery = 256;
         private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(1);
         private readonly Dictionary<int, (ToolCallPart Part, StringBuilder Args)> _calls = [];
         private Message? _message;
         private DateTime _lastFlush = DateTime.UtcNow;
+        private int _uncheckedChars;
 
         private Message Current
         {
@@ -657,6 +683,8 @@ public sealed partial class AgentSession
                 session._services.Store.UpdateMessage(Current);
                 _lastFlush = DateTime.UtcNow;
             }
+
+            StopIfRepeating(e);
         }
 
         public Message Finish(string finish)
@@ -698,6 +726,44 @@ public sealed partial class AgentSession
                 }
 
             session._services.Store.UpdateMessage(_message);
+        }
+
+        /// <summary>Ends the call when the reasoning or the answer that just grew ends with the same passage over and over.</summary>
+        private void StopIfRepeating(ProviderEvent e)
+        {
+            int limit = session.Agent.Config.TextRepeatLimit;
+            int added = e switch
+            {
+                ReasoningChunk r => r.Text.Length,
+                TextChunk t => t.Text.Length,
+                _ => 0,
+            };
+            if (limit <= 0 || added == 0)
+            {
+                return;
+            }
+
+            _uncheckedChars += added;
+            if (_uncheckedChars < RepeatCheckEvery)
+            {
+                return;
+            }
+
+            _uncheckedChars = 0;
+            string grown = Current.Parts[^1] switch
+            {
+                ReasoningPart reasoning => reasoning.Text,
+                TextPart text => text.Text,
+                _ => string.Empty,
+            };
+
+            // One repeat is not a loop: a reply may quote itself once.
+            int repeats = Math.Max(2, limit);
+            int passage = RepeatedTail.PassageLength(grown, repeats);
+            if (passage > 0)
+            {
+                throw new RepeatingReplyException(passage, repeats);
+            }
         }
     }
 
