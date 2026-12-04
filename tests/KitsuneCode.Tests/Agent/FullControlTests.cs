@@ -242,6 +242,19 @@ public class FullControlTests
     }
 
     [Fact]
+    public async Task An_answer_given_while_the_request_is_still_being_announced_is_taken()
+    {
+        var pending = new PendingInput();
+        pending.Opened += info => pending.Answer(info.Id, PendingAnswers.Permission("allow"));
+        var request = new PermissionRequest("bash", JsonDocument.Parse("{}").RootElement, "bash: ls", "the bash tool");
+
+        var answer = await pending.WrapPermission(null).AskAsync(request, Token).WaitAsync(Patience, Token);
+
+        Assert.Equal(PermissionAnswer.AllowOnce, answer);
+        Assert.Null(pending.Waiting);
+    }
+
+    [Fact]
     public async Task A_cancelled_run_ends_its_pending_input()
     {
         using var f = Asking(Permission);
@@ -406,6 +419,55 @@ public class FullControlTests
     }
 
     [Fact]
+    public async Task A_continue_in_an_interactive_run_keeps_the_limits_the_run_was_started_with()
+    {
+        using var h = new SessionHarness();
+        h.Tools.Add(new AskTool(_ => Task.FromResult("x")));
+        h.Provider.Fail(new ProviderException(ProviderErrorKind.Auth, "offline")).ToolCall("ask", "{}").Text("never reached");
+        var events = new EventBroadcaster(h.Sink);
+        using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        var run = new InteractiveRun(session, events, new PendingInput(), new RunLimits { MaxSteps = 1 }, null);
+        var running = run.RunAsync(string.Empty, "startup");
+        var control = new SessionControl(h.Paths, h.Store);
+        await Wait.UntilAsync(async () => await ReachableAsync(control, session.Id), Token);
+        var failed = await control.SendAndWaitAsync(session.Id, "go", null, Token);
+        Assert.Equal("error", failed.Done!["finish"]!.GetValue<string>());
+
+        await control.CommandAsync(session.Id, "continue", string.Empty, Token);
+        var continued = await control.WaitAsync(session.Id, null, Token);
+
+        Assert.Equal(("limit", ExitCode.Limit), (continued.Done!["finish"]!.GetValue<string>(), continued.ExitCode));
+        await control.EndAsync(session.Id, Token);
+        await running.WaitAsync(Patience, Token);
+    }
+
+    [Fact]
+    public async Task A_compact_command_that_throws_ends_with_a_done_event_and_the_run_goes_on()
+    {
+        using var h = new SessionHarness();
+        File.WriteAllText(Path.Combine(h.Paths.AgentsDir, "lost.json"), """{ "name": "lost", "systemPrompt": "sys", "compaction": { "promptFile": "C:/no/such/prompt.md" } }""");
+        h.Provider.Text("one").Text("two").Text("three");
+        var events = new EventBroadcaster(h.Sink);
+        using var session = AgentSession.Create(h.Services(), events, h.Folder, "lost", null);
+        var run = new InteractiveRun(session, events, new PendingInput(), new RunLimits(), null);
+        var running = run.RunAsync(string.Empty, "startup");
+        var control = new SessionControl(h.Paths, h.Store);
+        await Wait.UntilAsync(async () => await ReachableAsync(control, session.Id), Token);
+        await control.SendAndWaitAsync(session.Id, "first", null, Token);
+        await control.SendAndWaitAsync(session.Id, "second", null, Token);
+
+        await control.CommandAsync(session.Id, "compact", string.Empty, Token);
+        var failed = await control.WaitAsync(session.Id, null, Token);
+        Assert.Equal(("error", ExitCode.Failure), (failed.Done!["finish"]!.GetValue<string>(), failed.ExitCode));
+        Assert.Contains(h.Sink.Of<Core.Events.RunError>(), e => e.Message.Contains("compaction prompt file"));
+
+        var next = await control.SendAndWaitAsync(session.Id, "third", null, Token);
+        Assert.Equal(("three", 0), (next.Answer, next.ExitCode));
+        await control.EndAsync(session.Id, Token);
+        Assert.Equal(0, await running.WaitAsync(Patience, Token));
+    }
+
+    [Fact]
     public async Task Console_commands_over_the_pipe_reply_with_status_and_result_and_refuse_during_a_turn()
     {
         using var f = new Fixture();
@@ -464,6 +526,21 @@ public class FullControlTests
         using var status = StartKc(dir.Path, "status", id, "--json");
         await status.WaitForExitAsync(Token).WaitAsync(Patience, Token);
         Assert.DoesNotContain("\"live\":true", await status.StandardOutput.ReadToEndAsync(Token));
+        await kc.WaitForExitAsync(Token).WaitAsync(Patience, Token);
+        Assert.Equal(0, kc.ExitCode);
+    }
+
+    [Fact]
+    public async Task The_kc_process_with_cli_interactive_names_its_session_while_its_stdin_is_still_open()
+    {
+        using var dir = new TempDir();
+        using var kc = StartKc(dir.Path, "run", "--cli-interactive");
+
+        string id = await SessionIdAsync(kc);
+
+        using var end = StartKc(dir.Path, "end", id);
+        await end.WaitForExitAsync(Token).WaitAsync(Patience, Token);
+        Assert.Equal(0, end.ExitCode);
         await kc.WaitForExitAsync(Token).WaitAsync(Patience, Token);
         Assert.Equal(0, kc.ExitCode);
     }
@@ -627,6 +704,7 @@ public class FullControlTests
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             WorkingDirectory = home,
         };
+        KitsuneCode.Tests.KcProcess.Utf8(start);
         KitsuneCode.Tests.KcProcess.Isolate(start, home);
         if (environment is { } variable)
         {

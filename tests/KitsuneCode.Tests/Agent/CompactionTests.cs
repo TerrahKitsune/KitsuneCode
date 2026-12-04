@@ -134,6 +134,39 @@ public class CompactionTests
     }
 
     [Fact]
+    public async Task A_server_that_reports_no_usage_still_compacts_by_the_size_of_the_text()
+    {
+        using var h = TinyWindow();
+        string longReply = new('x', 1200);
+        h.Provider.Reply(Reply(longReply, 0)).Reply(Reply(longReply, 0)).Reply(Reply("SUMMARY", 0)).Reply(Reply("three", 0));
+        using var session = h.NewSession("small");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+        Assert.True(session.ContextEstimate >= 600, $"{session.ContextEstimate} should count both replies");
+
+        await session.RunAsync("third", CancellationToken.None);
+
+        Assert.Single(h.Sink.Of<CompactionHappened>());
+    }
+
+    [Fact]
+    public async Task A_manual_compaction_that_throws_ends_as_an_error_run()
+    {
+        using var h = new SessionHarness();
+        File.WriteAllText(Path.Combine(h.Paths.AgentsDir, "lost.json"), """{ "name": "lost", "systemPrompt": "sys", "compaction": { "promptFile": "C:/no/such/prompt.md" } }""");
+        h.Provider.Text("one").Text("two");
+        using var session = h.NewSession("lost");
+        await session.RunAsync("first", CancellationToken.None);
+        await session.RunAsync("second", CancellationToken.None);
+
+        var result = await session.CompactRunAsync(CancellationToken.None);
+
+        Assert.Equal(("error", ExitCode.Failure), (result.Finish, result.ExitCode));
+        Assert.Contains(h.Sink.Of<RunError>(), e => e.Message.Contains("compaction prompt file"));
+        Assert.Equal("error", h.Sink.Of<RunDone>().Last().Finish);
+    }
+
+    [Fact]
     public async Task An_empty_summary_leaves_the_history_as_it_is()
     {
         using var h = new SessionHarness();

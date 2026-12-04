@@ -18,31 +18,42 @@ namespace KitsuneCode.Cli.Commands;
 /// <summary>The commands that see and work running sessions: the CLI over <see cref="SessionControl"/>.</summary>
 internal static class ControlCommands
 {
-    public const string Usage = """
-        Usage:
-          kc sessions --live [--all] [--json]
-          kc status <id> [--json]
-          kc read <id> [--last N | --from <message id> [--last N] | --context] [--subagents] [--json]
-          kc stats <id> [--json]
-          kc send <id> [text] [--image <file>]... [--wait [--timeout 10m] [--quiet] | --events [--timeout 10m]] [--json]     (the text comes from stdin when it is not given; after -- it is all text)
-          kc wait <id> [--timeout 10m] [--quiet | --json]
-          kc pending <id> [--json]
-          kc answer <id> <pending id> allow | always | deny
-          kc answer <id> <pending id> decline | cancel | '{"field":"value"}'     (elicitation; JSON may come from stdin)
-          kc answer <id> <pending id> <value per question> | decline            (question: option label, other:<text>, a|b for several)
-          kc answer <id> <pending id> <answer> --events [--timeout 10m]          (answer, then the turn's events until it ends or asks again)
-          kc agent <id> <name> | kc model <id> <provider/key> | kc effort <id> <level>   (between turns)
-          kc command <id> <command> [argument] [--json]                           (a console command of the session: title, undo, compact, ...)
-          kc command <id> compact|continue|<skill> [argument] --wait [--timeout 10m] [--quiet] | --events [--timeout 10m]
-          kc mcp <id> [--json]                                                   (the session's MCP servers and how each is doing)
-          kc queue <id> [--json]                                                 (the messages waiting for the running turn)
-          kc unqueue <id> <queued id> [--json]                                   (take a queued message back)
-          kc cancel <id> [--json]
-          kc end <id> [--json]                                                   (a kc run --cli-interactive session)
-          kc events <id> [--from <message id> [--last N]] [--until-done [--timeout 10m]]
-        """;
+    /// <summary>Every command takes this one: it asks for JSON output.</summary>
+    internal const string JsonOption = "--json";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>The commands for running sessions: the options each takes besides <see cref="JsonOption"/>, and what runs it.</summary>
+    private static readonly Dictionary<string, Command> Table = new()
+    {
+        ["sessions"] = new(["--live", "--all"], ListLiveAsync),
+        ["status"] = new([], (control, parsed, stdout, token) => StatusAsync(control, Id(parsed), parsed, stdout, token)),
+        ["read"] = new(["--last", "--from", "--context", "--subagents"], (control, parsed, stdout, _) => Task.FromResult(Read(control, Id(parsed), parsed, stdout))),
+        ["stats"] = new([], (control, parsed, stdout, _) => Task.FromResult(Stats(control, Id(parsed), parsed, stdout))),
+        ["send"] = new(["--image", "--wait", "--timeout", "--quiet", "--events"], (control, parsed, stdout, token) => SendAsync(control, Id(parsed), parsed, stdout, token)),
+        ["wait"] = new(["--timeout", "--quiet"], (control, parsed, stdout, token) => WaitAsync(control, Id(parsed), parsed, stdout, token)),
+        ["pending"] = new([], (control, parsed, stdout, token) => PendingAsync(control, Id(parsed), parsed, stdout, token)),
+        ["answer"] = new(["--events", "--timeout"], (control, parsed, stdout, token) => AnswerAsync(control, Id(parsed), parsed, stdout, token)),
+        ["agent"] = new([], (control, parsed, stdout, token) => SwitchAsync(control, Id(parsed), parsed, stdout, token)),
+        ["model"] = new([], (control, parsed, stdout, token) => SwitchAsync(control, Id(parsed), parsed, stdout, token)),
+        ["effort"] = new([], (control, parsed, stdout, token) => SwitchAsync(control, Id(parsed), parsed, stdout, token)),
+        ["command"] = new(["--wait", "--timeout", "--quiet", "--events"], (control, parsed, stdout, token) => CommandAsync(control, Id(parsed), parsed, stdout, token)),
+        ["mcp"] = new([], (control, parsed, stdout, token) => McpAsync(control, Id(parsed), parsed, stdout, token)),
+        ["queue"] = new([], (control, parsed, stdout, token) => QueueAsync(control, Id(parsed), parsed, stdout, token)),
+        ["unqueue"] = new([], (control, parsed, stdout, token) => UnqueueAsync(control, Id(parsed), parsed, stdout, token)),
+        ["cancel"] = new([], (control, parsed, stdout, token) => CancelAsync(control, Id(parsed), parsed, stdout, token)),
+        ["end"] = new([], (control, parsed, stdout, token) => EndAsync(control, Id(parsed), parsed, stdout, token)),
+        ["events"] = new(["--from", "--last", "--until-done", "--timeout"], (control, parsed, stdout, token) => EventsAsync(control, Id(parsed), parsed, stdout, token)),
+    };
+
+    /// <summary>The options of every command, <see cref="JsonOption"/> among them.</summary>
+    private static readonly HashSet<string> KnownOptions = [JsonOption, .. Table.Values.SelectMany(command => command.Options)];
+
+    /// <summary>The commands and the options each takes besides <see cref="JsonOption"/>.</summary>
+    internal static IReadOnlyDictionary<string, IReadOnlyList<string>> Options { get; } = Table.ToDictionary(entry => entry.Key, entry => (IReadOnlyList<string>)entry.Value.Options);
+
+    /// <summary>Whether <paramref name="args"/> is one of these commands. <c>kc sessions</c> is one only with <c>--live</c>; without, it lists the stored sessions.</summary>
+    public static bool Handles(string[] args) => args.Length > 0 && Table.ContainsKey(args[0]) && (args[0] != "sessions" || args.Contains("--live"));
 
     public static async Task<int> RunAsync(KitsunePaths paths, string[] args)
     {
@@ -63,32 +74,12 @@ internal static class ControlCommands
 
             using var store = new SqliteSessionStore(paths.Database);
             var control = new SessionControl(paths, store);
-            var token = cancel.Token;
-            return parsed.Command switch
-            {
-                "sessions" => await ListLiveAsync(control, parsed, stdout, token),
-                "status" => await StatusAsync(control, Id(parsed), parsed, stdout, token),
-                "read" => Read(control, Id(parsed), parsed, stdout),
-                "stats" => Stats(control, Id(parsed), parsed, stdout),
-                "send" => await SendAsync(control, Id(parsed), parsed, stdout, token),
-                "wait" => await WaitAsync(control, Id(parsed), parsed, stdout, token),
-                "pending" => await PendingAsync(control, Id(parsed), parsed, stdout, token),
-                "answer" => await AnswerAsync(control, Id(parsed), parsed, stdout, token),
-                "agent" or "model" or "effort" => await SwitchAsync(control, Id(parsed), parsed, stdout, token),
-                "command" => await CommandAsync(control, Id(parsed), parsed, stdout, token),
-                "mcp" => await McpAsync(control, Id(parsed), parsed, stdout, token),
-                "queue" => await QueueAsync(control, Id(parsed), parsed, stdout, token),
-                "unqueue" => await UnqueueAsync(control, Id(parsed), parsed, stdout, token),
-                "cancel" => await CancelAsync(control, Id(parsed), parsed, stdout, token),
-                "end" => await EndAsync(control, Id(parsed), parsed, stdout, token),
-                "events" => await EventsAsync(control, Id(parsed), parsed, stdout, token),
-                _ => throw new UsageException($"unknown command {parsed.Command}."),
-            };
+            return await Table[parsed.Command].Run(control, parsed, stdout, cancel.Token);
         }
         catch (UsageException e)
         {
             Console.Error.WriteLine($"kc {args[0]}: {e.Message}");
-            Console.Error.WriteLine(Usage);
+            Console.Error.WriteLine(Help.For(args[0]) ?? Help.Text);
             return ExitCode.Usage;
         }
         catch (Exception e) when (e is SessionException or IOException or UnauthorizedAccessException)
@@ -105,8 +96,20 @@ internal static class ControlCommands
 
     internal static Parsed Parse(string[] args)
     {
+        if (!Table.TryGetValue(args[0], out var command))
+        {
+            throw new UsageException($"unknown command {args[0]}.");
+        }
+
         var positionals = new List<string>();
-        bool json = false, all = false, wait = false, quiet = false, subagents = false, events = false, untilDone = false, context = false;
+        bool json = false;
+        bool all = false;
+        bool wait = false;
+        bool quiet = false;
+        bool subagents = false;
+        bool events = false;
+        bool untilDone = false;
+        bool context = false;
         string? from = null;
         var images = new List<string>();
         int? last = null;
@@ -120,6 +123,12 @@ internal static class ControlCommands
                 positionals.AddRange(args[(i + 1)..]);
                 break;
             }
+
+            if (KnownOptions.Contains(args[i]) && args[i] != JsonOption && !command.Options.Contains(args[i]))
+            {
+                throw new UsageException($"{args[i]} is not an option of kc {args[0]}.");
+            }
+
             switch (args[i])
             {
                 case "--json":
@@ -286,8 +295,6 @@ internal static class ControlCommands
             throw new UsageException("--from takes no --subagents.");
         }
 
-        RequireNoFollowOptions(parsed);
-
         // One event per line whatever the options: --json is accepted for the scripts that pass it.
         IReadOnlyList<SessionEvent> replay;
         if (parsed.Context)
@@ -416,7 +423,9 @@ internal static class ControlCommands
             {
                 case PendingInfo.Permission:
                     bool repeated = d["repeatedCalls"] is not null;
-                    stdout.WriteLine(repeated ? $"{p.Id}  permission  the model has made the same {d["tool"]} call {d["repeatedCalls"]} times and was told to stop" : $"{p.Id}  permission  the agent wants to run {d["reason"]}");
+                    stdout.WriteLine(repeated
+                        ? $"{p.Id}  permission  the model has made the same {d["tool"]} call {d["repeatedCalls"]} times and was told to stop"
+                        : $"{p.Id}  permission  the agent wants to run {d["reason"]}");
                     foreach (var line in ((string?)d["text"] ?? string.Empty).Split('\n'))
                     {
                         stdout.WriteLine($"    {line}");
@@ -434,7 +443,11 @@ internal static class ControlCommands
                     if (d["schema"]?["properties"] is JsonObject properties)
                     {
                         foreach (var (name, property) in properties)
-                            stdout.WriteLine($"    {name} ({property?["type"]}{(d["schema"]?["required"] is JsonArray required && required.Any(r => (string?)r == name) ? ", required" : string.Empty)}){(property?["description"] is { } text ? $": {text}" : string.Empty)}");
+                        {
+                            bool isRequired = d["schema"]?["required"] is JsonArray required && required.Any(r => (string?)r == name);
+                            string description = property?["description"] is { } text ? $": {text}" : string.Empty;
+                            stdout.WriteLine($"    {name} ({property?["type"]}{(isRequired ? ", required" : string.Empty)}){description}");
+                        }
                     }
 
                     stdout.WriteLine("    answer: decline | cancel | a JSON object of the values");
@@ -748,11 +761,6 @@ internal static class ControlCommands
 
     private static void RequireWaitOptions(Parsed parsed)
     {
-        if (parsed.Images.Count > 0 && parsed.Command != "send")
-        {
-            throw new UsageException("--image belongs to kc send.");
-        }
-
         if (parsed.Events && (parsed.Wait || parsed.Quiet))
         {
             throw new UsageException("--events excludes --wait and --quiet.");
@@ -767,22 +775,27 @@ internal static class ControlCommands
         {
             throw new UsageException("--quiet needs --wait.");
         }
-
-        if (parsed.UntilDone || parsed.From is not null || parsed.Context)
-        {
-            throw new UsageException($"{parsed.Command} takes no --until-done, --from or --context.");
-        }
     }
 
-    private static void RequireNoFollowOptions(Parsed parsed)
-    {
-        if (parsed.Wait || parsed.Events || parsed.Quiet || parsed.UntilDone || parsed.Timeout is not null)
-        {
-            throw new UsageException("read takes only --last, --from, --context and --subagents.");
-        }
-    }
+    internal sealed record Parsed(
+        string Command,
+        List<string> Positionals,
+        bool Json,
+        bool All,
+        int? Last,
+        bool Wait,
+        TimeSpan? Timeout,
+        string? JsonValue,
+        bool Quiet,
+        bool Subagents,
+        bool Events,
+        bool UntilDone,
+        string? From,
+        bool Context,
+        IReadOnlyList<string> Images);
 
-    internal sealed record Parsed(string Command, List<string> Positionals, bool Json, bool All, int? Last, bool Wait, TimeSpan? Timeout, string? JsonValue, bool Quiet, bool Subagents, bool Events, bool UntilDone, string? From, bool Context, IReadOnlyList<string> Images);
+    /// <summary>One command: the options it takes besides <see cref="JsonOption"/>, and what runs it.</summary>
+    private sealed record Command(string[] Options, Func<SessionControl, Parsed, TextWriter, CancellationToken, Task<int>> Run);
 
     /// <summary>Writes lines through <see cref="TerminalText.Clean"/>.</summary>
     private sealed class CleanWriter(TextWriter inner)

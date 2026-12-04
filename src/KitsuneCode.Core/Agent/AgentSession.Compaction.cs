@@ -106,6 +106,12 @@ public sealed partial class AgentSession
             _sink.Emit(new RunError(e.Message, false));
             return Done("error", ExitCode.Failure, 1);
         }
+        catch (Exception e)
+        {
+            Log.Write("compaction failed", e);
+            _sink.Emit(new RunError($"The compaction failed: {e.Message}", false));
+            return Done("error", ExitCode.Failure, 0);
+        }
         finally
         {
             SetWorking(false);
@@ -203,7 +209,7 @@ public sealed partial class AgentSession
     private void InitContextEstimate()
     {
         var last = _messages.LastOrDefault(m => m.State == MessageState.Complete);
-        if (LastUsage is { } usage && last is not null && !IsCompaction(last) && usage.MessageId == last.Id)
+        if (LastUsage is { PromptTokens: > 0 } usage && last is not null && !IsCompaction(last) && usage.MessageId == last.Id)
         {
             _contextTokens = usage.PromptTokens + usage.OutputTokens;
             _pendingChars = 0;
@@ -379,13 +385,7 @@ public sealed partial class AgentSession
         RefreshEnvironment();
         ResetContextEstimate();
 
-        if (Hooks.Has("PostCompact"))
-        {
-            var input = ContextHookInput("PostCompact");
-            input["trigger"] = trigger;
-            input["compact_summary"] = summary;
-            await Hooks.RunAsync("PostCompact", input, null, cancellationToken);
-        }
+        await _hooks.AfterCompactAsync(trigger, summary, cancellationToken);
 
         // The session's SessionStart hooks belong to the session; a sub-agent keeps the context it was given.
         if (!IsSubAgent)
@@ -460,15 +460,11 @@ public sealed partial class AgentSession
 
     private async Task<string> CompactionInstructionsAsync(string trigger, CancellationToken cancellationToken)
     {
-        if (Hooks.Has("PreCompact"))
+        if (await _hooks.BeforeCompactAsync(trigger, cancellationToken) is { } fromHook)
         {
-            var input = ContextHookInput("PreCompact");
-            input["trigger"] = trigger;
-            if ((await Hooks.RunAsync("PreCompact", input, null, cancellationToken)).AdditionalContext is { } fromHook)
-            {
-                return fromHook;
-            }
+            return fromHook;
         }
+
         var compaction = Agent.Config.Compaction;
         if (compaction.PromptFile is { } file)
         {

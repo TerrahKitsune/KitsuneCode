@@ -43,6 +43,35 @@ public class ControlClientTests
         Assert.Contains("went away", refusal);
     }
 
+    [Fact]
+    public async Task A_follow_that_a_session_never_accepts_is_given_up_instead_of_hanging()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string id = "ses_clienttest" + Guid.NewGuid().ToString("N")[..8];
+        await using var server = new NamedPipeServerStream(ControlProtocol.PipeName(id), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var connected = server.WaitForConnectionAsync(token);
+
+        var refusal = await Assert.ThrowsAsync<SessionException>(() => ControlClient.FollowAsync(
+            id,
+            new JsonObject { ["cmd"] = "events" },
+            _ => Task.CompletedTask,
+            token,
+            TimeSpan.FromMilliseconds(300)));
+
+        await connected;
+        Assert.StartsWith($"Session {id} is open, but did not answer within", refusal.Message);
+    }
+
+    [Fact]
+    public void A_wait_with_a_timeout_gives_the_session_that_long_and_a_margin_to_answer_and_one_without_waits_for_ever()
+    {
+        var margin = TimeSpan.FromSeconds(10);
+
+        Assert.Equal(TimeSpan.FromSeconds(70), SessionControl.WaitReplyTimeout(TimeSpan.FromMinutes(1), margin));
+        Assert.Equal(margin, SessionControl.WaitReplyTimeout(TimeSpan.Zero, margin));
+        Assert.Equal(Timeout.InfiniteTimeSpan, SessionControl.WaitReplyTimeout(null, margin));
+    }
+
     /// <summary>Serves an accepted follow with the given event lines on the pipe of a made-up session, then drops the connection.</summary>
     private static async Task<(List<string> Heard, string? Refusal)> FollowAnsweredWithAsync(string[] events)
     {

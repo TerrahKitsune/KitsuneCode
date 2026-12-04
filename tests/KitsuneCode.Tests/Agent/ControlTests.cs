@@ -3,6 +3,7 @@ using KitsuneCode.Cli.Headless;
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Conversation;
+using KitsuneCode.Core.Export;
 using KitsuneCode.Core.Storage;
 
 namespace KitsuneCode.Tests.Agent;
@@ -94,13 +95,15 @@ public class ControlTests
         // Written by the follower's task and read by this one.
         var heard = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var following = Task.Run(
-            async () =>
-            {
-                await foreach (var line in live.Control.EventsAsync(live.Id, Timeout))
+            () => live.Control.FollowAsync(
+                live.Id,
+                new FollowOptions(),
+                line =>
                 {
                     heard.Enqueue(line);
-                }
-            },
+                    return Task.CompletedTask;
+                },
+                Timeout),
             TestContext.Current.CancellationToken);
 
         // Notices ping the follower until it hears one, so it is subscribed before the turn starts.
@@ -144,7 +147,7 @@ public class ControlTests
 
         Assert.Equal(1, SessionStatus.FormatVersion);
 
-        var read = live.Control.ReadJson(live.Id, null);
+        var read = SessionExporter.Export(h.Store, live.Id);
         Assert.Equal(1, read["formatVersion"]!.GetValue<int>());
     }
 
@@ -189,7 +192,7 @@ public class ControlTests
 
         await Assert.ThrowsAsync<SessionNotLiveException>(() => control.SendAsync(id, "hi", Timeout));
         await Assert.ThrowsAsync<SessionNotLiveException>(() => control.CancelAsync(id, Timeout));
-        Assert.Throws<SessionNotLiveException>(() => control.EventsAsync(id, Timeout));
+        await Assert.ThrowsAsync<SessionNotLiveException>(() => control.FollowAsync(id, new FollowOptions(), _ => Task.CompletedTask, Timeout));
         var missing = await Assert.ThrowsAsync<UnknownSessionException>(() => control.StatusAsync("ses_nope", Timeout));
         Assert.Equal("No session ses_nope.", missing.Message);
         Assert.Equal($"Session {id} is not live.", (await Assert.ThrowsAsync<SessionNotLiveException>(() => control.SendAsync(id, "hi", Timeout))).Message);

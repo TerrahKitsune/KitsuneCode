@@ -1,6 +1,7 @@
 using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
+using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Processes;
 using KitsuneCode.Core.Tools;
 
@@ -58,7 +59,10 @@ internal sealed class InteractiveRun : IDisposable
         }
     }
 
-    public async Task<int> RunAsync(string firstPrompt, string startSource)
+    public Task<int> RunAsync(string firstPrompt, string startSource) => RunAsync(Task.FromResult(firstPrompt), startSource);
+
+    /// <param name="firstPrompt">The first prompt, once it has been read: the run is up and takes messages before that.</param>
+    public async Task<int> RunAsync(Task<string> firstPrompt, string startSource)
     {
         var target = new ControlTarget(
             _session,
@@ -96,11 +100,7 @@ internal sealed class InteractiveRun : IDisposable
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default);
-            if (!string.IsNullOrWhiteSpace(firstPrompt))
-            {
-                Send(firstPrompt);
-            }
-
+            _ = SendFirstPromptAsync(firstPrompt);
             await WaitForEndAsync();
             return ExitCode.Ok;
         }
@@ -140,6 +140,35 @@ internal sealed class InteractiveRun : IDisposable
             {
                 _turnCancel?.Dispose();
             }
+        }
+    }
+
+    /// <summary>Sends the first prompt once it has been read; a run whose stdin never ends goes on without one.</summary>
+    private async Task SendFirstPromptAsync(Task<string> reading)
+    {
+        string prompt;
+        try
+        {
+            prompt = await reading;
+        }
+        catch (IOException e)
+        {
+            _session.Notify($"The first prompt could not be read from stdin: {e.Message}");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            return;
+        }
+
+        try
+        {
+            Send(prompt);
+        }
+        catch (SessionException)
+        {
+            // The run ended before stdin did: there is no turn left to start.
         }
     }
 
@@ -184,7 +213,7 @@ internal sealed class InteractiveRun : IDisposable
                     StartTurn(_session.CompactRunAsync);
                     break;
                 case ContinueRun:
-                    StartTurn(_session.ContinueAsync);
+                    StartTurn(token => _session.ContinueAsync(token, _limits));
                     break;
                 default:
                     throw new SessionException($"This session does not start {command.GetType().Name} from a command.");
@@ -202,9 +231,26 @@ internal sealed class InteractiveRun : IDisposable
         _idleSince = DateTime.UtcNow;
         _turn = Task.Run(async () =>
         {
-            var result = await work(token);
+            var result = await EndingAsync(work, token);
             Finished(result);
         });
+    }
+
+    /// <summary>A turn that throws ends as a failed one, with its error and done events, so whoever waits for it hears it end and the next turn can start.</summary>
+    private async Task<RunResult> EndingAsync(Func<CancellationToken, Task<RunResult>> work, CancellationToken token)
+    {
+        try
+        {
+            return await work(token);
+        }
+        catch (Exception e)
+        {
+            _session.Log.Write("turn failed", e);
+            var result = new RunResult("error", ExitCode.Failure, new RunTotals(0, 0, 0, 0, 0, null, 0));
+            _events.Emit(new RunError($"The run failed: {e.Message}", false));
+            _events.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
+            return result;
+        }
     }
 
     /// <summary>A message that arrived just after the turn's last step starts the next turn; the rest of what was queued follows as steering.</summary>

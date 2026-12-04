@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using KitsuneCode.Core.Config;
 
 namespace KitsuneCode.Tests;
@@ -23,6 +24,30 @@ internal static class KcProcess
         }
     }
 
+    /// <summary>
+    /// Talks to a launched kc in UTF-8, as kc reads and writes its standard streams. Left unset, they are read and written in the
+    /// code page of the test host's console, which differs between a terminal and Visual Studio. Only redirected streams take an
+    /// encoding.
+    /// </summary>
+    public static void Utf8(ProcessStartInfo start)
+    {
+        var utf8 = new UTF8Encoding(false);
+        if (start.RedirectStandardInput)
+        {
+            start.StandardInputEncoding = utf8;
+        }
+
+        if (start.RedirectStandardOutput)
+        {
+            start.StandardOutputEncoding = utf8;
+        }
+
+        if (start.RedirectStandardError)
+        {
+            start.StandardErrorEncoding = utf8;
+        }
+    }
+
     /// <summary>Runs kc with <paramref name="stdin"/> as its input (nothing when null), and returns its exit code and what it wrote to stdout and stderr. A kc still running when the wait ends is killed.</summary>
     public static async Task<(int Exit, string Output, string Error)> RunWithInputAsync(string profile, string? home, string? stdin, params string[] args)
     {
@@ -31,6 +56,7 @@ internal static class KcProcess
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             WorkingDirectory = profile,
         };
+        Utf8(start);
         Isolate(start, profile, home);
         using var kc = Process.Start(start)!;
         try

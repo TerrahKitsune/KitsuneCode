@@ -141,6 +141,26 @@ public class ConfigLoaderTests
     }
 
     [Theory]
+    [InlineData("config.json", """{ "defaults": null }""")]
+    [InlineData("providers/p.json", """{ "connection": null }""")]
+    [InlineData("providers/p.json", """{ "connection": { "type": "openai", "baseUrl": "http://x/v1" }, "models": { "x": null } }""")]
+    [InlineData("mcp.json", """{ "servers": { "a": null } }""")]
+    [InlineData("agents/a.json", """{ "name": "a", "tools": null }""")]
+    [InlineData("agents/a.json", """{ "name": "a", "hooks": { "Stop": null } }""")]
+    [InlineData("agents/a.json", """{ "name": "a", "hooks": { "Stop": [null] } }""")]
+    [InlineData("agents/a.json", """{ "name": "a", "compaction": null }""")]
+    [InlineData("agents/a.json", """{ "name": "a", "limits": null }""")]
+    public void An_explicit_null_where_a_value_belongs_is_a_config_error_naming_the_file(string name, string json)
+    {
+        using var dir = new TempDir();
+        string file = dir.File(name, json);
+
+        var error = Assert.Throws<ConfigException>(() => ConfigLoader.Load(new KitsunePaths(dir.Path)));
+
+        Assert.Equal(file, error.File);
+    }
+
+    [Theory]
     [InlineData("mcp__my.srv__*")]
     [InlineData("mcp__srv__fs/read")]
     [InlineData("mcp__srv__a b")]

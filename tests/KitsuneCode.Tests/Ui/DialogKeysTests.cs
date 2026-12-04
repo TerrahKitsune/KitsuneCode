@@ -72,6 +72,112 @@ public class DialogKeysTests
         Assert.Null(escaped);
     }
 
+    [Fact]
+    public void Enter_on_a_permission_prompt_allows_once_and_esc_answers_nothing()
+    {
+        var entered = Press(app => DialogPermissionPrompt.Show(app, "Permission", "The agent wants to run ls.", "Allow once", "Deny"), Key.Enter);
+        var escaped = Press(app => DialogPermissionPrompt.Show(app, "Permission", "The agent wants to run ls.", "Allow once", "Deny"), Key.Esc);
+
+        Assert.Equal(0, entered);
+        Assert.Null(escaped);
+    }
+
+    [Fact]
+    public void A_permission_prompt_taller_than_the_screen_opens_at_the_top_and_scrolls_with_the_arrow_keys()
+    {
+        OnlyOn.Terminal();
+        using IApplication app = Application.Create();
+        app.Init(null);
+        string message = "The agent wants to run edit.\n\n" + string.Join('\n', Enumerable.Range(1, 200).Select(n => $"line {n}"));
+        int? topWhenOpened = null;
+        int? topAfterTwoDown = null;
+        app.AddTimeout(TimeSpan.FromMilliseconds(300), () =>
+        {
+            var text = app.TopRunnableView!.SubViews.OfType<TextView>().Single();
+            topWhenOpened = text.Viewport.Y;
+            app.InjectKey(Key.CursorDown);
+            app.InjectKey(Key.CursorDown);
+            topAfterTwoDown = text.Viewport.Y;
+            app.InjectKey(Key.Esc);
+            return false;
+        });
+
+        DialogPermissionPrompt.Show(app, "Permission", message, "Allow once", "Deny");
+
+        Assert.Equal(0, topWhenOpened);
+        Assert.Equal(2, topAfterTwoDown);
+    }
+
+    [Fact]
+    public void A_question_taller_than_the_screen_keeps_its_choices_in_view_and_scrolls_with_page_down()
+    {
+        OnlyOn.Terminal();
+        using IApplication app = Application.Create();
+        app.Init(null);
+        var tall = Colour with { Text = string.Join(' ', Enumerable.Range(1, 3000).Select(n => $"word{n}")) };
+        int? topWhenOpened = null;
+        int? topAfterPageDown = null;
+        bool choicesInView = false;
+        app.AddTimeout(TimeSpan.FromMilliseconds(300), () =>
+        {
+            var dialog = app.TopRunnableView!;
+            var text = dialog.SubViews.OfType<TextView>().Single();
+            choicesInView = dialog.SubViews.Where(v => v is ListView or TextField).All(v => v.Frame.Y >= text.Frame.Bottom && v.Frame.Bottom <= dialog.Viewport.Height);
+            topWhenOpened = text.Viewport.Y;
+            app.InjectKey(Key.PageDown);
+            topAfterPageDown = text.Viewport.Y;
+            app.InjectKey(Key.Esc);
+            return false;
+        });
+
+        new DialogQuestions(app).ShowPage([tall], 0, new DialogQuestions.Draft(), CancellationToken.None);
+
+        Assert.True(choicesInView, "the choices and the field are below the text, inside the dialog");
+        Assert.Equal(0, topWhenOpened);
+        Assert.True(topAfterPageDown > 0, "Page Down scrolls the text");
+    }
+
+    [Theory]
+    [InlineData("\"b\"", new[] { 1 })]
+    [InlineData("[\"c\", \"a\"]", new[] { 2, 0 })]
+    [InlineData("\"unknown\"", new int[0])]
+    [InlineData("7", new int[0])]
+    [InlineData("[\"a\", 7, null]", new[] { 0 })]
+    public void A_choice_field_starts_on_the_rows_its_value_names(string value, int[] rows)
+    {
+        List<(string Value, string Title)> choices = [("a", "A"), ("b", "B"), ("c", "C")];
+
+        Assert.Equal(rows, DialogElicitation.PickedRows(choices, JsonDocument.Parse(value).RootElement));
+        Assert.Empty(DialogElicitation.PickedRows(choices, null));
+    }
+
+    [Theory]
+    [InlineData(false, null, 0, null)]
+    [InlineData(false, "b", 2, "b")]
+    [InlineData(true, null, 0, "a")]
+    [InlineData(true, "b", 1, "b")]
+    public void A_one_answer_field_that_may_be_left_out_starts_on_a_row_that_picks_nothing(bool required, string? given, int startRow, string? answer)
+    {
+        List<(string Value, string Title)> choices = [("a", "A"), ("b", "B")];
+        var field = new DialogElicitation.Field("size", "string", required, "Size", string.Empty, choices, null);
+        JsonElement? value = given is null ? null : JsonSerializer.SerializeToElement(given);
+
+        int row = DialogElicitation.StartRow(field, DialogElicitation.PickedRows(choices, value));
+
+        Assert.Equal(!required, DialogElicitation.HasNoChoiceRow(field));
+        Assert.Equal(startRow, row);
+        Assert.Equal(answer, DialogElicitation.ChoiceAt(field, row)?.GetString());
+        Assert.Null(DialogElicitation.ChoiceAt(field, null));
+    }
+
+    [Fact]
+    public void A_field_with_several_answers_has_no_row_that_picks_nothing()
+    {
+        var field = new DialogElicitation.Field("sizes", "array", false, "Sizes", string.Empty, [("a", "A")], null);
+
+        Assert.False(DialogElicitation.HasNoChoiceRow(field));
+    }
+
     private static ProviderDialogs AddModelForm(IApplication app) =>
         new(app, new KitsunePaths(Path.GetTempPath()), new HttpClient(), _ => { }, () => { });
 

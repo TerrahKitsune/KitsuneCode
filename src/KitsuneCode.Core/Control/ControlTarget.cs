@@ -98,9 +98,10 @@ public sealed class ControlTarget(
     /// <summary>
     /// Follows what a stream reports: <paramref name="stateChanged"/> gets the status as it now stands whenever something it shows changes (the
     /// session's settings, a turn starting or ending, input becoming pending or answered), <paramref name="opened"/> each request for input and
-    /// <paramref name="answered"/> the id of each that is over. The callbacks may run on any thread.
+    /// <paramref name="answered"/> the id of each that is over. <paramref name="queuedReturned"/> is called when queued messages were given back
+    /// instead of being taken into a turn. The callbacks may run on any thread.
     /// </summary>
-    public IDisposable Watch(Action<SessionStatus> stateChanged, Action<PendingInfo> opened, Action<string> answered)
+    public IDisposable Watch(Action<SessionStatus> stateChanged, Action<PendingInfo> opened, Action<string> answered, Action queuedReturned)
     {
         void SessionChanged() => stateChanged(StateStatus());
 
@@ -117,6 +118,7 @@ public sealed class ControlTarget(
         }
 
         session.Changed += SessionChanged;
+        session.QueuedReturned += queuedReturned;
         if (pending is not null)
         {
             pending.Opened += Opened;
@@ -126,6 +128,7 @@ public sealed class ControlTarget(
         return new Watching(() =>
         {
             session.Changed -= SessionChanged;
+            session.QueuedReturned -= queuedReturned;
             if (pending is not null)
             {
                 pending.Opened -= Opened;

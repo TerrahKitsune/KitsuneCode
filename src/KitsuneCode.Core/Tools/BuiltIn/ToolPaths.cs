@@ -72,12 +72,22 @@ public static partial class ToolPaths
         return full.Equals(root, comparison) || full.StartsWith(prefix, comparison);
     }
 
-    /// <summary>Whether the path is in a <c>.git</c> folder (or is the <c>.git</c> file of a worktree).</summary>
-    public static bool IsInGitFolder(string path) =>
-        path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(segment => segment.Equals(".git", PathComparison));
+    /// <summary>
+    /// Whether the path is in a <c>.git</c> folder (or is the <c>.git</c> file of a worktree), by the name it is given with or by the one it has
+    /// once links and short names are followed: a junction to <c>.git</c> and <c>GIT~1</c> are the same folder.
+    /// </summary>
+    public static bool IsInGitFolder(string path)
+    {
+        if (HasGitSegment(path))
+        {
+            return true;
+        }
+
+        return RealPath(path) is { } real && HasGitSegment(real);
+    }
 
     /// <summary>
-    /// The full path with every junction or symbolic link along it resolved, as far as the path exists; null when a link on it can't be resolved
+    /// The full path with every junction, symbolic link or short name along it resolved, as far as the path exists; null when a link on it can't be resolved
     /// (a loop, an unreadable target), which is not a path anyone can say is inside a folder.
     /// </summary>
     public static string? RealPath(string path)
@@ -100,6 +110,7 @@ public static partial class ToolPaths
                 return Path.Combine([next, .. parts[(i + 1)..]]);
             }
 
+            next = LongName(next);
             try
             {
                 if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
@@ -252,6 +263,22 @@ public static partial class ToolPaths
         {
             return true;
         }
+    }
+
+    private static bool HasGitSegment(string path) =>
+        path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(segment => segment.Equals(".git", PathComparison));
+
+    /// <summary>The existing path with an 8.3 short name in it written out; the path as given when Windows can't say.</summary>
+    private static string LongName(string path)
+    {
+        if (!OperatingSystem.IsWindows() || !path.Contains('~'))
+        {
+            return path;
+        }
+
+        var buffer = new char[1024];
+        uint length = Processes.NativeMethods.GetLongPathName(path, buffer, (uint)buffer.Length);
+        return length > 0 && length < buffer.Length ? new string(buffer, 0, (int)length) : path;
     }
 
     [GeneratedRegex(@"^[A-Za-z]:(?![\\/])")]

@@ -36,6 +36,8 @@ internal sealed class KcChildLauncher(Action<ProcessStartInfo>? configure = null
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             WorkingDirectory = Directory.Exists(start.Folder) ? start.Folder : Directory.GetCurrentDirectory(),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false),
         };
         foreach (var arg in prefix)
         {

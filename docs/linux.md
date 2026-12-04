@@ -1,7 +1,7 @@
 # Running kc on Linux
 
 `kc` runs on Linux (for example over SSH); Windows remains the main platform. The config folder is
-`~/.config/kitsunecode/`, and `%USERPROFILE%` in a configured path means the home folder.
+`~/.config/kitsunecode/`, and `%USERPROFILE%` in a configured path means the home folder, as a leading `~` does.
 
 - **Shell:** the bash tool runs `bash -c` with the first `bash` on the `PATH` (split on `:`), else `/bin/bash`.
   PowerShell is never picked on Linux.

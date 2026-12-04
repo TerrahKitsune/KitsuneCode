@@ -168,7 +168,7 @@ public class OpenAIProviderTests
         var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Sse("data: {\"choices\": [\n\n"), Request()));
         Assert.Equal(ProviderErrorKind.Server, error.Kind);
         Assert.True(error.Retryable);
-        Assert.Contains("can't be read", error.Message);
+        Assert.Contains("llama sent a stream event that can't be read", error.Message);
     }
 
     [Fact]

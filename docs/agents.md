@@ -7,7 +7,7 @@ agent says so.
 - Agents in `agents\` are available by name: `/agent review`, `kc --agent review`, `kc run --agent review`.
 - An agent file anywhere else is used by its path: `kc --agent C:\work\review.agent.json`. Relative paths inside
   such a file (prompt files, skill folders, hook scripts) are resolved from the file's own folder. In `agents\`,
-  write those paths in full or with `%USERPROFILE%`.
+  write those paths in full, or from the home folder with `%USERPROFILE%` or a leading `~`.
 
 The first run creates three agents: `build` (all built-in tools), `plan` (read-only) and `coordinator` (starts and
 steers other sessions).

@@ -61,7 +61,11 @@ internal sealed class DialogQuestions(IApplication app) : IQuestionAsker
         string hint = (question.MultiSelect ? "Space ticks an answer; several may be ticked" : "Pick one") + " · " + keys;
         string otherHint = question.MultiSelect ? "Or add an answer of your own:" : "Or type your own answer instead:";
 
-        int listRow = text.Count + 3, otherRow = listRow + question.Options.Count + 1;
+        // The hint, the choices and the field of one's own stay in view: a text taller than what is left above them scrolls.
+        int rowsBelowText = question.Options.Count + 6;
+        int textRows = Math.Min(text.Count, Math.Max(1, screen.Height - Dialogs.ChromeRows - rowsBelowText));
+        int listRow = textRows + 3;
+        int otherRow = listRow + question.Options.Count + 1;
         using var dialog = new Dialog
         {
             Title = questions.Count > 1 ? $"{question.Header} ({page + 1} of {questions.Count})" : question.Header,
@@ -79,8 +83,8 @@ internal sealed class DialogQuestions(IApplication app) : IQuestionAsker
 
         list.SelectedItem = question.MultiSelect ? 0 : draft.Chosen.FirstOrDefault();
         var other = new TextField { Text = draft.Other, X = 1, Y = otherRow + 1, Width = Dim.Fill(1) };
+        Dialogs.AddPageText(dialog, text, textRows, list, other);
         dialog.Add(
-            new Label { Text = string.Join('\n', text), X = 0, Y = 0, Width = Dim.Fill(), Height = text.Count, HotKeySpecifier = NoHotKey.Specifier },
             new Label { Text = hint, X = 0, Y = listRow - 1, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier },
             list,
             new Label { Text = otherHint, X = 0, Y = otherRow, Width = Dim.Fill(), HotKeySpecifier = NoHotKey.Specifier },

@@ -63,9 +63,13 @@ public sealed class ControlServer : IDisposable
         _stateWatch = target.Watch(
             status => events.Emit(new StateChanged(status)),
             info => events.Emit(new PendingOpened(info)),
-            id => events.Emit(new PendingAnswered(id)));
+            id => events.Emit(new PendingAnswered(id)),
+            () => QueuedReturned?.Invoke());
         _ = Task.Run(AcceptAsync);
     }
+
+    /// <summary>Queued messages were given back instead of being taken into a turn; a wait for one of them has no turn to wait for.</summary>
+    private event Action? QueuedReturned;
 
     public void Dispose()
     {
@@ -140,7 +144,7 @@ public sealed class ControlServer : IDisposable
 
     private static bool Flag(JsonObject request, string name) => request[name] is JsonValue value && value.TryGetValue(out bool set) && set;
 
-    /// <summary>An outcome of pending input is found by polling, and the <c>pending</c> event is raised just after the request is listed; give it a moment to be on the stream before the stream ends.</summary>
+    /// <summary>An outcome of pending input can be read from the list of requests, and the <c>pending</c> event is raised just after the request is listed; give it a moment to be on the stream before the stream ends.</summary>
     private static async Task EventsOfInputHeardAsync(JsonObject outcome, ConcurrentDictionary<string, bool> opened)
     {
         if (outcome["pending"] is not JsonArray pending)
@@ -375,11 +379,25 @@ public sealed class ControlServer : IDisposable
             throw new SessionException("answer needs an id and an answer.");
         }
 
-        _target.Answer(id, answer);
-        var giveUp = DateTime.UtcNow + AnsweredSettles;
-        while (_target.Pending().Any(p => p.Id == id) && DateTime.UtcNow < giveUp)
+        var taken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscription = _events.Subscribe(e =>
         {
-            await Task.Delay(10, _stopping);
+            if (e is PendingAnswered answered && answered.Id == id)
+            {
+                taken.TrySetResult();
+            }
+        });
+        _target.Answer(id, answer);
+        if (_target.Pending().Any(p => p.Id == id))
+        {
+            try
+            {
+                await taken.Task.WaitAsync(AnsweredSettles, _stopping);
+            }
+            catch (TimeoutException)
+            {
+                // Whoever asked is slow to take the answer: the follow goes on, and may end on this request.
+            }
         }
 
         return new Delivered(ControlTarget.Answered);
@@ -454,21 +472,52 @@ public sealed class ControlServer : IDisposable
         TimeSpan? timeout = request["timeoutMs"] is { } ms ? TimeSpan.FromMilliseconds(ms.GetValue<double>()) : null;
         RunDone? done = null;
         bool queued = false;
+        bool doneBeforeItsTurn = false;
+        bool returned = false;
 
-        // A message queued after the turn's last step starts the next turn, so a RunDone that arrives while it is still queued is not its turn's.
+        // What can end the wait wakes it; the wait then looks at how things stand.
+        var wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
         using var subscription = _events.Subscribe(e =>
         {
-            if (e is RunDone d && !(Volatile.Read(ref queued) && _target.Status().Queued > 0))
+            switch (e)
             {
-                Volatile.Write(ref done, d);
-                turnEnded?.Invoke();
+                // A message queued after the turn's last step starts the next turn, so a RunDone that arrives while it is still queued is not its turn's.
+                case RunDone when Volatile.Read(ref queued) && _target.Status().Queued > 0:
+                    Volatile.Write(ref doneBeforeItsTurn, true);
+                    break;
+                case RunDone d:
+                    Volatile.Write(ref done, d);
+                    turnEnded?.Invoke();
+                    break;
+                case StateChanged { Status.State: SessionStatus.Running }:
+                    Volatile.Write(ref doneBeforeItsTurn, false);
+                    break;
+                case StateChanged or PendingOpened or PendingAnswered or SessionClosed:
+                    break;
+                default:
+                    return;
             }
+
+            wake.Writer.TryWrite(true);
         });
+
+        // The queue is empty after a message was given back: whatever this wait had queued is not going into a turn.
+        void GivenBack()
+        {
+            if (_target.Status().Queued == 0)
+            {
+                Volatile.Write(ref returned, true);
+                wake.Writer.TryWrite(true);
+            }
+        }
+
+        QueuedReturned += GivenBack;
         var follower = new TaskCompletionSource();
         lock (_gate)
         {
             if (_disposed)
             {
+                QueuedReturned -= GivenBack;
                 return (ControlProtocol.Error("The session is closing."), null, null);
             }
 
@@ -476,6 +525,7 @@ public sealed class ControlServer : IDisposable
         }
         Action release = () =>
         {
+            QueuedReturned -= GivenBack;
             follower.TrySetResult();
             Untrack(follower.Task);
         };
@@ -486,8 +536,12 @@ public sealed class ControlServer : IDisposable
             string? result = delivered?.Text ?? sent;
             Volatile.Write(ref queued, sent == ControlTarget.Queued);
             bool active = sent is not null || _target.Status().State != SessionStatus.Idle;
-            var deadline = timeout is { } t ? DateTime.UtcNow + t : (DateTime?)null;
-            bool handedBack = false;
+            using var untilDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (timeout is { } t)
+            {
+                untilDeadline.CancelAfter(t);
+            }
+
             while (true)
             {
                 if (!active)
@@ -500,21 +554,20 @@ public sealed class ControlServer : IDisposable
                     return (Outcome("finished", result, finished), null, release);
                 }
 
-                // The turn that would have taken the queued message was cancelled and the message handed back: no turn is coming. A front end that
-                // starts the next turn from the queue takes a moment between emptying it and starting, so this has to hold on two polls in a row.
-                bool noTurnComing = Volatile.Read(ref queued) && _target.Status() is { State: SessionStatus.Idle, Queued: 0 };
-                if (noTurnComing && handedBack)
+                // The queued message was given back: no turn is coming for it. An empty queue alone does not say so, since a front end that starts
+                // the next turn from the queue empties it a moment before the turn starts.
+                if (Volatile.Read(ref queued) && Volatile.Read(ref returned) && _target.Status() is { Queued: 0 } status
+                    && (status.State == SessionStatus.Idle || Volatile.Read(ref doneBeforeItsTurn)))
                 {
                     return (Outcome("finished", result, Volatile.Read(ref _lastDone)), null, release);
                 }
 
-                handedBack = noTurnComing;
                 if (_target.Pending() is { Count: > 0 })
                 {
                     return (Outcome("pending", result, null), null, release);
                 }
 
-                if (deadline is { } at && DateTime.UtcNow >= at)
+                if (untilDeadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
                     return (Outcome("timeout", result, null), null, release);
                 }
@@ -527,7 +580,15 @@ public sealed class ControlServer : IDisposable
                     }
                 }
 
-                await Task.Delay(50, cancellationToken);
+                try
+                {
+                    await wake.Reader.WaitToReadAsync(untilDeadline.Token);
+                    wake.Reader.TryRead(out _);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // The deadline has passed: the next round reports it.
+                }
             }
         }
         catch

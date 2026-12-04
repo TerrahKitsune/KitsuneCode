@@ -19,8 +19,6 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
 {
     private static readonly JsonSerializerOptions Compact = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    private static readonly TimeSpan DrainAfterExit = TimeSpan.FromMilliseconds(500);
-
     /// <summary>Splits a command line into the program and the rest, which is passed on as typed.</summary>
     public static (string File, string Arguments) SplitCommand(string command)
     {
@@ -76,16 +74,20 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
     }
 
-    private static async Task<string> Completed(Task<string> read)
+    /// <summary>Reads into <paramref name="text"/> until the stream ends or reading is stopped; what arrived before the stop is kept.</summary>
+    private static async Task ReadIntoAsync(StreamReader reader, StringBuilder text, CancellationToken cancellationToken)
     {
+        var buffer = new char[4096];
         try
         {
-            return await read;
+            int read;
+            while ((read = await reader.ReadAsync(buffer, cancellationToken)) > 0)
+            {
+                text.Append(buffer, 0, read);
+            }
         }
-        catch (OperationCanceledException)
-        {
-            return string.Empty;
-        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
     }
 
     private static string? Join(List<string> parts) => parts.Count == 0 ? null : string.Join("\n\n", parts);
@@ -146,34 +148,24 @@ public sealed class HookRunner(AgentConfig agent, FileLog log, Func<string>? wor
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(hook.TimeoutMs);
         using var stopReading = new CancellationTokenSource();
-        var stdout = process.StandardOutput.ReadToEndAsync(stopReading.Token);
-        var stderr = process.StandardError.ReadToEndAsync(stopReading.Token);
+        var stdoutText = new StringBuilder();
+        var stderrText = new StringBuilder();
+        var stdout = ReadIntoAsync(process.StandardOutput, stdoutText, stopReading.Token);
+        var stderr = ReadIntoAsync(process.StandardError, stderrText, stopReading.Token);
 
         // Not awaited before the exit: a hook that never reads its input must not hold the run past its timeout.
-        var writing = WriteInputAsync(process, input.ToJsonString(Compact), timeout.Token);
-        try
+        _ = WriteInputAsync(process, input.ToJsonString(Compact), timeout.Token);
+        if (!await ProcessExit.WaitAsync(process, job, timeout.Token))
         {
-            await process.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            job.Terminate();
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-
             stopReading.Cancel();
             cancellationToken.ThrowIfCancellationRequested();
             log.Write($"hook {hookEvent} '{hook.Command}' timed out after {hook.TimeoutMs} ms and was stopped");
             return Failed($"timed out after {hook.TimeoutMs} ms");
         }
 
-        // A background child can hold the pipes open: read what is there, then stop.
-        await Task.WhenAny(Task.WhenAll(stdout, stderr, writing), Task.Delay(DrainAfterExit, CancellationToken.None));
-        stopReading.Cancel();
-        string output = (await Completed(stdout)).Trim();
-        string error = (await Completed(stderr)).Trim();
+        await ProcessExit.DrainAsync(Task.WhenAll(stdout, stderr), stopReading);
+        string output = stdoutText.ToString().Trim();
+        string error = stderrText.ToString().Trim();
         log.Write($"hook {hookEvent} '{hook.Command}' exit {process.ExitCode} in {watch.ElapsedMilliseconds} ms");
 
         if (process.ExitCode == 2)

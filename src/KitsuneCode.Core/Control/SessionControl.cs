@@ -3,7 +3,6 @@ using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
-using KitsuneCode.Core.Export;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Storage;
 
@@ -68,21 +67,18 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
     public IReadOnlyList<Message> Read(string sessionId, int? last, bool subagents = false)
     {
         Known(sessionId);
-        var messages = store.Messages(sessionId, subagents);
         if (last is not { } n)
         {
-            return messages;
+            return store.Messages(sessionId, subagents);
         }
 
-        var own = messages.Where(m => m.SubagentId is null).ToList();
-        var kept = own.Skip(Math.Max(0, own.Count - n)).ToList();
-        if (kept.Count == 0)
+        if (n < 1)
         {
             return [];
         }
 
-        int from = kept[0].Seq;
-        return [.. messages.Where(m => m.Seq >= from)];
+        // A session with fewer messages than asked for gives all it has.
+        return store.Messages(sessionId, subagents, store.SeqOfLast(sessionId, n) ?? 0);
     }
 
     /// <summary>
@@ -100,7 +96,12 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
     {
         Known(sessionId);
         var agentNames = store.AgentSnapshots(sessionId).ToDictionary(s => s.Hash, s => s.Name);
-        return [.. SessionReplay.Since(store.Messages(sessionId), from, last, agentNames)];
+
+        // Only what can be in the answer is read: from the message the client has, or from one before the last ones it asks for, whichever is later.
+        // The one extra message is what lets the replay see that there was more than it was asked for.
+        int fromSeq = store.SeqOf(sessionId, from) ?? 0;
+        int capSeq = last is { } n ? store.SeqOfLast(sessionId, n + 1) ?? 0 : 0;
+        return [.. SessionReplay.Since(store.Messages(sessionId, fromSeq: Math.Max(fromSeq, capSeq)), from, last, agentNames)];
     }
 
     /// <summary>The events of what the model sees (<see cref="AgentSession.ContextOf"/>), from the store, so it answers for a session that is not open.</summary>
@@ -134,13 +135,6 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
     {
         Known(sessionId);
         return SessionStats.Compute(store, sessionId);
-    }
-
-    /// <summary><see cref="Read"/> in the export format (<c>formatVersion</c>, messages with parts).</summary>
-    public JsonObject ReadJson(string sessionId, int? last, bool subagents = false)
-    {
-        Known(sessionId);
-        return SessionExporter.Export(store, sessionId, last, subagents);
     }
 
     /// <summary>
@@ -191,13 +185,6 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         return reply["result"]!.GetValue<string>();
     }
 
-    /// <summary>Follows the session's events as JSON lines until it closes its pipe.</summary>
-    public IAsyncEnumerable<string> EventsAsync(string sessionId, CancellationToken cancellationToken)
-    {
-        RequireLive(sessionId);
-        return ControlClient.EventsAsync(sessionId, cancellationToken);
-    }
-
     /// <summary>
     /// Follows the session's events as JSON lines, handed to <paramref name="onLine"/>, from <see cref="FollowOptions.From"/> on when given, until the
     /// session closes its pipe. With <see cref="FollowOptions.UntilDone"/> it ends where <see cref="WaitAsync"/> ends and returns that outcome.
@@ -243,14 +230,14 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
             request["timeoutMs"] = t.TotalMilliseconds;
         }
 
-        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, Timeout.InfiniteTimeSpan));
+        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, WaitReplyTimeout(timeout, CommandTimeout)));
     }
 
     /// <summary>Runs a command that starts a run, with the events of the run handed to <paramref name="onLine"/> until its <c>done</c>.</summary>
     public async Task<WaitOutcome?> CommandAndFollowAsync(string sessionId, string name, string argument, TimeSpan? timeout, Func<string, Task> onLine, CancellationToken cancellationToken)
     {
         RequireLive(sessionId);
-        return await FollowAsync(sessionId, new JsonObject { ["cmd"] = "command", ["name"] = name, ["argument"] = argument, ["events"] = true }, timeout, onLine, cancellationToken);
+        return await FollowAsync(sessionId, new JsonObject { ["cmd"] = "command", ["name"] = name, ["argument"] = argument, ["events"] = true }, timeout, onLine, cancellationToken, CommandTimeout);
     }
 
     /// <summary>Sends, then waits for the turn to end or the session to ask for input; see <see cref="WaitOutcome"/>.</summary>
@@ -264,7 +251,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
             request["timeoutMs"] = t.TotalMilliseconds;
         }
 
-        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, Timeout.InfiniteTimeSpan));
+        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, WaitReplyTimeout(timeout, CommandTimeout)));
     }
 
     /// <summary>Waits for the running turn to end or the session to ask for input; an idle session answers at once.</summary>
@@ -277,7 +264,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
             request["timeoutMs"] = t.TotalMilliseconds;
         }
 
-        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, Timeout.InfiniteTimeSpan));
+        return WaitOutcome.FromReply(await ControlClient.RequestAsync(sessionId, request, cancellationToken, WaitReplyTimeout(timeout, ControlClient.ReplyTimeout)));
     }
 
     /// <summary>What the session is waiting for the user to answer, oldest first.</summary>
@@ -332,6 +319,12 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         await WaitUntilGoneAsync(sessionId, cancellationToken);
     }
 
+    /// <summary>
+    /// How long the reply to a wait may take: for ever without a timeout, and with one the timeout plus <paramref name="margin"/>, the time the
+    /// session has to start what is waited for and to answer. A session that does not answer at all is then given up instead of waited for.
+    /// </summary>
+    internal static TimeSpan WaitReplyTimeout(TimeSpan? timeout, TimeSpan margin) => timeout is { } given ? given + margin : Timeout.InfiniteTimeSpan;
+
     private static JsonObject SendRequest(string text, IReadOnlyList<string>? images)
     {
         var request = new JsonObject { ["cmd"] = "send", ["text"] = text };
@@ -343,14 +336,14 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
         return request;
     }
 
-    private static async Task<WaitOutcome?> FollowAsync(string sessionId, JsonObject request, TimeSpan? timeout, Func<string, Task> onLine, CancellationToken cancellationToken)
+    private static async Task<WaitOutcome?> FollowAsync(string sessionId, JsonObject request, TimeSpan? timeout, Func<string, Task> onLine, CancellationToken cancellationToken, TimeSpan? replyTimeout = null)
     {
         if (timeout is { } t)
         {
             request["timeoutMs"] = t.TotalMilliseconds;
         }
 
-        var outcome = await ControlClient.FollowAsync(sessionId, request, onLine, cancellationToken);
+        var outcome = await ControlClient.FollowAsync(sessionId, request, onLine, cancellationToken, replyTimeout);
         return outcome is null ? null : WaitOutcome.FromReply(outcome);
     }
 

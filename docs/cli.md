@@ -29,9 +29,13 @@ and its options. `kc --version` prints the version.
   `status`, `read`, `stats`, `export` and `compact` work from the store.
 - **One process per session.** A session that is open in one `kc` cannot be opened by another.
 - **`--json`** is taken by every command that prints something. The output then has a `formatVersion`.
+- **Options belong to their command.** An option a command does not take is a usage error (exit code 2), also when
+  another command has it. The error is followed by that command's help.
 - **Durations** are written like `45m`, `90s`, `2h` or `1h30m`.
 - **Text on standard input.** A prompt or message is read from standard input as UTF-8, because shells mangle
   quotes in arguments.
+- **Output is UTF-8.** Every command writes standard output and standard error as UTF-8, whatever the console's code
+  page is.
 
 ## Exit codes
 
@@ -96,7 +100,9 @@ runs, the session is live: `kc send` steers it, `kc cancel` stops it and `kc eve
 
 **`--cli-interactive`** keeps the process alive between turns. Asks are not refused: they wait as pending input for
 `kc answer`. After a turn it waits for the next `kc send`, and it ends with `kc end`, Ctrl+C or SIGTERM. The first
-prompt on standard input is optional.
+prompt on standard input is optional. The session starts and writes its `session` line without waiting for standard
+input to end, so a caller that keeps the pipe open still gets the id; a prompt written there is sent once the input
+ends.
 
 ```powershell
 "Run the tests and fix what fails" | kc run --agent build --max-wall-time 30m
@@ -292,7 +298,9 @@ kc wait <id> [--timeout 10m] [--quiet | --json]
 
 Waits until the session's turn ends or it asks for input, then prints the final answer. Ctrl+C stops waiting and
 does not touch the session. It exits with 0 when the turn finished, 3 for a run limit, 130 when cancelled, 4 when
-the session waits for input and 5 when `--timeout` ran out.
+the session waits for input and 5 when `--timeout` ran out. A session that does not answer
+at all is given up with an error: ten seconds after the timeout here, and two minutes after it for `kc send --wait`
+and `kc command --wait`.
 
 ## kc pending
 
@@ -416,7 +424,7 @@ kc cancel <id> [--json]
 ```
 
 Stops the running turn, like pressing Esc twice. A plain `kc run` then exits with code 130. A window and a
-`--cli-interactive` run stay open.
+`kc run --cli-interactive` session stay open.
 
 ## kc end
 

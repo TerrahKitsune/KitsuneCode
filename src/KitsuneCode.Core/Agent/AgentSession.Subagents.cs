@@ -103,14 +103,7 @@ public sealed partial class AgentSession
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             var info = await lookup.LoadedModelAsync(timeout.Token, askSlots: true);
-            lock (_loadedModelLock)
-            {
-                if (_loadedModelFor == alias)
-                {
-                    _serverSlots = info.Slots;
-                }
-            }
-
+            _loaded.TakeSlots(alias, info.Slots);
             return info.Slots;
         }
         catch (Exception e) when (!cancellationToken.IsCancellationRequested)
@@ -175,8 +168,7 @@ public sealed partial class AgentSession
         ModelConfig = modelConfig;
         Model = RefOf(model, modelConfig);
         ReasoningEffort = effort;
-        Hooks = parent.Hooks;
-        HookContext = parent.HookContext;
+        _hooks.TakeFrom(parent._hooks);
         if (Model.Name == parent.Model.Name)
         {
             InheritLoadedModel(parent);
@@ -192,20 +184,7 @@ public sealed partial class AgentSession
     }
 
     /// <summary>Takes what the parent already learned about the same model from the server (its name, images, context window), instead of asking again.</summary>
-    private void InheritLoadedModel(AgentSession from)
-    {
-        lock (from._loadedModelLock)
-        {
-            lock (_loadedModelLock)
-            {
-                _loadedModelFor = from._loadedModelFor;
-                _loadedModelName = from._loadedModelName;
-                _serverVision = from._serverVision;
-                _serverContext = from._serverContext;
-                _serverSlots = from._serverSlots;
-            }
-        }
-    }
+    private void InheritLoadedModel(AgentSession from) => _loaded.TakeFrom(from._loaded);
 
     /// <summary>What a sub-agent's run reports to its parent: notices as they are, how it ended (for the result), and nothing else of its stream.</summary>
     private sealed class SubAgentObserver(AgentSession parent, string id) : IRunEventSink

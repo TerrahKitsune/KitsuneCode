@@ -12,8 +12,6 @@ namespace KitsuneCode.Core.Processes;
 /// </summary>
 public static partial class ShellRunner
 {
-    private static readonly TimeSpan DrainAfterExit = TimeSpan.FromMilliseconds(500);
-
     public static string DisplayName(ShellKind kind) =>
         kind == ShellKind.PowerShell ? "Windows PowerShell 5.1" : OperatingSystem.IsWindows() ? "Git Bash" : "bash";
 
@@ -67,30 +65,9 @@ public static partial class ShellRunner
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
-        bool timedOut = false;
-        try
-        {
-            await process.WaitForExitAsync(deadline.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            job.Terminate();
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-
-            timedOut = !cancellationToken.IsCancellationRequested;
-        }
-
-        // A background child can hold the pipes open; read what is there, then stop.
-        await Task.WhenAny(readers, Task.Delay(DrainAfterExit, CancellationToken.None));
-        stopReading.Cancel();
-        try
-        {
-            await readers;
-        }
-        catch (OperationCanceledException) { }
+        bool exited = await ProcessExit.WaitAsync(process, job, deadline.Token);
+        bool timedOut = !exited && !cancellationToken.IsCancellationRequested;
+        await ProcessExit.DrainAsync(readers, stopReading);
         cancellationToken.ThrowIfCancellationRequested();
 
         int? exitCode = timedOut ? null : process.ExitCode;

@@ -503,13 +503,15 @@ public class ChatWindowTests
                 var token = TestContext.Current.CancellationToken;
                 var heard = new System.Collections.Concurrent.ConcurrentQueue<string>();
                 _ = Task.Run(
-                    async () =>
-                    {
-                        await foreach (var line in control.EventsAsync(id, token))
+                    () => control.FollowAsync(
+                        id,
+                        new FollowOptions(),
+                        line =>
                         {
                             heard.Enqueue(line);
-                        }
-                    },
+                            return Task.CompletedTask;
+                        },
+                        token),
                     token);
 
                 // A command over the pipe is heard once the follower is attached.

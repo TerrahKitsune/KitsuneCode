@@ -48,13 +48,17 @@ public class McpCacheTests
 
         Assert.Equal(["mcp__fake__read", "mcp__fake__work"], rig.Servers.Tools.Select(t => t.Name).Order());
         Assert.True(rig.Status.ToolsFromCache);
+
+        // Its tools are known, so getting ready for a turn starts nothing: the first call does.
         await rig.ConnectAsync();
-        Assert.Equal(McpServerState.Failed, rig.Status.State);
+        Assert.Equal(McpServerState.NotStarted, rig.Status.State);
         Assert.Equal(2, rig.Servers.Tools.Count());
 
         var failed = await rig.CallAsync("work");
         Assert.True(failed.IsError);
-        Assert.Contains("could not be started again", failed.Output);
+        Assert.Contains("MCP server fake could not be started: the server would not start", failed.Output);
+        Assert.Equal(McpServerState.Stopped, rig.Status.State);
+        Assert.Equal(2, rig.Servers.Tools.Count());
 
         rig.FailStart = false;
         Assert.Equal("ok", (await rig.CallAsync("work")).Output.Split('\n').Last());
@@ -216,22 +220,79 @@ public class McpCacheTests
     }
 
     [Fact]
-    public async Task An_apply_cancelled_while_waiting_for_the_lock_keeps_the_disabledTools_part_and_adds_nothing()
+    public async Task An_apply_cancelled_while_waiting_for_a_server_that_is_connecting_leaves_that_server_and_what_comes_after_it()
     {
         await using var rig = new Rig();
         await rig.ConnectAsync();
         using var gate = new ManualResetEventSlim();
         var connecting = await HoldTheLockAsync(rig, gate);
-        var disabled = Rig.Stdio();
-        disabled.DisabledTools = ["work"];
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rig.Servers.ApplyAsync(new McpConfig { Servers = { ["fake"] = disabled, ["web"] = Rig.Stdio() } }, cancel.Token));
+        // fake is removed, which waits for its connect; web is added after it.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rig.Servers.ApplyAsync(new McpConfig { Servers = { ["web"] = Rig.Stdio() } }, cancel.Token));
         gate.Set();
         await connecting;
 
-        Assert.Equal(["work"], rig.Servers.DisabledTools("fake"));
-        Assert.DoesNotContain(rig.Servers.Status(), s => s.Name == "web");
+        Assert.Equal(["fake"], rig.Servers.Status().Select(s => s.Name));
+    }
+
+    [Fact]
+    public async Task A_server_is_added_without_waiting_for_another_one_that_is_connecting()
+    {
+        await using var rig = new Rig();
+        await rig.ConnectAsync();
+        using var gate = new ManualResetEventSlim();
+        var connecting = await HoldTheLockAsync(rig, gate);
+
+        var apply = rig.Servers.ApplyAsync(new McpConfig { Servers = { ["fake"] = Rig.Stdio(), ["web"] = Rig.Stdio() } }, CancellationToken.None);
+        bool appliedAtOnce = await Task.WhenAny(apply, Task.Delay(5000, TestContext.Current.CancellationToken)) == apply;
+        gate.Set();
+        await connecting;
+
+        Assert.True(appliedAtOnce);
+        Assert.Equal(["fake", "web"], rig.Servers.Status().Select(s => s.Name).Order());
+    }
+
+    [Fact]
+    public async Task A_server_whose_tools_are_cached_is_started_by_the_first_call_to_one_of_them()
+    {
+        await using var rig = new Rig();
+        await rig.ConnectAsync();
+        rig.Open(new McpConfig { Servers = { ["fake"] = Rig.Stdio() } });
+
+        await rig.ConnectAsync();
+        Assert.Equal(McpServerState.NotStarted, rig.Status.State);
+        Assert.Single(rig.Started);
+
+        Assert.Equal("ok", (await rig.CallAsync("work")).Output);
+        Assert.Equal(McpServerState.Connected, rig.Status.State);
+        Assert.False(rig.Status.ToolsFromCache);
+        Assert.Equal(2, rig.Started.Count);
+
+        Assert.Equal("ok", (await rig.CallAsync("read")).Output);
+        Assert.Equal(2, rig.Started.Count);
+    }
+
+    [Fact]
+    public async Task A_server_that_never_answers_holds_up_no_other_server()
+    {
+        await using var rig = new Rig();
+        rig.Mute.Add("mute");
+        rig.Open(new McpConfig { Servers = { ["mute"] = Rig.Stdio(), ["fake"] = Rig.Stdio() } });
+        using var cancel = new CancellationTokenSource();
+
+        var ready = rig.Servers.EnsureConnectedAsync(Rig.Agent, _ => { }, cancel.Token);
+        await Until(() => rig.Servers.Status().Single(s => s.Name == "fake").State == McpServerState.Connected);
+
+        Assert.Equal("ok", (await rig.CallAsync("work")).Output);
+        await rig.Servers.DisconnectAsync("fake", TestContext.Current.CancellationToken);
+        Assert.Equal(McpServerState.Connected, (await rig.Servers.ReconnectAsync("fake", Rig.Agent, TestContext.Current.CancellationToken)).State);
+        Assert.Equal(McpServerState.Connecting, rig.Servers.Status().Single(s => s.Name == "mute").State);
+        Assert.False(ready.IsCompleted);
+
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ready);
+        Assert.Equal(McpServerState.NotStarted, rig.Servers.Status().Single(s => s.Name == "mute").State);
     }
 
     private static async Task Until(Func<bool> condition)
@@ -324,6 +385,9 @@ public class McpCacheTests
         public static AgentConfig Agent => JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "mcp__*": "allow" } }""", ConfigLoader.JsonOptions)!;
 
         public TempDir Dir { get; }
+
+        /// <summary>The servers that start and then answer nothing.</summary>
+        public HashSet<string> Mute { get; } = [];
         public List<FakeTool> Tools { get; set; } = [new("work", "Answers."), new("read", "Reads.")];
         public List<string> Runs { get; } = [];
         public List<Fake> Started { get; } = [];
@@ -345,12 +409,17 @@ public class McpCacheTests
 
             return Servers = new McpServers(config, Dir.Path, new FixedElicitationAnswer("decline"), new FileLog(Dir.Combine("log.txt")), CacheDir)
         {
-            TransportFactory = _ =>
+            TransportFactory = name =>
             {
                 Gate?.Wait();
                 if (FailStart)
                 {
                     throw new InvalidOperationException("the server would not start");
+                }
+
+                if (Mute.Contains(name))
+                {
+                    return new StreamClientTransport(new Pipe().Writer.AsStream(), new Pipe().Reader.AsStream());
                 }
 
                 var fake = new Fake(this, _stop.Token);

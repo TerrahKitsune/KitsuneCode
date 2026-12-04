@@ -15,7 +15,7 @@ public class McpSessionTagsTests
     [Fact]
     public void The_tags_are_filled_in_with_the_folder_and_the_scratchpad()
     {
-        string expanded = McpServers.ExpandSessionTags("--root={kc:folder} --root={kc:scratchpad}", @"C:\work\site", @"C:\kc\logs\s1\scratch");
+        string expanded = McpTransports.ExpandSessionTags("--root={kc:folder} --root={kc:scratchpad}", @"C:\work\site", @"C:\kc\logs\s1\scratch");
 
         Assert.Equal(@"--root=C:\work\site --root=C:\kc\logs\s1\scratch", expanded);
     }
@@ -23,7 +23,7 @@ public class McpSessionTagsTests
     [Fact]
     public void A_scratchpad_tag_without_a_scratchpad_is_an_error()
     {
-        var error = Assert.Throws<InvalidOperationException>(() => McpServers.ExpandSessionTags("--root={kc:scratchpad}", @"C:\work", null));
+        var error = Assert.Throws<InvalidOperationException>(() => McpTransports.ExpandSessionTags("--root={kc:scratchpad}", @"C:\work", null));
 
         Assert.Contains("{kc:scratchpad}", error.Message);
     }

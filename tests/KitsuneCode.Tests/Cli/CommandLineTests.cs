@@ -1,3 +1,5 @@
+using KitsuneCode.Cli;
+using KitsuneCode.Cli.Commands;
 using KitsuneCode.Cli.Headless;
 using KitsuneCode.Cli.Ui;
 using KitsuneCode.Core.Events;
@@ -106,5 +108,48 @@ public class CommandLineTests
         Assert.Contains("unknown argument --hello", plain.Error);
         Assert.Equal(1, after.Exit);
         Assert.Contains("No session ses_none", after.Error);
+    }
+
+    [Theory]
+    [InlineData("wait", "--events")]
+    [InlineData("status", "--wait")]
+    [InlineData("read", "--until-done")]
+    [InlineData("answer", "--image")]
+    [InlineData("events", "--subagents")]
+    [InlineData("cancel", "--timeout")]
+    public void An_option_of_another_command_is_refused(string command, string option)
+    {
+        var refused = Assert.Throws<UsageException>(() => ControlCommands.Parse([command, "ses_1", option]));
+
+        Assert.Equal($"{option} is not an option of kc {command}.", refused.Message);
+    }
+
+    [Fact]
+    public void Every_command_takes_its_own_options_and_json()
+    {
+        var values = new Dictionary<string, string> { ["--timeout"] = "5m", ["--last"] = "5", ["--from"] = "msg_1", ["--image"] = "shot.png" };
+
+        foreach (var (command, options) in ControlCommands.Options)
+        {
+            foreach (string option in options.Append(ControlCommands.JsonOption))
+            {
+                string[] args = values.TryGetValue(option, out string? value) ? [command, "ses_1", option, value] : [command, "ses_1", option];
+
+                Assert.Equal(command, ControlCommands.Parse(args).Command);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_usage_error_prints_the_help_of_the_command()
+    {
+        using var dir = new TempDir();
+        string profile = Directory.CreateDirectory(dir.Combine("profile")).FullName;
+
+        var refused = await KcProcess.RunWithErrorsAsync(profile, null, "wait", "ses_none", "--events");
+
+        Assert.Equal(2, refused.Exit);
+        Assert.Contains("kc wait: --events is not an option of kc wait.", refused.Error);
+        Assert.Contains(Help.For("wait")!.ReplaceLineEndings(), refused.Error.ReplaceLineEndings());
     }
 }

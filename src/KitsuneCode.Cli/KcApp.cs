@@ -15,6 +15,11 @@ internal static class KcApp
 
     public static async Task<int> RunAsync(string[] args)
     {
+        if (!OpensFullScreen(args))
+        {
+            WriteUtf8();
+        }
+
         JobObject.EnterSessionJob();
         var paths = KitsunePaths.FromEnvironment();
         try
@@ -64,7 +69,7 @@ internal static class KcApp
 
     private static async Task<int> DispatchAsync(KitsunePaths paths, string[] args)
     {
-        if (args.Length == 0 || args[0].StartsWith("--"))
+        if (OpensFullScreen(args))
         {
             return Ui.FullScreen.Run(paths, args);
         }
@@ -74,13 +79,11 @@ internal static class KcApp
             return await Headless.RunCommand.RunAsync(paths, args[1..]);
         }
 
-        if (args is ["status" or "read" or "stats" or "send" or "wait" or "pending" or "answer" or "agent" or "model" or "effort" or "command" or "mcp" or "queue" or "unqueue" or "cancel" or "end" or "events", ..] || (args is ["sessions", ..] && args.Contains("--live")))
+        if (Commands.ControlCommands.Handles(args))
         {
             return await Commands.ControlCommands.RunAsync(paths, args);
         }
 
-        // Like the control commands, these write UTF-8 whatever the console's code page is, so the · between agent and model arrives as one character.
-        Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
         if (args is ["providers" or "models", ..])
         {
             return Commands.ProviderCommands.Run(paths, args);
@@ -93,5 +96,20 @@ internal static class KcApp
 
         Console.Error.WriteLine("kc: unknown command. See kc --help.");
         return ExitCode.Usage;
+    }
+
+    /// <summary>No arguments, or options only (other than <c>--version</c> and <c>--help</c>), open the full-screen UI.</summary>
+    private static bool OpensFullScreen(string[] args) =>
+        (args.Length == 0 || args[0].StartsWith("--")) && args is not (["--version"] or ["--help"]);
+
+    /// <summary>
+    /// Every command but the full-screen UI writes UTF-8 whatever the console's code page is, so the · between agent and model
+    /// arrives as one character.
+    /// </summary>
+    private static void WriteUtf8()
+    {
+        var utf8 = new System.Text.UTF8Encoding(false);
+        Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
+        Console.SetError(new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
     }
 }

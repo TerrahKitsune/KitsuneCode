@@ -50,6 +50,36 @@ public sealed class SearchAndPathTests : IDisposable
     }
 
     [Fact]
+    public void A_junction_to_the_git_folder_is_the_git_folder()
+    {
+        OnlyOn.Windows();
+        string work = Path.Combine(_dir.Path, "work");
+        string git = Path.Combine(work, ".git");
+        Directory.CreateDirectory(Path.Combine(git, "hooks"));
+        Junction(Path.Combine(work, "link"), git);
+
+        Assert.True(ToolPaths.IsInGitFolder(Path.Combine(work, "link", "hooks", "pre-commit")));
+        Assert.True(ToolPaths.IsInGitFolder(Path.Combine(git, "config")));
+        Assert.False(ToolPaths.IsInGitFolder(Path.Combine(work, "src", "file.txt")));
+    }
+
+    [Fact]
+    public void The_short_name_of_the_git_folder_is_the_git_folder()
+    {
+        OnlyOn.Windows();
+        string work = Path.Combine(_dir.Path, "work");
+        Directory.CreateDirectory(Path.Combine(work, ".git", "hooks"));
+        string shortName = Path.Combine(work, "GIT~1");
+        if (!Directory.Exists(shortName))
+        {
+            Assert.Skip("This volume keeps no 8.3 short names.");
+        }
+
+        Assert.True(ToolPaths.IsInGitFolder(Path.Combine(shortName, "hooks", "pre-commit")));
+        Assert.True(ToolPaths.IsInside(Path.Combine(shortName, "config"), Path.Combine(work, ".git")));
+    }
+
+    [Fact]
     public void A_symbolic_link_loop_is_not_inside_anything()
     {
         string work = Path.Combine(_dir.Path, "work");

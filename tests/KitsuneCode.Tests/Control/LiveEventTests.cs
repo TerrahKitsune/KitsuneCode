@@ -165,13 +165,15 @@ public class LiveEventTests
     {
         var heard = new ConcurrentQueue<string>();
         var task = Task.Run(
-            async () =>
-            {
-                await foreach (var line in control.EventsAsync(id, Timeout))
+            () => control.FollowAsync(
+                id,
+                new FollowOptions(),
+                line =>
                 {
                     heard.Enqueue(line);
-                }
-            },
+                    return Task.CompletedTask;
+                },
+                Timeout),
             TestContext.Current.CancellationToken);
         for (int i = 0; i < 200 && heard.IsEmpty; i++)
         {

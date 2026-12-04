@@ -1,7 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
-using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Config;
@@ -19,98 +15,14 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
     public const string ApiVersion = "2026-10-21";
     private const string DefaultBaseUrl = "https://api.anthropic.com/v1";
 
-    private readonly string _baseUrl = (config.Address ?? DefaultBaseUrl).TrimEnd('/');
-
-    private string Name => name;
-
-    public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
+    private readonly ProviderPipeline _pipeline = new(name, (config.Address ?? DefaultBaseUrl).TrimEnd('/'), http)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/messages")
-        {
-            Content = new StringContent(BuildBody(request).ToJsonString(), Encoding.UTF8, "application/json"),
-        };
-        message.Headers.Add("anthropic-version", ApiVersion);
-        if (config.ApiKey is { } key)
-        {
-            string value;
-            try
-            {
-                value = key.Resolve();
-            }
-            catch (SecretException e)
-            {
-                throw new ProviderException(ProviderErrorKind.Config, $"Provider {name}: {e.Message}");
-            }
-            message.Headers.Add("x-api-key", value);
-        }
+        IsContextOverflow = (_, detail) => IsContextOverflow(detail),
+        OverloadedStatus = 529,
+    };
 
-        HttpResponseMessage response;
-        try
-        {
-            response = await ProviderHttp.SendStreamingAsync(http, message, cancellationToken);
-        }
-        catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken))
-        {
-            throw ConnectionFailure(e);
-        }
-
-        using (response)
-        {
-            if (!response.IsSuccessStatusCode)
-            {
-                throw await HttpFailure(response, cancellationToken);
-            }
-
-            Stream body;
-            try
-            {
-                body = await response.Content.ReadAsStreamAsync(cancellationToken);
-            }
-            catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken))
-            {
-                throw ConnectionFailure(e);
-            }
-
-            var events = Sse.ReadAsync(body, cancellationToken).GetAsyncEnumerator(cancellationToken);
-            var state = new StreamState(this);
-            try
-            {
-                while (true)
-                {
-                    try
-                    {
-                        if (!await events.MoveNextAsync())
-                        {
-                            break;
-                        }
-                    }
-                    catch (Exception e) when (e is IOException or HttpRequestException && !cancellationToken.IsCancellationRequested)
-                    {
-                        throw new ProviderException(ProviderErrorKind.StreamDropped, $"The stream from {name} dropped before the reply finished.", inner: e);
-                    }
-                    if (state.Read(events.Current.Data) is { } item)
-                    {
-                        yield return item;
-                    }
-
-                    if (state.Stopped)
-                    {
-                        break;
-                    }
-                }
-            }
-            finally
-            {
-                await events.DisposeAsync();
-            }
-            if (!state.Stopped)
-            {
-                throw new ProviderException(ProviderErrorKind.StreamDropped, $"The stream from {name} ended before the reply finished.");
-            }
-
-            yield return state.Finished();
-        }
-    }
+    public IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, CancellationToken cancellationToken) =>
+        _pipeline.StreamAsync(_pipeline.BaseUrl + "/messages", () => BuildBody(request), Prepare, new StreamState(this, name), cancellationToken);
 
     private static ProviderEvent? BlockStart(int index, JsonNode block) => (string?)block["type"] switch
     {
@@ -150,7 +62,10 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         var sendable = ToolImages.For(call, ToolImages.AnthropicTypes);
         var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = sendable.Text });
         foreach (var (mime, data) in sendable.Images)
+        {
             content.Add(new JsonObject { ["type"] = "image", ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = mime, ["data"] = data } });
+        }
+
         return content;
     }
 
@@ -158,6 +73,15 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         message.Contains("prompt is too long", StringComparison.OrdinalIgnoreCase)
         || message.Contains("context window", StringComparison.OrdinalIgnoreCase)
         || message.Contains("exceed context limit", StringComparison.OrdinalIgnoreCase);
+
+    private void Prepare(HttpRequestMessage message)
+    {
+        message.Headers.Add("anthropic-version", ApiVersion);
+        if (_pipeline.ApiKey(config.ApiKey) is { } key)
+        {
+            message.Headers.Add("x-api-key", key);
+        }
+    }
 
     private JsonObject BuildBody(ChatRequest request)
     {
@@ -230,11 +154,18 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
             if (m.Role == Role.User)
             {
                 var attached = m.Parts.OfType<ImagePart>().Select(p => p.Image).ToList();
-                var sendable = attached.Count == 0 ? null : request.Vision ? ToolImages.For(m.Text, attached, ToolImages.AnthropicTypes) : new ToolImages.Sendable(m.Text + string.Concat(attached.Select(i => ToolImages.NL + i.Placeholder)), []);
+                var sendable = attached.Count == 0
+                    ? null
+                    : request.Vision
+                        ? ToolImages.For(m.Text, attached, ToolImages.AnthropicTypes)
+                        : new ToolImages.Sendable(m.Text + string.Concat(attached.Select(i => ToolImages.NL + i.Placeholder)), []);
                 string userText = sendable?.Text ?? m.Text;
                 UserContent().Add(new JsonObject { ["type"] = "text", ["text"] = string.IsNullOrWhiteSpace(userText) ? "(empty)" : userText });
                 foreach (var (mime, data) in sendable?.Images ?? [])
+                {
                     UserContent().Add(new JsonObject { ["type"] = "image", ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = mime, ["data"] = data } });
+                }
+
                 continue;
             }
             pendingUser = null;
@@ -278,57 +209,13 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         }
 
         // Cache the conversation so far: a breakpoint on the last block of the last message, which can't be a thinking block.
-        if (messages.LastOrDefault()?["content"] is JsonArray last && last.LastOrDefault(b => b?["type"]?.GetValue<string>() is not ("thinking" or "redacted_thinking")) is JsonObject cacheable)
+        if (messages.LastOrDefault()?["content"] is JsonArray last
+            && last.LastOrDefault(b => b?["type"]?.GetValue<string>() is not ("thinking" or "redacted_thinking")) is JsonObject cacheable)
         {
             cacheable["cache_control"] = Ephemeral();
         }
 
         return messages;
-    }
-
-    private ProviderException ConnectionFailure(Exception e) =>
-        e is TaskCanceledException ? new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} timed out.", inner: e) : e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused } || (e as HttpRequestException)?.HttpRequestError == HttpRequestError.ConnectionError ? new ProviderException(ProviderErrorKind.Connection, $"No server at {_baseUrl}.", inner: e) : new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} failed: {e.Message}", inner: e);
-
-    private async Task<ProviderException> HttpFailure(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        string body;
-        try
-        {
-            body = await response.Content.ReadAsStringAsync(cancellationToken);
-        }
-        catch (Exception e) when (e is IOException or HttpRequestException)
-        {
-            body = string.Empty;
-        }
-        int status = (int)response.StatusCode;
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-        {
-            return new ProviderException(ProviderErrorKind.Auth, $"API key rejected for provider {name}.");
-        }
-
-        string detail = ProviderHttp.ErrorMessage(body) ?? $"HTTP {status}";
-        var retryAfter = ProviderHttp.RetryAfter(response);
-        if (status == 429)
-        {
-            return new ProviderException(ProviderErrorKind.RateLimited, $"{name} is rate limiting: {detail}", retryAfter);
-        }
-
-        if (status == 529)
-        {
-            return new ProviderException(ProviderErrorKind.Server, $"{name} is overloaded: {detail}", retryAfter);
-        }
-
-        if (status >= 500)
-        {
-            return new ProviderException(ProviderErrorKind.Server, $"{name} failed with HTTP {status}: {detail}", retryAfter);
-        }
-
-        if (IsContextOverflow(detail))
-        {
-            return new ProviderException(ProviderErrorKind.ContextOverflow, detail);
-        }
-
-        return new ProviderException(ProviderErrorKind.BadRequest, detail);
     }
 
     private ProviderException StreamError(JsonNode? error)
@@ -345,8 +232,8 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         };
     }
 
-    /// <summary>What one stream has said so far. An event that can't be read is a retryable provider error.</summary>
-    private sealed class StreamState(AnthropicProvider provider)
+    /// <summary>What one stream has said so far.</summary>
+    private sealed class StreamState(AnthropicProvider provider, string name) : IReplyReader
     {
         private long _input;
         private long _cacheRead;
@@ -354,53 +241,60 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         private long _output;
         private string? _stop;
 
-        public bool Stopped { get; private set; }
+        public bool IsOver { get; private set; }
 
-        public ProviderEvent? Read(string json)
+        public bool IsComplete => IsOver;
+
+        public IReadOnlyList<ProviderEvent> Read(string data) => Event(data) is { } item ? [item] : [];
+
+        public IReadOnlyList<ProviderEvent> Rest() => [];
+
+        public CallFinished Finished()
         {
-            try
+            if (_stop == "refusal")
             {
-                var data = JsonNode.Parse(json)!;
-                switch ((string?)data["type"])
-                {
-                    case "message_start":
-                        var usage = data["message"]?["usage"];
-                        _input = (long?)usage?["input_tokens"] ?? 0;
-                        _cacheRead = (long?)usage?["cache_read_input_tokens"] ?? 0;
-                        _cacheWrite = (long?)usage?["cache_creation_input_tokens"] ?? 0;
-                        _output = (long?)usage?["output_tokens"] ?? 0;
-                        return null;
-                    case "content_block_start":
-                        return BlockStart((int)data["index"]!, data["content_block"]!);
-                    case "content_block_delta":
-                        return Delta((int)data["index"]!, data["delta"]!);
-                    case "message_delta":
-                        _stop = (string?)data["delta"]?["stop_reason"] ?? _stop;
+                throw new ProviderException(ProviderErrorKind.BadRequest, $"{name} declined to answer (stop reason: refusal).");
+            }
 
-                        // The usage of message_delta is cumulative and wins over message_start's wherever it has a field: some servers (QwenCloud's
-                        // Anthropic-compatible one) send a rough input count at the start and the real input and cache numbers at the end.
-                        var final = data["usage"];
-                        _input = (long?)final?["input_tokens"] ?? _input;
-                        _cacheRead = (long?)final?["cache_read_input_tokens"] ?? _cacheRead;
-                        _cacheWrite = (long?)final?["cache_creation_input_tokens"] ?? _cacheWrite;
-                        _output = (long?)final?["output_tokens"] ?? _output;
-                        return null;
-                    case "message_stop":
-                        Stopped = true;
-                        return null;
-                    case "error":
-                        throw provider.StreamError(data["error"]);
-                    default:
-                        return null;
-                }
-            }
-            catch (Exception e) when (e is not ProviderException)
-            {
-                throw new ProviderException(ProviderErrorKind.Server, $"{provider.Name} sent a stream event that can't be read ({e.Message}).", inner: e);
-            }
+            long prompt = _input + _cacheRead + _cacheWrite;
+            return new CallFinished(NormalizeFinish(_stop), new ProviderUsage(prompt, _cacheRead, _output, null, _cacheWrite, null));
         }
 
-        public CallFinished Finished() =>
-            _stop == "refusal" ? throw new ProviderException(ProviderErrorKind.BadRequest, $"{provider.Name} declined to answer (stop reason: refusal).") : new(NormalizeFinish(_stop), new ProviderUsage(_input + _cacheRead + _cacheWrite, _cacheRead, _output, null, _cacheWrite, null));
+        private ProviderEvent? Event(string json)
+        {
+            var data = JsonNode.Parse(json)!;
+            switch ((string?)data["type"])
+            {
+                case "message_start":
+                    var usage = data["message"]?["usage"];
+                    _input = (long?)usage?["input_tokens"] ?? 0;
+                    _cacheRead = (long?)usage?["cache_read_input_tokens"] ?? 0;
+                    _cacheWrite = (long?)usage?["cache_creation_input_tokens"] ?? 0;
+                    _output = (long?)usage?["output_tokens"] ?? 0;
+                    return null;
+                case "content_block_start":
+                    return BlockStart((int)data["index"]!, data["content_block"]!);
+                case "content_block_delta":
+                    return Delta((int)data["index"]!, data["delta"]!);
+                case "message_delta":
+                    _stop = (string?)data["delta"]?["stop_reason"] ?? _stop;
+
+                    // The usage of message_delta is cumulative and wins over message_start's wherever it has a field: some servers (QwenCloud's
+                    // Anthropic-compatible one) send a rough input count at the start and the real input and cache numbers at the end.
+                    var final = data["usage"];
+                    _input = (long?)final?["input_tokens"] ?? _input;
+                    _cacheRead = (long?)final?["cache_read_input_tokens"] ?? _cacheRead;
+                    _cacheWrite = (long?)final?["cache_creation_input_tokens"] ?? _cacheWrite;
+                    _output = (long?)final?["output_tokens"] ?? _output;
+                    return null;
+                case "message_stop":
+                    IsOver = true;
+                    return null;
+                case "error":
+                    throw provider.StreamError(data["error"]);
+                default:
+                    return null;
+            }
+        }
     }
 }

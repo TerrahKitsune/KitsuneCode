@@ -69,7 +69,73 @@ public class ControlServerWaitTests
         await Wait.UntilAsync(() => session.HasQueued, TestContext.Current.CancellationToken);
 
         // Esc-Esc hands the queued message back and no further turn-end event comes.
-        session.UnqueueAll();
+        session.ReturnQueued();
+        var outcome = await wait.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal("finished", outcome.Outcome);
+    }
+
+    [Fact]
+    public async Task Send_and_wait_goes_on_when_the_message_is_taken_from_the_queue_to_start_the_next_turn()
+    {
+        using var h = new SessionHarness();
+        var events = new EventBroadcaster(h.Sink);
+        using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        var target = new ControlTarget(
+            session,
+            () => false,
+            null,
+            (text, _) =>
+            {
+                session.QueueMessage(text);
+                return Task.FromResult(ControlTarget.Queued);
+            },
+            _ => Task.FromResult(ControlTarget.NothingRunning));
+        using var server = new ControlServer(session.Id, target, events);
+        var control = new SessionControl(h.Paths, h.Store);
+
+        var wait = control.SendAndWaitAsync(session.Id, "late", null, Timeout);
+        await Wait.UntilAsync(() => session.HasQueued, TestContext.Current.CancellationToken);
+
+        // The front end empties the queue a moment before it starts the turn: idle with nothing queued, and a turn is coming.
+        events.Emit(new RunDone("stop", 0, NoTotals));
+        Assert.NotNull(session.UnqueueOldest());
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.False(wait.IsCompleted);
+
+        events.Emit(new RunDone("stop", 0, NoTotals));
+        var outcome = await wait.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal("finished", outcome.Outcome);
+    }
+
+    [Fact]
+    public async Task Send_and_wait_ends_when_the_message_is_taken_back_by_its_id_after_its_turn_ended_without_it()
+    {
+        using var h = new SessionHarness();
+        var events = new EventBroadcaster(h.Sink);
+        using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+
+        // The front end still counts as running for a moment after the turn's end.
+        var target = new ControlTarget(
+            session,
+            () => true,
+            null,
+            (text, _) =>
+            {
+                session.QueueMessage(text);
+                return Task.FromResult(ControlTarget.Queued);
+            },
+            _ => Task.FromResult(ControlTarget.NothingRunning));
+        using var server = new ControlServer(session.Id, target, events);
+        var control = new SessionControl(h.Paths, h.Store);
+
+        var wait = control.SendAndWaitAsync(session.Id, "late", null, Timeout);
+        await Wait.UntilAsync(() => session.HasQueued, TestContext.Current.CancellationToken);
+        events.Emit(new RunDone("stop", 0, NoTotals));
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.False(wait.IsCompleted);
+
+        Assert.NotNull(session.Unqueue(session.Queued().Single().Id));
         var outcome = await wait.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         Assert.Equal("finished", outcome.Outcome);

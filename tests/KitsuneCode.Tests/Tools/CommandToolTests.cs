@@ -379,12 +379,12 @@ public class CommandToolTests
         return (box, dir, Context(dir));
     }
 
-    internal static async Task<(GatedToolBox Box, McpServers Servers, SayingServer Fake, TempDir Dir, ToolContext Context, List<string> Notices)> McpBox(string commands, IElicitationHandler? elicitation = null, SayingServer? server = null, string agentTools = """{ "mcp__other__*": "deny" }""")
+    internal static async Task<(GatedToolBox Box, McpServers Servers, SayingServer Fake, TempDir Dir, ToolContext Context, List<string> Notices)> McpBox(string commands, IElicitationHandler? elicitation = null, SayingServer? server = null, string agentTools = """{ "mcp__other__*": "deny" }""", int timeoutMs = 10000)
     {
         var agent = Agent($$"""{ "name": "t", "tools": {{agentTools}}, "commands": { {{commands}} } }""");
         var dir = new TempDir();
         var fake = server ?? new SayingServer();
-        var config = new McpConfig { Servers = { ["fake"] = new McpServerConfig { Type = McpTransport.Stdio, Command = "unused", TimeoutMs = 10000 } } };
+        var config = new McpConfig { Servers = { ["fake"] = new McpServerConfig { Type = McpTransport.Stdio, Command = "unused", TimeoutMs = timeoutMs } } };
         var servers = new McpServers(config, dir.Path, elicitation ?? new FixedElicitationAnswer("decline"), new FileLog(dir.Combine("log.txt"))) { TransportFactory = _ => fake.Start() };
         var notices = new List<string>();
         var tools = BuiltInTools.Create(agent, ShellDetector.Detect(), new FileReadTracker());

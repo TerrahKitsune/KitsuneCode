@@ -23,7 +23,9 @@ The first run creates what is missing and never overwrites a file.
   comments. A `.jsonc` file is yours: `kc` reads it and refuses to change it. Both are read with comments and
   trailing commas allowed. Having both `name.json` and `name.jsonc` is an error.
 - **Keys are camelCase** and case-sensitive.
-- **Paths** may use `%USERPROFILE%`, which also means the home folder on Linux.
+- **Paths** may use `%USERPROFILE%`, which also means the home folder on Linux, or start with `~` for the same
+  folder: `~/keys/hosted.key`. That goes for every path and command in these files: prompt and context files, skill
+  folders, hook commands, MCP server commands and their arguments, secret files.
 
 ## Secrets
 
@@ -76,6 +78,13 @@ provider files.
 MCP servers are defined once here. An agent uses a server by listing its tools; a server none of whose tools an
 agent uses is not started for that agent.
 
+A server is started by the first call to one of its tools. A server the session never calls is never started, and
+a slow one holds up only the call that needs it. The exception is a server whose tools `kc` does not know yet (it
+has not run before, or its file in `cache\mcp\` is gone): its tools can't be offered before it has reported them, so
+it is started before the agent's turn, at the same time as the others like it. Until a server is called, `/mcp`
+shows it as `not started` and the model sees the tools it reported last time. If they have changed since, the first
+call brings the new ones (see [The prompt cache](#the-prompt-cache)).
+
 ```json mcp.json
 {
   "servers": {
@@ -103,7 +112,7 @@ agent uses is not started for that agent.
 | `env` | `stdio` | Extra environment variables. A value may be a secret reference, and may contain `{kc:folder}` and `{kc:scratchpad}` |
 | `url` | `http` | The server's address. Required |
 | `headers` | `http` | Extra headers. A value may be a secret reference, or text that contains `{env:NAME}` or `{env:NAME:default}` |
-| `timeoutMs` | Both | The time limit of one call, `300000` (five minutes) by default |
+| `timeoutMs` | Both | The time limit of one call, `300000` (five minutes) by default. The time a form the server shows stays open is not counted |
 | `disabledTools` | Both | Tools the agent may not call, by the name the server gives them (`write_file`, not `mcp__files__write_file`). They stay in the tool definitions, and a call returns an error that tells the model not to call them again. `/mcp` sets it |
 
 A server's tools are named `mcp__<server>__<tool>`, for example `mcp__files__read_file`. In a name, any character
@@ -126,8 +135,8 @@ folder. `kc` does not offer MCP roots, which the MCP specification has deprecate
 
 The tools an agent offers depend only on its agent file and on the tools its servers reported, never on whether a
 server is up right now. Each time a server reports its tools, `kc` keeps the list in `cache\mcp\<server>.json`; a
-server that is not connected (it failed to start, stopped, or you disconnected it) goes on offering the tools it
-reported last. A server that has never reported any tools offers none.
+server that is not connected (it has not been called yet, failed to start, stopped, or you disconnected it) goes on
+offering the tools it reported last. A server that has never reported any tools offers none.
 
 A call to a tool that can't run returns an error to the model rather than failing the turn:
 
@@ -137,7 +146,9 @@ A call to a tool that can't run returns an error to the model rather than failin
 - a tool of a server that is `off` for the agent: `<tool> is offline: the <server> server is off for this agent.`
   See [Tools and permissions](agents.md#tools-and-permissions).
 
-A server that failed to start or whose process ended is started again by the next call to one of its tools.
+A server that failed to start or whose process ended is started again by the next call to one of its tools. A
+server that can't be started gives that call an error (`MCP server <server> could not be started: …`), and the call
+after it tries again.
 
 ### The prompt cache
 

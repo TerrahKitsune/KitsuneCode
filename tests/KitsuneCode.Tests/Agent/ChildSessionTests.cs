@@ -133,6 +133,7 @@ public class ChildSessionTests
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             WorkingDirectory = h.Folder,
         };
+        KitsuneCode.Tests.KcProcess.Utf8(start);
         start.Environment[KitsunePathsVariable] = h.Paths.Root;
         var kc = Process.Start(start)!;
         kc.StandardInput.Close();
@@ -164,6 +165,7 @@ public class ChildSessionTests
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             WorkingDirectory = h.Folder,
         };
+        KitsuneCode.Tests.KcProcess.Utf8(start);
         start.Environment[KitsunePathsVariable] = h.Paths.Root;
         var kc = Process.Start(start)!;
         kc.StandardInput.Close();

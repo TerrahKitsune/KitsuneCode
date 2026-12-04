@@ -107,6 +107,34 @@ public sealed class FileToolTests : IDisposable
         Assert.Contains("has changed since it was last read", (await Run(edit, new { filePath = path, oldString = "three", newString = "3" })).Output);
     }
 
+    [Theory]
+    [InlineData("one\r\ntwo\r\n", "x\ny", "x\r\ny\r\ntwo\r\n")]
+    [InlineData("one\ntwo\n", "x\r\ny", "x\ny\ntwo\n")]
+    public async Task Edit_of_one_line_into_several_keeps_the_line_endings_of_the_file(string before, string newString, string after)
+    {
+        string path = _dir.File("lines.txt", before);
+        await Run(new ReadTool(_tracker, 51200), new { filePath = path });
+
+        Assert.False((await Run(new EditTool(_tracker), new { filePath = path, oldString = "one", newString })).IsError);
+
+        Assert.Equal(after, File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData("one", "x\ny", "x\r\ny\r\ntwo\nthree")]
+    [InlineData("two", "x\r\ny", "one\r\nx\ny\nthree")]
+    [InlineData("three", "x\r\ny", "one\r\ntwo\nx\ny")]
+    [InlineData("one\ntwo", "x\ny\nz", "x\r\ny\r\nz\nthree")]
+    public async Task Edit_in_a_file_with_both_line_endings_writes_the_one_of_the_lines_it_changes(string oldString, string newString, string after)
+    {
+        string path = _dir.File("mixed.txt", "one\r\ntwo\nthree");
+        await Run(new ReadTool(_tracker, 51200), new { filePath = path });
+
+        Assert.False((await Run(new EditTool(_tracker), new { filePath = path, oldString, newString })).IsError);
+
+        Assert.Equal(after, File.ReadAllText(path));
+    }
+
     [Fact]
     public async Task Edit_with_empty_oldString_creates_a_file()
     {

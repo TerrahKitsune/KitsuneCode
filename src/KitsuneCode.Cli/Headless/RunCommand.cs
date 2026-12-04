@@ -35,23 +35,21 @@ internal static class RunCommand
             return ExitCode.Usage;
         }
 
-        // A session that stays alive takes its first prompt from stdin if there is one, and otherwise waits for kc send.
         string prompt = string.Empty;
-        if (!options.Interactive || Console.IsInputRedirected)
+        if (!options.Interactive)
         {
             if (!Console.IsInputRedirected)
             {
                 stderr.WriteLine("kc run: reading the prompt from the terminal; end it with Ctrl+Z (Windows) or Ctrl+D, then Enter.");
             }
 
-            using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
-            prompt = await stdin.ReadToEndAsync();
-        }
-        if (!options.Interactive && string.IsNullOrWhiteSpace(prompt))
-        {
-            stderr.WriteLine("kc run: no prompt on stdin.");
-            stderr.WriteLine(Usage);
-            return ExitCode.Usage;
+            prompt = ReadStdin();
+            if (string.IsNullOrWhiteSpace(prompt))
+            {
+                stderr.WriteLine("kc run: no prompt on stdin.");
+                stderr.WriteLine(Usage);
+                return ExitCode.Usage;
+            }
         }
 
         LoadedConfig config;
@@ -118,7 +116,11 @@ internal static class RunCommand
             {
                 Func<bool>? parentAlive = options.Parent is { } parent ? () => SessionLock.IsHeld(paths.SessionLogDir(parent)) : null;
                 using var run = new InteractiveRun(session, events, pending!, options.Limits, options.IdleTimeout, parentAlive);
-                return await run.RunAsync(prompt, options.Resume is not null ? "resume" : "startup");
+
+                // A session that stays alive takes its first prompt from stdin if there is one, and otherwise waits for kc send. Whoever started it
+                // may hold stdin open, so the session is up before stdin has ended; a console read blocks, hence the thread of its own.
+                var firstPrompt = Console.IsInputRedirected ? Task.Run(ReadStdin) : Task.FromResult(string.Empty);
+                return await run.RunAsync(firstPrompt, options.Resume is not null ? "resume" : "startup");
             }
             using var control = StartControl(session, events, cancel);
 
@@ -159,6 +161,12 @@ internal static class RunCommand
             session.Notify($"The control pipe could not be opened: {e.Message}");
             return null;
         }
+    }
+
+    private static string ReadStdin()
+    {
+        using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        return stdin.ReadToEnd();
     }
 
     private static AgentSession OpenSession(SessionServices services, IRunEventSink sink, ISessionStore store, RunOptions options)

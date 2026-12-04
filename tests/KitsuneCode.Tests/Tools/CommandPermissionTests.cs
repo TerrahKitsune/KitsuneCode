@@ -267,6 +267,23 @@ public class CommandPermissionTests
         }
     }
 
+    [Fact]
+    public async Task The_time_spent_on_a_form_does_not_count_against_the_servers_time_to_answer()
+    {
+        var handler = new RecordingElicitation { Takes = TimeSpan.FromMilliseconds(1500) };
+        var fake = new SayingServer(async (server, request, ct) => (await server.ElicitAsync(request, ct)).Action);
+        var (box, servers, _, dir, context, _) = await McpBox(Say, handler, fake, timeoutMs: 500);
+        using (dir)
+        await using (servers)
+        {
+            await box.PrepareAsync(CancellationToken.None);
+            var result = await box.RunAsync("speak", JsonSerializer.SerializeToElement(new { words = "hi" }), context, CancellationToken.None);
+
+            Assert.Equal("said <\"hi\"> accept", result.Output);
+            await fake.DisposeAsync();
+        }
+    }
+
     private static AgentConfig Create(string tools = "{}", string externalPaths = "ask") =>
         CommandToolTests.Agent($$"""{ "name": "t", "tools": {{tools}}, "externalPaths": "{{externalPaths}}", {{CreateDir}} }""");
 
@@ -290,10 +307,13 @@ public class CommandPermissionTests
     {
         public List<(string Server, string Message)> Asked { get; } = [];
 
-        public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken)
+        public TimeSpan Takes { get; init; }
+
+        public async ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken)
         {
             Asked.Add((server, request.Message));
-            return ValueTask.FromResult(new ElicitResult { Action = "accept" });
+            await Task.Delay(Takes, cancellationToken);
+            return new ElicitResult { Action = "accept" };
         }
     }
 }

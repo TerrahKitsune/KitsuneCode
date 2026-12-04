@@ -30,9 +30,9 @@ public sealed class McpStore(KitsunePaths paths, FileLog? log = null)
         }
 
         // The alias names the server's tools and its cache file, so two servers may not share one, not even in another case: Windows file names ignore it.
-        if (current.Servers.Keys.FirstOrDefault(n => McpServers.Sanitized(n).Equals(McpServers.Sanitized(name), StringComparison.OrdinalIgnoreCase)) is { } clash)
+        if (current.Servers.Keys.FirstOrDefault(n => McpToolDefinitions.Sanitized(n).Equals(McpToolDefinitions.Sanitized(name), StringComparison.OrdinalIgnoreCase)) is { } clash)
         {
-            throw new McpStoreException($"'{name}' is too close to '{clash}': their tool names (mcp__{McpServers.Sanitized(name)}__…) differ at most in case; pick another name.");
+            throw new McpStoreException($"'{name}' is too close to '{clash}': their tool names (mcp__{McpToolDefinitions.Sanitized(name)}__…) differ at most in case; pick another name.");
         }
 
         if (ConfigLoader.ServerProblem(server) is (var field, var problem))
@@ -110,7 +110,7 @@ public sealed class McpStore(KitsunePaths paths, FileLog? log = null)
     }
 
     /// <summary>Where a server's last reported tool list is kept: <c>cache\mcp\&lt;alias&gt;.json</c>.</summary>
-    private static string CacheFile(KitsunePaths paths, string server) => McpServers.CacheFile(paths.McpCacheDir, server);
+    private static string CacheFile(KitsunePaths paths, string server) => McpToolCache.FileOf(paths.McpCacheDir, server);
 
     private static JsonObject Read(string file) =>
         JsonNode.Parse(File.ReadAllText(file), documentOptions: new JsonDocumentOptions { AllowTrailingCommas = true }) as JsonObject

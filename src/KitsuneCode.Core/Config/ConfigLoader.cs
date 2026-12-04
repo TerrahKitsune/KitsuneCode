@@ -15,6 +15,9 @@ public static class ConfigLoader
 
     private const string OffOnlyOnAServer = "\"off\" is only for a whole MCP server, on a key such as \"mcp__<server>__*\"; use \"allow\", \"ask\" or \"deny\"";
 
+    // The serializer refuses a null where a property takes none, but not as an entry of a list or a map.
+    private const string IsNull = "is null; write the value or leave the entry out";
+
     public static JsonSerializerOptions JsonOptions { get; } = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -22,6 +25,7 @@ public static class ConfigLoader
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        RespectNullableAnnotations = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         WriteIndented = true,
     };
@@ -213,6 +217,11 @@ public static class ConfigLoader
 
         foreach (var (name, model) in shape.Models ?? [])
         {
+            if (model is null)
+            {
+                throw new ConfigException(file, $"models.{name}", IsNull);
+            }
+
             if (string.IsNullOrWhiteSpace(model.Id))
             {
                 throw new ConfigException(file, $"models.{name}.id", "is required");
@@ -300,10 +309,17 @@ public static class ConfigLoader
     private static void Validate(string file, McpConfig mcp)
     {
         foreach (var (name, server) in mcp.Servers)
+        {
+            if (server is null)
+            {
+                throw new ConfigException(file, $"servers.{name}", IsNull);
+            }
+
             if (ServerProblem(server) is (var field, var problem))
             {
                 throw new ConfigException(file, $"servers.{name}.{field}", problem);
             }
+        }
     }
 
     private static void Validate(string file, AgentConfig agent)
@@ -331,8 +347,18 @@ public static class ConfigLoader
                 throw new ConfigException(file, $"hooks.{hookEvent}", $"unknown event (events: {string.Join(", ", HookEvents)})");
             }
 
+            if (hooks is null)
+            {
+                throw new ConfigException(file, $"hooks.{hookEvent}", IsNull);
+            }
+
             for (int i = 0; i < hooks.Count; i++)
             {
+                if (hooks[i] is null)
+                {
+                    throw new ConfigException(file, $"hooks.{hookEvent}[{i}]", IsNull);
+                }
+
                 if (string.IsNullOrWhiteSpace(hooks[i].Command))
                 {
                     throw new ConfigException(file, $"hooks.{hookEvent}[{i}].command", "is required");
@@ -341,7 +367,7 @@ public static class ConfigLoader
         }
         foreach (var key in agent.Tools.Keys)
         {
-            if (key.StartsWith(McpServers.ToolPrefix, StringComparison.Ordinal) && !McpServers.IsMatchableKey(key))
+            if (key.StartsWith(McpServers.ToolPrefix, StringComparison.Ordinal) && !McpToolDefinitions.IsMatchableKey(key))
             {
                 throw new ConfigException(file, $"tools.{key}", "MCP tool names use only letters, digits, _ and -; write any other character as _, as the model sees the name");
             }

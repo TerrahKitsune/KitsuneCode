@@ -9,7 +9,7 @@ public interface ISessionStore : IDisposable
 
     SessionInfo? GetSession(string id);
 
-    /// <summary>Sessions of one folder (normalised, case-insensitive), or all when <paramref name="folder"/> is null; newest first.</summary>
+    /// <summary>Sessions of one folder (normalised, case-insensitive), or all when <paramref name="folder"/> is null; newest first. The only lookup that fills <see cref="SessionInfo.Size"/>.</summary>
     IReadOnlyList<SessionInfo> ListSessions(string? folder);
 
     void UpdateSession(SessionInfo session);
@@ -56,8 +56,17 @@ public interface ISessionStore : IDisposable
     /// <summary>Rewrites a message's fields and parts as they stand now.</summary>
     void UpdateMessage(Message message);
 
-    /// <summary>The session's own messages; with <paramref name="subagents"/>, also those of its sub-agent runs (<see cref="Message.SubagentId"/>), in time order.</summary>
-    IReadOnlyList<Message> Messages(string sessionId, bool subagents = false);
+    /// <summary>
+    /// The session's own messages; with <paramref name="subagents"/>, also those of its sub-agent runs (<see cref="Message.SubagentId"/>), in time order.
+    /// With <paramref name="fromSeq"/>, only the messages from that <see cref="Message.Seq"/> on are read.
+    /// </summary>
+    IReadOnlyList<Message> Messages(string sessionId, bool subagents = false, int fromSeq = 0);
+
+    /// <summary>The <see cref="Message.Seq"/> of the session's own message <paramref name="messageId"/>, or null when the session has no such message.</summary>
+    int? SeqOf(string sessionId, string messageId);
+
+    /// <summary>The <see cref="Message.Seq"/> of the session's own message that has <paramref name="count"/> - 1 after it (1 is the last one), or null when it has fewer.</summary>
+    int? SeqOfLast(string sessionId, int count);
 
     /// <summary>The id and <see cref="Message.Seq"/> of the session's own last message, or null when it has none.</summary>
     (string Id, int Seq)? LastMessage(string sessionId);

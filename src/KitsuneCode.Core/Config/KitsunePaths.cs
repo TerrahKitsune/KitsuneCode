@@ -49,9 +49,16 @@ public sealed class KitsunePaths(string root)
     public static KitsunePaths FromEnvironment() =>
         Environment.GetEnvironmentVariable(HomeVariable) is { Length: > 0 } home ? new(home) : ForUserProfile(UserProfile);
 
-    /// <summary>Expands <c>%USERPROFILE%</c> (the home folder on Linux too) and other environment variables in a configured path.</summary>
-    public static string Expand(string path) =>
-        Environment.ExpandEnvironmentVariables(path.Replace("%USERPROFILE%", UserProfile, StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// Expands a configured path: <c>%USERPROFILE%</c> (the home folder on Linux too), other environment variables, and a
+    /// leading <c>~</c> as the home folder.
+    /// </summary>
+    public static string Expand(string path)
+    {
+        string expanded = Environment.ExpandEnvironmentVariables(path.Replace("%USERPROFILE%", UserProfile, StringComparison.OrdinalIgnoreCase));
+        bool atHome = expanded == "~" || expanded.StartsWith("~/", StringComparison.Ordinal) || expanded.StartsWith("~\\", StringComparison.Ordinal);
+        return atHome ? UserProfile + expanded[1..] : expanded;
+    }
 
     public string SessionLogDir(string sessionId) => Path.Combine(LogsDir, sessionId);
 

@@ -24,6 +24,25 @@ public class SubagentStorageTests
     }
 
     [Fact]
+    public void A_read_from_a_message_on_gets_that_message_and_what_follows_and_nothing_before_it()
+    {
+        using var dir = new TempDir();
+        using var store = Seeded(dir);
+        var all = store.Messages("s", subagents: true);
+        var own = all.Where(m => m.SubagentId is null).ToList();
+
+        Assert.Equal(own[^1].Seq, store.SeqOfLast("s", 1));
+        Assert.Equal(own[0].Seq, store.SeqOfLast("s", 3));
+        Assert.Null(store.SeqOfLast("s", 4));
+        Assert.Null(store.SeqOfLast("s", 0));
+        Assert.Equal(own[1].Seq, store.SeqOf("s", own[1].Id));
+        Assert.Null(store.SeqOf("s", all.First(m => m.SubagentId is not null).Id)); // a sub-agent's message is not the session's own
+        Assert.Null(store.SeqOf("s", "no such message"));
+        Assert.Equal(all.Skip(1).Select(m => m.Id), store.Messages("s", subagents: true, fromSeq: own[1].Seq).Select(m => m.Id));
+        Assert.Equal(["calls subagent", "the answer"], store.Messages("s", fromSeq: own[1].Seq).Select(m => m.Text));
+    }
+
+    [Fact]
     public void Counts_size_and_prompt_history_leave_the_sub_agent_runs_out()
     {
         using var dir = new TempDir();
@@ -31,8 +50,10 @@ public class SubagentStorageTests
 
         var session = store.GetSession("s")!;
         Assert.Equal(3, session.MessageCount);
-        Assert.Equal("the prompt".Length + "calls subagent".Length + "the answer".Length, session.Size);
-        Assert.Equal(3, Assert.Single(store.ListSessions(null)).MessageCount);
+        var listed = Assert.Single(store.ListSessions(null));
+        Assert.Equal(3, listed.MessageCount);
+        Assert.Equal("the prompt".Length + "calls subagent".Length + "the answer".Length, listed.Size);
+        Assert.Equal(0, session.Size); // a lookup does not add the text up
         Assert.Equal(["the prompt"], store.UserPrompts(dir.Path, 10));
     }
 

@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Agent;
@@ -37,7 +36,7 @@ public static class ControlClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new SessionException($"Session {sessionId} is open, but did not answer within {(replyTimeout ?? ReplyTimeout).TotalSeconds:0.##} seconds.");
+            throw NoAnswer(sessionId, replyTimeout ?? ReplyTimeout);
         }
     }
 
@@ -47,30 +46,30 @@ public static class ControlClient
         return SessionStatus.FromJson(reply["status"]!.AsObject());
     }
 
-    /// <summary>The live event stream as JSON lines (the same events <c>kc run</c> writes), until the session closes its pipe.</summary>
-    public static async IAsyncEnumerable<string> EventsAsync(string sessionId, [EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        await using var pipe = await ConnectAsync(sessionId, cancellationToken);
-        using var reader = ControlProtocol.Reader(pipe);
-        await SendOnlyAsync(pipe, new JsonObject { ["cmd"] = "events" }, cancellationToken);
-        await ReadReplyAsync(reader, cancellationToken);
-        while (await reader.ReadLineAsync(cancellationToken) is { } line)
-        {
-            yield return line;
-        }
-    }
-
     /// <summary>
     /// Sends a request that is answered with a stream of events (<c>events</c>, or <c>send</c> and <c>command</c> with <c>events</c>), hands each event line to
     /// <paramref name="onLine"/> and returns the outcome the session closes the stream with, or null when the stream ended without one (a plain follow). A refusal is
-    /// a <see cref="SessionException"/> before any line, and so is a stream that ends with neither an outcome nor a closed event.
+    /// a <see cref="SessionException"/> before any line, and so is a stream that ends with neither an outcome nor a closed event. The session accepts
+    /// the stream within <paramref name="replyTimeout"/> (<see cref="ReplyTimeout"/> when null), as it answers a request; the events then take as long as they take.
     /// </summary>
-    public static async Task<JsonObject?> FollowAsync(string sessionId, JsonObject request, Func<string, Task> onLine, CancellationToken cancellationToken)
+    public static async Task<JsonObject?> FollowAsync(string sessionId, JsonObject request, Func<string, Task> onLine, CancellationToken cancellationToken, TimeSpan? replyTimeout = null)
     {
         await using var pipe = await ConnectAsync(sessionId, cancellationToken);
         using var reader = ControlProtocol.Reader(pipe);
-        await SendOnlyAsync(pipe, request, cancellationToken);
-        await ReadReplyAsync(reader, cancellationToken);
+        using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            limit.CancelAfter(replyTimeout ?? ReplyTimeout);
+            try
+            {
+                await SendOnlyAsync(pipe, request, limit.Token);
+                await ReadReplyAsync(reader, limit.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw NoAnswer(sessionId, replyTimeout ?? ReplyTimeout);
+            }
+        }
+
         bool closed = false;
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
         {
@@ -99,6 +98,9 @@ public static class ControlClient
         using var writer = ControlProtocol.Writer(pipe);
         await writer.WriteLineAsync(request.ToJsonString().AsMemory(), cancellationToken);
     }
+
+    private static SessionException NoAnswer(string sessionId, TimeSpan waited) =>
+        new($"Session {sessionId} is open, but did not answer within {waited.TotalSeconds:0.##} seconds.");
 
     private static async Task<NamedPipeClientStream> ConnectAsync(string sessionId, CancellationToken cancellationToken)
     {

@@ -62,6 +62,55 @@ internal static class Dialogs
     }
 
     /// <summary>
+    /// Adds a page's wrapped text at the top of <paramref name="dialog"/>, in <paramref name="rows"/> rows. Text that fits is a label; text with more
+    /// lines scrolls with Page Up and Page Down (and the mouse wheel), so the controls below it stay in view. <paramref name="controls"/> are the
+    /// views that would otherwise take those keys themselves.
+    /// </summary>
+    public static void AddPageText(Dialog dialog, IReadOnlyList<string> lines, int rows, params View?[] controls)
+    {
+        string joined = string.Join('\n', lines);
+        if (lines.Count <= rows)
+        {
+            dialog.Add(new Label { Text = joined, X = 0, Y = 0, Width = Dim.Fill(), Height = lines.Count, HotKeySpecifier = NoHotKey.Specifier });
+            return;
+        }
+
+        var text = new TextView
+        {
+            Text = joined,
+            X = 0,
+            Y = 0,
+            Width = Dim.Fill(),
+            Height = rows,
+            ReadOnly = true,
+            CanFocus = false,
+        };
+        dialog.Add(text);
+
+        void Scroll(object? sender, Key key)
+        {
+            if (key != Key.PageUp && key != Key.PageDown)
+            {
+                return;
+            }
+
+            int by = key == Key.PageUp ? -rows : rows;
+            int top = Math.Clamp(text.Viewport.Y + by, 0, lines.Count - rows);
+            text.ScrollTo(new System.Drawing.Point(0, top));
+            key.Handled = true;
+        }
+
+        dialog.KeyDown += Scroll;
+        foreach (var control in controls)
+        {
+            if (control is not null)
+            {
+                control.KeyDown += Scroll;
+            }
+        }
+    }
+
+    /// <summary>
     /// A paste while a dialog is open: its focused text field takes the text (on one line), or its first field when none has the focus; a
     /// dialog without a field swallows it. False when no dialog is open, so the chat input may take it.
     /// </summary>

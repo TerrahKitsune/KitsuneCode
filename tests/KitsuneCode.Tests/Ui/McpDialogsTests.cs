@@ -91,16 +91,16 @@ public class McpDialogsTests
                 Assert.Contains("disabledTools", File.ReadAllText(h.Paths.McpFile));
                 Press(app, Key.Esc);
             }),
-            (() => Top(app)?.Title == "MCP servers" && Rows(app).Count > 0, () => Press(app, new Key('a'))),
-            (() => Shows(app, "Name (its tools"), () => Press(app, Typed("web"))),
-            (() => Shows(app, "How kc reaches it"), () => Press(app, Key.CursorRight, Key.Enter)),
-            (() => Shows(app, "Command and its arguments"), () => Press(app, Typed("x"))),
+
+            // Removing the server waits for its connect. The confirmation's focus starts on Cancel, so the answer is moved to Remove first.
+            (() => Top(app)?.Title == "MCP servers" && Rows(app).Count > 0, () => Press(app, new Key('r'))),
+            (() => Top(app)?.Title == "Remove MCP server", () => Press(app, Key.CursorLeft, Key.Enter)),
             (() => Shows(app, "Applying the change"), () => Press(app, Key.Esc)),
-            (() => Top(app)?.Title == "MCP servers" && Rows(app).Count > 0 && said.Count > 0, () =>
+            (() => Top(app)?.Title == "MCP servers" && said.Count > 0, () =>
             {
                 Assert.Equal([McpDialogs.NotApplied], said);
-                Assert.Contains("\"web\"", File.ReadAllText(h.Paths.McpFile));
-                Assert.DoesNotContain(session.Mcp.Status(), s => s.Name == "web");
+                Assert.DoesNotContain("\"fake\"", File.ReadAllText(h.Paths.McpFile));
+                Assert.Contains(session.Mcp.Status(), s => s.Name == "fake");
                 Press(app, Key.Esc);
             }),
         ];
@@ -161,8 +161,6 @@ public class McpDialogsTests
             }
             return false;
         });
-
-    private static Key[] Typed(string text) => [.. text.Select(c => new Key(c)), Key.Enter];
 
     private static Dialog? Top(IApplication app) => app.TopRunnableView as Dialog;
 

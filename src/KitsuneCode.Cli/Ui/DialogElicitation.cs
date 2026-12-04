@@ -12,6 +12,9 @@ namespace KitsuneCode.Cli.Ui;
 /// <summary>Shows an MCP server's form as a dialog; the answer (accept with content, decline, cancel) goes back.</summary>
 internal sealed class DialogElicitation(IApplication app) : IElicitationHandler
 {
+    /// <summary>The row of a list that picks none of its answers.</summary>
+    internal const string NoChoice = "(none)";
+
     internal enum Step
     {
         Back,
@@ -117,6 +120,41 @@ internal sealed class DialogElicitation(IApplication app) : IElicitationHandler
         return null;
     }
 
+    /// <summary>The rows of <paramref name="choices"/> that <paramref name="value"/> names: one value, or a list of them.</summary>
+    internal static List<int> PickedRows(List<(string Value, string Title)> choices, JsonElement? value)
+    {
+        if (value is not { } given)
+        {
+            return [];
+        }
+
+        List<JsonElement> values = given.ValueKind == JsonValueKind.Array ? [.. given.EnumerateArray()] : [given];
+        return
+        [
+            .. values
+                .Where(v => v.ValueKind == JsonValueKind.String)
+                .Select(v => choices.FindIndex(c => c.Value == v.GetString()))
+                .Where(row => row >= 0),
+        ];
+    }
+
+    /// <summary>Whether a field's list starts with a row that picks nothing: a field with one answer that may be left out. Without it, such a field could not be left empty once the list is shown.</summary>
+    internal static bool HasNoChoiceRow(Field field) => field is { Required: false, Type: not "array", Choices: not null };
+
+    /// <summary>The row a one-answer list starts on: the one <paramref name="picked"/> names, else the first.</summary>
+    internal static int StartRow(Field field, List<int> picked)
+    {
+        int offset = HasNoChoiceRow(field) ? 1 : 0;
+        return picked.Count > 0 ? picked[0] + offset : 0;
+    }
+
+    /// <summary>The value of the row picked in a one-answer list; none for the row that picks nothing.</summary>
+    internal static JsonElement? ChoiceAt(Field field, int? row)
+    {
+        int index = (row ?? -1) - (HasNoChoiceRow(field) ? 1 : 0);
+        return index >= 0 && index < field.Choices!.Count ? JsonSerializer.SerializeToElement(field.Choices[index].Value) : null;
+    }
+
     internal Step ShowPage(string heading, string message, IReadOnlyList<Field> fields, int page, Dictionary<string, JsonElement> content, CancellationToken cancellationToken)
     {
         var field = page < fields.Count ? fields[page] : null;
@@ -125,13 +163,15 @@ internal sealed class DialogElicitation(IApplication app) : IElicitationHandler
         var text = PageText(message, field, width - 6);
         var (control, controlRows) = field is null ? (null, 0) : Control(field, content.TryGetValue(field.Name, out var answered) ? answered : null);
 
-        int controlRow = text.Count + 1;
+        // The control stays in view: a text taller than what is left above it scrolls.
+        int textRows = Math.Min(text.Count, Math.Max(1, screen.Height - Dialogs.ChromeRows - controlRows - 2));
+        int controlRow = textRows + 1;
         using var dialog = new Dialog
         {
             Title = fields.Count > 1 ? $"{heading} ({page + 1} of {fields.Count})" : heading,
             Width = width, Height = Math.Min(controlRow + controlRows + 1 + Dialogs.ChromeRows, screen.Height),
         };
-        dialog.Add(new Label { Text = string.Join('\n', text), X = 0, Y = 0, Width = Dim.Fill(), Height = text.Count, HotKeySpecifier = NoHotKey.Specifier });
+        Dialogs.AddPageText(dialog, text, textRows, control);
         if (control is not null)
         {
             control.Y = controlRow;
@@ -220,11 +260,16 @@ internal sealed class DialogElicitation(IApplication app) : IElicitationHandler
         if (field.Choices is { } choices)
         {
             bool multiple = field.Type == "array";
-            int rows = Math.Min(choices.Count, 8);
+            var titles = choices.Select(c => c.Title);
+            if (HasNoChoiceRow(field))
+            {
+                titles = titles.Prepend(NoChoice);
+            }
+
+            int rows = Math.Min(titles.Count(), 8);
             var list = new ListView { X = 2, Width = Dim.Fill(), Height = rows, MarkMultiple = multiple, ShowMarks = multiple };
-            list.SetSource(new ObservableCollection<string>(choices.Select(c => c.Title)));
-            List<string?> picked = answered is not { } a ? [] : a.ValueKind == JsonValueKind.Array ? [.. a.EnumerateArray().Select(v => v.GetString())] : [a.GetString()];
-            var indexes = picked.Select(value => choices.FindIndex(c => c.Value == value)).Where(i => i >= 0).ToList();
+            list.SetSource(new ObservableCollection<string>(titles));
+            var indexes = PickedRows(choices, answered ?? field.Default);
             if (multiple)
             {
                 foreach (int index in indexes)
@@ -233,7 +278,7 @@ internal sealed class DialogElicitation(IApplication app) : IElicitationHandler
                 }
             }
 
-            list.SelectedItem = multiple ? 0 : indexes.FirstOrDefault();
+            list.SelectedItem = multiple ? 0 : StartRow(field, indexes);
             return (list, rows);
         }
         return (new TextField { Text = (answered ?? field.Default)?.ToString() ?? string.Empty, X = 1, Width = Dim.Fill(1) }, 1);
@@ -255,7 +300,7 @@ internal sealed class DialogElicitation(IApplication app) : IElicitationHandler
 
                 return (JsonSerializer.SerializeToElement(marked), null);
             case ListView list:
-                return (list.SelectedItem is { } index ? JsonSerializer.SerializeToElement(field.Choices![index].Value) : null, null);
+                return (ChoiceAt(field, list.SelectedItem), null);
             case TextField typed:
                 string text = typed.Text.Trim();
                 if (text.Length == 0)

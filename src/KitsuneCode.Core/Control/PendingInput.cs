@@ -75,7 +75,7 @@ public sealed class PendingInput
 
     public IQuestionAsker WrapQuestions(IQuestionAsker? window) => new QuestionAsk(this, window);
 
-    private Item Open(string kind, JsonObject details, Action<JsonObject> apply)
+    private Item Open(string kind, JsonObject details, Action<Item, JsonObject> apply)
     {
         Item item;
         lock (_gate)
@@ -116,18 +116,19 @@ public sealed class PendingInput
     private async Task<T> AskAsync<T>(string kind, JsonObject details, Func<CancellationToken, Task<T>>? window, Func<JsonObject, T> parse, T onCancel, CancellationToken cancellationToken)
     {
         var remote = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Item? item = null;
-        item = Open(kind, details, answer =>
+
+        // The request is handed to the answer: one can arrive while the request is still being announced, before Open has returned.
+        var item = Open(kind, details, (opened, answer) =>
         {
             var value = parse(answer);
-            if (!item!.Claim())
+            if (!opened.Claim())
             {
-                throw new SessionException($"{item.Info.Id} was already answered.");
+                throw new SessionException($"{opened.Info.Id} was already answered.");
             }
 
             // The answer goes first: closing reports it to followers, which may wait on the UI thread the dialog is holding.
             remote.TrySetResult(value);
-            Close(item);
+            Close(opened);
         });
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = cancellationToken.Register(() => cancelled.TrySetResult());
@@ -159,12 +160,13 @@ public sealed class PendingInput
         }
     }
 
-    private sealed class Item(PendingInfo info, Action<JsonObject> apply)
+    private sealed class Item(PendingInfo info, Action<Item, JsonObject> apply)
     {
         private int _claimed;
 
         public PendingInfo Info { get; } = info;
-        public Action<JsonObject> Apply { get; } = apply;
+
+        public void Apply(JsonObject answer) => apply(this, answer);
 
         public bool Claim() => Interlocked.Exchange(ref _claimed, 1) == 0;
     }

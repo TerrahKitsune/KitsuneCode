@@ -107,4 +107,14 @@ public class SecretRefTests
         var error = Assert.Throws<SecretException>(() => SecretRef.Parse("{file:key.txt}").Resolve());
         Assert.Contains("absolute", error.Message);
     }
+
+    [Fact]
+    public void A_file_reference_that_starts_with_a_tilde_is_read_from_the_home_folder()
+    {
+        Assert.Equal(KitsunePaths.UserProfile + "/keys/x.key", KitsunePaths.Expand("~/keys/x.key"));
+        Assert.Equal("C:/keys/~/x.key", KitsunePaths.Expand("C:/keys/~/x.key"));
+
+        var error = Assert.Throws<SecretException>(() => SecretRef.Parse("{file:~/no-such-folder-kc-test/x.key}").Resolve());
+        Assert.Contains("not found", error.Message);
+    }
 }

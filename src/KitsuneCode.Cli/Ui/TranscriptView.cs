@@ -22,8 +22,8 @@ internal sealed class TranscriptView : View
     private static readonly Attribute ErrorAttr = new(new Color(255, 110, 110), Color.Black);
     private static readonly Attribute SelectionAttr = new(Color.Black, new Color(170, 170, 170));
 
-    /// <summary>Rendered markdown rows of an answer, kept until its text or the width changes.</summary>
-    private readonly Dictionary<Block, (int Length, int Width, List<StyledLine> Lines)> _rendered = [];
+    /// <summary>The rows of each block, kept until what they show or the width changes: a change lays out its own block, not the transcript.</summary>
+    private readonly Dictionary<Block, Laid> _laid = [];
 
     private int _scroll;
     private bool _follow = true;
@@ -46,6 +46,9 @@ internal sealed class TranscriptView : View
     public bool HasSelection => _anchor is { } a && _caret is { } c && a != c;
 
     internal IReadOnlyList<string> Rows => [.. _lines.Select(l => l.Text)];
+
+    /// <summary>How many times a block has been laid out.</summary>
+    internal int LaidOut { get; private set; }
 
     public void Changed()
     {
@@ -109,18 +112,34 @@ internal sealed class TranscriptView : View
                 yield return string.Empty;
                 continue;
             }
-            while (line.Length > width)
+            int start = 0;
+            while (true)
             {
-                int cut = line.LastIndexOf(' ', width);
-                if (cut <= 0)
+                int fits = ScreenColumns.Fitting(line.AsSpan(start), width);
+                if (start + fits >= line.Length)
                 {
-                    cut = width;
+                    break;
                 }
 
-                yield return line[..cut];
-                line = line[cut..].TrimStart();
+                if (fits == 0)
+                {
+                    fits = char.IsSurrogatePair(line, start) ? 2 : 1;
+                }
+
+                int cut = line.LastIndexOf(' ', start + fits, fits + 1);
+                if (cut <= start)
+                {
+                    cut = start + fits;
+                }
+
+                yield return line[start..cut];
+                start = cut;
+                while (start < line.Length && char.IsWhiteSpace(line[start]))
+                {
+                    start++;
+                }
             }
-            yield return line;
+            yield return line[start..];
         }
     }
 
@@ -151,29 +170,32 @@ internal sealed class TranscriptView : View
                     attr = fill;
                 }
             }
-            string padded = text.PadRight(Viewport.Width)[..Viewport.Width];
+
+            // Spans count characters and the selection counts screen columns; a wide character is one of the first and two of the second.
+            string shown = text[..ScreenColumns.Fitting(text, Viewport.Width)];
             SetAttribute(attr);
             Move(0, row);
-            AddStr(padded);
+            AddStr(shown + new string(' ', Viewport.Width - ScreenColumns.Of(shown)));
             foreach (var span in current?.Spans ?? [])
             {
-                if (span.Start >= Viewport.Width)
+                if (span.Start >= shown.Length)
                 {
                     break;
                 }
 
                 SetAttribute(span.Attr);
-                Move(span.Start, row);
-                AddStr(padded[span.Start..Math.Min(span.Start + span.Length, Viewport.Width)]);
+                Move(ScreenColumns.Of(shown.AsSpan(0, span.Start)), row);
+                AddStr(shown[span.Start..Math.Min(span.Start + span.Length, shown.Length)]);
             }
-            if (SelectionOn(i) is var (from, to) && from < Viewport.Width)
+            if (SelectionOn(i) is var (from, to))
             {
-                to = Math.Min(to, Math.Max(from, Math.Min(text.Length, Viewport.Width)));
-                if (to > from)
+                int first = ScreenColumns.Fitting(shown, from);
+                int last = ScreenColumns.Fitting(shown, to);
+                if (last > first)
                 {
                     SetAttribute(SelectionAttr);
-                    Move(from, row);
-                    AddStr(padded[from..to]);
+                    Move(ScreenColumns.Of(shown.AsSpan(0, first)), row);
+                    AddStr(shown[first..last]);
                 }
             }
         }
@@ -298,57 +320,70 @@ internal sealed class TranscriptView : View
         return aFirst ? a : b;
     }
 
+    private static List<Line> LayOut(Block b, int width, MarkdownRenderer.Streamed? markdown)
+    {
+        var lines = new List<Line>();
+        switch (b.Kind)
+        {
+            case BlockKind.User:
+                foreach (var l in Wrap("> " + b.Body + (b.Status.Length > 0 ? $"  [{b.Status}]" : string.Empty), width))
+                {
+                    lines.Add(new Line(b, l, false));
+                }
+
+                break;
+            case BlockKind.Reasoning or BlockKind.Tool or BlockKind.Compaction:
+                string arrow = b.Expanded ? "▾" : "▸";
+                lines.Add(new Line(b, $"{arrow} {b.Title}  {b.Status}", true));
+                if (b.Expanded)
+                {
+                    foreach (var l in Wrap(b.Body.ToString(), width - 4))
+                    {
+                        lines.Add(new Line(b, "    " + l, false));
+                    }
+                }
+
+                break;
+            case BlockKind.Answer:
+                foreach (var l in markdown!.Render(b.Body, width))
+                {
+                    lines.Add(new Line(b, l.Text, false, l.Spans, l.Fill));
+                }
+
+                break;
+            default:
+                foreach (var l in Wrap(b.Body.ToString(), width))
+                {
+                    lines.Add(new Line(b, l, false));
+                }
+
+                break;
+        }
+
+        if (b.Kind is BlockKind.Answer or BlockKind.Notice or BlockKind.Error or BlockKind.User)
+        {
+            lines.Add(new Line(b, string.Empty, false));
+        }
+
+        return lines;
+    }
+
     private void Rebuild()
     {
         int width = Math.Max(10, Viewport.Width - 1);
         _lines = [];
         foreach (var b in Blocks)
         {
-            switch (b.Kind)
-            {
-                case BlockKind.User:
-                    foreach (var l in Wrap("> " + b.Body + (b.Status.Length > 0 ? $"  [{b.Status}]" : string.Empty), width))
-                    {
-                        _lines.Add(new Line(b, l, false));
-                    }
-
-                    break;
-                case BlockKind.Reasoning or BlockKind.Tool or BlockKind.Compaction:
-                    string arrow = b.Expanded ? "▾" : "▸";
-                    _lines.Add(new Line(b, $"{arrow} {b.Title}  {b.Status}", true));
-                    if (b.Expanded)
-                    {
-                        foreach (var l in Wrap(b.Body.ToString(), width - 4))
-                        {
-                            _lines.Add(new Line(b, "    " + l, false));
-                        }
-                    }
-
-                    break;
-                case BlockKind.Answer:
-                    foreach (var l in Markdown(b, width))
-                    {
-                        _lines.Add(new Line(b, l.Text, false, l.Spans, l.Fill));
-                    }
-
-                    break;
-                default:
-                    foreach (var l in Wrap(b.Body.ToString(), width))
-                    {
-                        _lines.Add(new Line(b, l, false));
-                    }
-
-                    break;
-            }
-            if (b.Kind is BlockKind.Answer or BlockKind.Notice or BlockKind.Error or BlockKind.User)
-            {
-                _lines.Add(new Line(b, string.Empty, false));
-            }
+            _lines.AddRange(LinesOf(b, width));
         }
-        var live = Blocks.ToHashSet();
-        foreach (var gone in _rendered.Keys.Where(b => !live.Contains(b)).ToList())
+
+        if (_laid.Count > Blocks.Count)
         {
-            _rendered.Remove(gone);
+            var live = Blocks.ToHashSet();
+            foreach (var gone in _laid.Keys.Where(b => !live.Contains(b)).ToList())
+            {
+                _laid.Remove(gone);
+            }
         }
 
         int max = Math.Max(0, _lines.Count - Viewport.Height);
@@ -360,15 +395,19 @@ internal sealed class TranscriptView : View
         _scroll = Math.Clamp(_scroll, 0, max);
     }
 
-    private List<StyledLine> Markdown(Block block, int width)
+    /// <summary>The rows of <paramref name="block"/>, laid out again only when what they show has changed. A body only ever grows, so its length tells.</summary>
+    private List<Line> LinesOf(Block block, int width)
     {
-        if (_rendered.TryGetValue(block, out var cached) && cached.Length == block.Body.Length && cached.Width == width)
+        var shown = new Shown(width, block.Body.Length, block.Title, block.Status, block.Expanded);
+        if (_laid.TryGetValue(block, out var laid) && laid.Shown == shown)
         {
-            return cached.Lines;
+            return laid.Lines;
         }
 
-        var lines = MarkdownRenderer.Render(block.Body.ToString(), width);
-        _rendered[block] = (block.Body.Length, width, lines);
+        var markdown = block.Kind == BlockKind.Answer ? laid?.Markdown ?? new MarkdownRenderer.Streamed() : null;
+        var lines = LayOut(block, width, markdown);
+        _laid[block] = new Laid(shown, lines, markdown);
+        LaidOut++;
         return lines;
     }
 
@@ -423,7 +462,7 @@ internal sealed class TranscriptView : View
         {
             string line = _lines[i].Text;
             var (from, to) = SelectionOn(i)!.Value;
-            text.Append(line[Math.Min(from, line.Length)..Math.Min(to, line.Length)].TrimEnd());
+            text.Append(line[ScreenColumns.Fitting(line, from)..ScreenColumns.Fitting(line, to)].TrimEnd());
             if (i < end.Line)
             {
                 text.Append('\n');
@@ -431,4 +470,9 @@ internal sealed class TranscriptView : View
         }
         return text.ToString();
     }
+
+    /// <summary>What a block's rows depend on.</summary>
+    private readonly record struct Shown(int Width, int BodyLength, string Title, string Status, bool Expanded);
+
+    private sealed record Laid(Shown Shown, List<Line> Lines, MarkdownRenderer.Streamed? Markdown);
 }

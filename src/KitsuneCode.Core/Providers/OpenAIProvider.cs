@@ -1,8 +1,4 @@
-using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
-using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Config;
@@ -16,97 +12,16 @@ namespace KitsuneCode.Core.Providers;
 /// </summary>
 public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClient http) : IChatProvider, ILoadedModelLookup
 {
-    private readonly string _baseUrl = config.Address!.TrimEnd('/');
-
-    public async IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
+    private readonly ProviderPipeline _pipeline = new(name, config.Address!.TrimEnd('/'), http)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/chat/completions")
-        {
-            Content = new StringContent(BuildBody(request).ToJsonString(), Encoding.UTF8, "application/json"),
-        };
-        Authorize(message);
+        IsContextOverflow = (body, _) => IsContextOverflow(body),
+        NoServerHint = " Is a profile launched?",
+    };
 
-        HttpResponseMessage response;
-        try
-        {
-            response = await ProviderHttp.SendStreamingAsync(http, message, cancellationToken);
-        }
-        catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken))
-        {
-            throw ConnectionFailure(e);
-        }
+    private string BaseUrl => _pipeline.BaseUrl;
 
-        using (response)
-        {
-            if (!response.IsSuccessStatusCode)
-            {
-                throw await HttpFailure(response, cancellationToken);
-            }
-
-            Stream body;
-            try
-            {
-                body = await response.Content.ReadAsStreamAsync(cancellationToken);
-            }
-            catch (Exception e) when (ProviderHttp.IsConnectionFailure(e, cancellationToken))
-            {
-                throw ConnectionFailure(e);
-            }
-
-            var events = Sse.ReadAsync(body, cancellationToken).GetAsyncEnumerator(cancellationToken);
-            var splitter = request.Config.ThinkTags ? new ThinkTagSplitter() : null;
-            var toolCalls = new ToolCallTracker();
-            string? finish = null;
-            JsonNode? usage = null, timings = null;
-            bool done = false;
-            try
-            {
-                while (true)
-                {
-                    try
-                    {
-                        if (!await events.MoveNextAsync())
-                        {
-                            break;
-                        }
-                    }
-                    catch (Exception e) when (e is IOException or HttpRequestException && !cancellationToken.IsCancellationRequested)
-                    {
-                        throw new ProviderException(ProviderErrorKind.StreamDropped, $"The stream from {name} dropped before the reply finished.", inner: e);
-                    }
-                    string data = events.Current.Data;
-                    if (data == "[DONE]")
-                    {
-                        done = true;
-                        break;
-                    }
-                    foreach (var e in ReadChunk(data, splitter, toolCalls, ref finish, ref usage, ref timings))
-                    {
-                        yield return e;
-                    }
-                }
-            }
-            finally
-            {
-                await events.DisposeAsync();
-            }
-
-            if (splitter is not null)
-            {
-                foreach (var e in splitter.Flush())
-                {
-                    yield return e;
-                }
-            }
-
-            if (finish is null && !done)
-            {
-                throw new ProviderException(ProviderErrorKind.StreamDropped, $"The stream from {name} ended before the reply finished.");
-            }
-
-            yield return new CallFinished(NormalizeFinish(finish), ReadUsage(usage, timings));
-        }
-    }
+    public IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, CancellationToken cancellationToken) =>
+        _pipeline.StreamAsync(BaseUrl + "/chat/completions", () => BuildBody(request), Authorize, new Reply(this, request.Config.ThinkTags), cancellationToken);
 
     /// <summary>
     /// What <c>GET /props</c> reports: the GGUF file name (<c>model_path</c>, without <c>.gguf</c>), whether the model
@@ -117,7 +32,7 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
     /// </summary>
     public async Task<LoadedModelInfo> LoadedModelAsync(CancellationToken cancellationToken, bool askSlots = false)
     {
-        string root = _baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? _baseUrl[..^3] : _baseUrl;
+        string root = BaseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? BaseUrl[..^3] : BaseUrl;
         if (await GetJsonAsync(root + "/props", cancellationToken) is not { } props)
         {
             return new LoadedModelInfo(null, null);
@@ -144,12 +59,31 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         return new LoadedModelInfo(file.Length > 0 ? file : null, vision, context, slots, ReasoningLevelsOf(props), outputLimit, reasoningFormat);
     }
 
-    public async Task<string?> FirstListedModelAsync(CancellationToken cancellationToken) =>
-        await GetJsonAsync(_baseUrl + "/models", cancellationToken) is { } list && list["data"] is JsonArray { Count: > 0 } data && data[0]?["id"] is JsonValue id && id.TryGetValue<string>(out var first) && first.Length > 0 ? first : null;
+    public async Task<string?> FirstListedModelAsync(CancellationToken cancellationToken)
+    {
+        if (await GetJsonAsync(BaseUrl + "/models", cancellationToken) is { } list
+            && list["data"] is JsonArray { Count: > 0 } data
+            && data[0]?["id"] is JsonValue id
+            && id.TryGetValue<string>(out var first)
+            && first.Length > 0)
+        {
+            return first;
+        }
+
+        return null;
+    }
 
     /// <summary>The levels the loaded model's chat template takes, lowest to highest (<c>chat_template_caps.reasoning_effort_levels</c>); null when the server does not say, as older ones do not.</summary>
-    private static IReadOnlyList<string>? ReasoningLevelsOf(JsonNode props) =>
-        props["chat_template_caps"]?["reasoning_effort_levels"] is JsonArray array && array.Select(l => l is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null).OfType<string>().ToList() is { Count: > 0 } levels ? levels : null;
+    private static IReadOnlyList<string>? ReasoningLevelsOf(JsonNode props)
+    {
+        if (props["chat_template_caps"]?["reasoning_effort_levels"] is not JsonArray array)
+        {
+            return null;
+        }
+
+        var levels = array.Select(l => l is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null).OfType<string>().ToList();
+        return levels.Count > 0 ? levels : null;
+    }
 
     private static int? Positive(JsonNode? node) => node is JsonValue value && value.TryGetValue<int>(out int n) && n > 0 ? n : null;
 
@@ -197,10 +131,6 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         }
     }
 
-    /// <summary>
-    /// Keeps the calls of one stream apart. Servers differ in how they send them: an <c>index</c> per call, or none; the id and name once, or
-    /// on every delta; a name without an id. Each call gets a slot of its own, and a delta that only continues a call goes to it.
-    /// </summary>
     /// <summary>Some servers send <c>""</c> for an id or name on the deltas that only continue a call.</summary>
     private static string? NonEmpty(string text) => text.Length == 0 ? null : text;
 
@@ -233,7 +163,10 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         var sendable = ToolImages.For(call);
         var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = sendable.Text });
         foreach (var (mime, data) in sendable.Images)
+        {
             content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{data}" } });
+        }
+
         return content;
     }
 
@@ -254,7 +187,10 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         var sendable = ToolImages.For(m.Text, images);
         var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = sendable.Text });
         foreach (var (mime, data) in sendable.Images)
+        {
             content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{data}" } });
+        }
+
         return content;
     }
 
@@ -269,21 +205,10 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
 
     private void Authorize(HttpRequestMessage message)
     {
-        if (config.ApiKey is not { } key)
+        if (_pipeline.ApiKey(config.ApiKey) is { } key)
         {
-            return;
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         }
-
-        string value;
-        try
-        {
-            value = key.Resolve();
-        }
-        catch (SecretException e)
-        {
-            throw new ProviderException(ProviderErrorKind.Config, $"Provider {name}: {e.Message}");
-        }
-        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
     }
 
     private async Task<JsonNode?> GetJsonAsync(string url, CancellationToken cancellationToken)
@@ -298,47 +223,6 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         catch (System.Text.Json.JsonException)
         {
             return null;
-        }
-    }
-
-    /// <summary>One <c>data:</c> chunk's events. A chunk that can't be read is a retryable provider error.</summary>
-    private List<ProviderEvent> ReadChunk(string data, ThinkTagSplitter? splitter, ToolCallTracker toolCalls, ref string? finish, ref JsonNode? usage, ref JsonNode? timings)
-    {
-        try
-        {
-            var chunk = JsonNode.Parse(data)!;
-            if (chunk["error"] is { } error)
-            {
-                throw StreamError(error);
-            }
-
-            if (chunk["usage"] is { } u && u.GetValueKind() == JsonValueKind.Object)
-            {
-                usage = u;
-            }
-
-            if (chunk["timings"] is { } t && t.GetValueKind() == JsonValueKind.Object)
-            {
-                timings = t;
-            }
-
-            if (chunk["choices"] is not JsonArray { Count: > 0 } choices)
-            {
-                return [];
-            }
-
-            var choice = choices[0]!;
-            List<ProviderEvent> events = choice["delta"] is JsonObject delta ? [.. DeltaEvents(delta, splitter, toolCalls)] : [];
-            if (choice["finish_reason"] is { } f && f.GetValueKind() == JsonValueKind.String)
-            {
-                finish = (string)f!;
-            }
-
-            return events;
-        }
-        catch (Exception e) when (e is not ProviderException)
-        {
-            throw new ProviderException(ProviderErrorKind.Server, $"{name} sent a stream chunk that can't be read ({e.Message}).", inner: e);
         }
     }
 
@@ -422,45 +306,6 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
         return body;
     }
 
-    private ProviderException ConnectionFailure(Exception e) =>
-        e is TaskCanceledException ? new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} timed out.", inner: e) : e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused } || (e as HttpRequestException)?.HttpRequestError == HttpRequestError.ConnectionError ? new ProviderException(ProviderErrorKind.Connection, $"No server at {_baseUrl}. Is a profile launched?", inner: e) : new ProviderException(ProviderErrorKind.Connection, $"Connection to {_baseUrl} failed: {e.Message}", inner: e);
-
-    private async Task<ProviderException> HttpFailure(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        string body;
-        try
-        {
-            body = await response.Content.ReadAsStringAsync(cancellationToken);
-        }
-        catch (Exception e) when (e is IOException or HttpRequestException)
-        {
-            body = string.Empty;
-        }
-        int status = (int)response.StatusCode;
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-        {
-            return new ProviderException(ProviderErrorKind.Auth, $"API key rejected for provider {name}.");
-        }
-
-        string detail = ProviderHttp.ErrorMessage(body) ?? $"HTTP {status}";
-        if (status == 429)
-        {
-            return new ProviderException(ProviderErrorKind.RateLimited, $"{name} is rate limiting: {detail}", ProviderHttp.RetryAfter(response));
-        }
-
-        if (status >= 500)
-        {
-            return new ProviderException(ProviderErrorKind.Server, $"{name} failed with HTTP {status}: {detail}", ProviderHttp.RetryAfter(response));
-        }
-
-        if (IsContextOverflow(body))
-        {
-            return new ProviderException(ProviderErrorKind.ContextOverflow, detail);
-        }
-
-        return new ProviderException(ProviderErrorKind.BadRequest, detail);
-    }
-
     private ProviderException StreamError(JsonNode error)
     {
         string detail = (string?)error["message"] ?? error.ToJsonString();
@@ -469,6 +314,67 @@ public sealed class OpenAIProvider(string name, ProviderConfig config, HttpClien
             : new ProviderException(ProviderErrorKind.Server, $"{name} reported an error mid-stream: {detail}");
     }
 
+    /// <summary>What one stream has said so far.</summary>
+    private sealed class Reply(OpenAIProvider provider, bool thinkTags) : IReplyReader
+    {
+        private readonly ThinkTagSplitter? _splitter = thinkTags ? new ThinkTagSplitter() : null;
+        private readonly ToolCallTracker _toolCalls = new();
+        private string? _finish;
+        private JsonNode? _usage;
+        private JsonNode? _timings;
+
+        public bool IsOver { get; private set; }
+
+        public bool IsComplete => IsOver || _finish is not null;
+
+        public IReadOnlyList<ProviderEvent> Read(string data)
+        {
+            if (data == "[DONE]")
+            {
+                IsOver = true;
+                return [];
+            }
+
+            var chunk = JsonNode.Parse(data)!;
+            if (chunk["error"] is { } error)
+            {
+                throw provider.StreamError(error);
+            }
+
+            if (chunk["usage"] is { } usage && usage.GetValueKind() == JsonValueKind.Object)
+            {
+                _usage = usage;
+            }
+
+            if (chunk["timings"] is { } timings && timings.GetValueKind() == JsonValueKind.Object)
+            {
+                _timings = timings;
+            }
+
+            if (chunk["choices"] is not JsonArray { Count: > 0 } choices)
+            {
+                return [];
+            }
+
+            var choice = choices[0]!;
+            List<ProviderEvent> events = choice["delta"] is JsonObject delta ? [.. DeltaEvents(delta, _splitter, _toolCalls)] : [];
+            if (choice["finish_reason"] is { } finish && finish.GetValueKind() == JsonValueKind.String)
+            {
+                _finish = (string)finish!;
+            }
+
+            return events;
+        }
+
+        public IReadOnlyList<ProviderEvent> Rest() => _splitter is null ? [] : [.. _splitter.Flush()];
+
+        public CallFinished Finished() => new(NormalizeFinish(_finish), ReadUsage(_usage, _timings));
+    }
+
+    /// <summary>
+    /// Keeps the calls of one stream apart. Servers differ in how they send them: an <c>index</c> per call, or none; the id and name once, or
+    /// on every delta; a name without an id. Each call gets a slot of its own, and a delta that only continues a call goes to it.
+    /// </summary>
     private sealed class ToolCallTracker
     {
         private readonly Dictionary<int, (string Id, int Slot)> _bySourceIndex = [];

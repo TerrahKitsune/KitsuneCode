@@ -57,6 +57,27 @@ public sealed class EditTool(FileReadTracker tracker) : ITool, IPathTool
         yield return (lf, newLf);
     }
 
+    /// <summary>
+    /// The line ending where <paramref name="matched"/> first is in the file: the first one in it or after it, else the last one
+    /// before it. Null for a file with no line break. A file may mix line endings, so it is asked of the place, not of the file.
+    /// </summary>
+    private static string? LineEndingAt(string content, string matched)
+    {
+        int start = content.IndexOf(matched, StringComparison.Ordinal);
+        int lineFeed = content.IndexOf('\n', start);
+        if (lineFeed < 0)
+        {
+            lineFeed = content.LastIndexOf('\n', start);
+        }
+
+        if (lineFeed < 0)
+        {
+            return null;
+        }
+
+        return lineFeed > 0 && content[lineFeed - 1] == '\r' ? "\r\n" : "\n";
+    }
+
     private static string ReplaceFirst(string text, string oldString, string newString)
     {
         int at = text.IndexOf(oldString, StringComparison.Ordinal);
@@ -119,6 +140,12 @@ public sealed class EditTool(FileReadTracker tracker) : ITool, IPathTool
         if (count > 1 && !replaceAll)
         {
             return ToolResult.Error("Found multiple matches for oldString. Provide more surrounding lines in oldString to identify the correct match.");
+        }
+
+        // An oldString of one line matches as given, whatever line endings the new text was written with.
+        if (LineEndingAt(content, oldString) is { } ending)
+        {
+            newString = newString.Replace("\r\n", "\n").Replace("\n", ending);
         }
 
         string updated = replaceAll ? content.Replace(oldString, newString, StringComparison.Ordinal) : ReplaceFirst(content, oldString, newString);

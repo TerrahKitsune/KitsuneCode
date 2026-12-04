@@ -153,6 +153,23 @@ public class ProviderFileTests
         Assert.Contains("exists already", Assert.Throws<ProviderStoreException>(() => store.AddProvider("cloud", ProviderType.OpenAI, "http://x", null, null)).Message);
     }
 
+    [Theory]
+    [InlineData("127.0.0.1:9931/v1")]
+    [InlineData("localhost:8080/v1")]
+    [InlineData("ftp://host/v1")]
+    public void A_base_url_the_loader_would_refuse_is_not_written(string baseUrl)
+    {
+        using var dir = new TempDir();
+        var paths = Managed(dir);
+        var store = new ProviderStore(paths);
+
+        string refusal = Assert.Throws<ProviderStoreException>(() => store.AddProvider("typo", ProviderType.OpenAI, baseUrl, null, null)).Message;
+
+        Assert.Equal("The base URL must start with http:// or https://.", refusal);
+        Assert.False(File.Exists(Path.Combine(paths.ProvidersDir, "typo.json")));
+        ConfigLoader.Load(paths);
+    }
+
     [Fact]
     public void Every_write_to_a_jsonc_provider_or_config_is_refused_with_the_message_and_changes_nothing()
     {

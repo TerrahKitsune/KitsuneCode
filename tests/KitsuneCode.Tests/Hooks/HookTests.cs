@@ -153,6 +153,21 @@ public class HookTests
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
     }
 
+    [Fact]
+    public async Task A_background_child_holding_the_pipe_does_not_lose_the_decision()
+    {
+        using var dir = new TempDir();
+        string path = dir.File("deny.sh", "#!/bin/bash\necho '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"not this\"}}'\nsleep 23 &\n").Replace('\\', '/');
+        var agent = new AgentConfig { Name = "a", Hooks = new() { ["PreToolUse"] = [new HookConfig { Command = $"\"{Bash}\" \"{path}\"", TimeoutMs = 20000 }] } };
+        var runner = new HookRunner(agent, new FileLog(dir.Combine("hooks.log")));
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var outcome = await runner.RunAsync("PreToolUse", new JsonObject(), "x", CancellationToken.None);
+
+        Assert.Equal((true, "not this"), (outcome.Block, outcome.Reason));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
+    }
+
     [Theory]
     [InlineData("kitsune C:/a b/x.lua", "kitsune", "C:/a b/x.lua")]
     [InlineData("\"C:\\Program Files\\x.exe\" -f y", "C:\\Program Files\\x.exe", "-f y")]

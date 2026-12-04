@@ -10,6 +10,7 @@ public class KcVersionTests
         using var profile = new TempDir();
         string kcDll = Path.Combine(AppContext.BaseDirectory, "kc.dll");
         var start = new ProcessStartInfo("dotnet", [kcDll, "--version"]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        KitsuneCode.Tests.KcProcess.Utf8(start);
         KitsuneCode.Tests.KcProcess.Isolate(start, profile.Path);
 
         using var process = Process.Start(start)!;
@@ -31,6 +32,7 @@ public class KcVersionTests
         using var profile = new TempDir();
         string kcDll = Path.Combine(AppContext.BaseDirectory, "kc.dll");
         var start = new ProcessStartInfo("dotnet", [kcDll, .. args]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        KitsuneCode.Tests.KcProcess.Utf8(start);
         KitsuneCode.Tests.KcProcess.Isolate(start, profile.Path);
 
         using var process = Process.Start(start)!;

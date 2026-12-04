@@ -1,3 +1,4 @@
+using System.Text;
 using Markdig;
 using Markdig.Extensions.Tables;
 using Markdig.Syntax;
@@ -17,7 +18,7 @@ internal readonly record struct Span(int Start, int Length, Attribute Attr);
 /// rows go into the transcript like any other text (drag-select and copy work on the displayed characters).
 /// Unfinished markup, such as a code fence that hasn't closed, is shown as plain text.
 /// </summary>
-internal static class MarkdownRenderer
+internal static partial class MarkdownRenderer
 {
     public static readonly Attribute Plain = new(Color.White, Color.Black);
     private const int BlockCacheChars = 4_000_000;
@@ -257,10 +258,14 @@ internal static class MarkdownRenderer
                 {
                     cells = Text(line, CodeBase);
                 }
-                for (int i = 0; i < Math.Max(1, cells.Count); i += width)
+                int start = 0;
+                do
                 {
-                    rows.Add(new Row(cells.Skip(i).Take(width).ToList(), CodeBase));
+                    int taken = Fitting(cells, start, width);
+                    rows.Add(new Row(cells.GetRange(start, taken), CodeBase));
+                    start += taken;
                 }
+                while (start < cells.Count);
             }
         }
         return rows;
@@ -294,7 +299,7 @@ internal static class MarkdownRenderer
         {
             for (int c = 0; c < row.Cells.Count; c++)
             {
-                natural[c] = Math.Max(natural[c], row.Cells[c].SplitLines().Max(l => l.Count));
+                natural[c] = Math.Max(natural[c], row.Cells[c].SplitLines().Max(Columns));
             }
         }
 
@@ -316,7 +321,7 @@ internal static class MarkdownRenderer
                     var content = line < wrapped[c].Count ? wrapped[c][line].Cells : [];
                     cells.AddRange(Text(" ", attr));
                     cells.AddRange(content);
-                    cells.AddRange(Text(new string(' ', widths[c] - content.Count + 1), attr));
+                    cells.AddRange(Text(new string(' ', Math.Max(0, widths[c] - Columns(content)) + 1), attr));
                     cells.AddRange(Text("│", Border));
                 }
                 rows.Add(new Row(cells));
@@ -337,7 +342,7 @@ internal static class MarkdownRenderer
         {
             if (content.Count > 0)
             {
-                content.Add(new Cell('\n', attr));
+                content.Add(new Cell('\n', attr, 0));
             }
 
             content.AddRange(Inlines(paragraph.Inline, attr));
@@ -381,7 +386,40 @@ internal static class MarkdownRenderer
     }
 
     // ---- inlines and wrapping
-    private static List<Cell> Text(string text, Attribute attr) => [.. text.Select(c => new Cell(c, attr))];
+    private static List<Cell> Text(string text, Attribute attr)
+    {
+        var cells = new List<Cell>(text.Length);
+        for (int i = 0; i < text.Length;)
+        {
+            // A character outside the basic plane is two chars: the first carries its width.
+            Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out int chars);
+            cells.Add(new Cell(text[i], attr, ScreenColumns.Of(rune)));
+            for (int rest = 1; rest < chars; rest++)
+            {
+                cells.Add(new Cell(text[i + rest], attr, 0));
+            }
+
+            i += chars;
+        }
+
+        return cells;
+    }
+
+    private static int Columns(List<Cell> cells) => cells.Sum(c => c.Width);
+
+    /// <summary>How many cells from <paramref name="start"/> fit in <paramref name="width"/> columns: at least one, and one that takes no room stays with the one before it.</summary>
+    private static int Fitting(List<Cell> cells, int start, int width)
+    {
+        int used = 0;
+        int end = start;
+        while (end < cells.Count && (end == start || cells[end].Width == 0 || used + cells[end].Width <= width))
+        {
+            used += cells[end].Width;
+            end++;
+        }
+
+        return end - start;
+    }
 
     private static List<Cell> Inlines(ContainerInline? container, Attribute attr)
     {
@@ -433,7 +471,7 @@ internal static class MarkdownRenderer
                     cells.AddRange(Text(code.Content, Styled(attr, ink | Ink.Code)));
                     break;
                 case LineBreakInline:
-                    cells.Add(new Cell('\n', attr));
+                    cells.Add(new Cell('\n', attr, 0));
                     break;
                 case EmphasisInline emphasis:
                     var added = emphasis.DelimiterChar == '~' && emphasis.DelimiterCount == 2 ? Ink.Strike : emphasis.DelimiterChar is '*' or '_' ? (emphasis.DelimiterCount >= 2 ? Ink.Bold : Ink.Italic) : Ink.None;
@@ -472,12 +510,12 @@ internal static class MarkdownRenderer
                 rows.Add(new Row([]));
                 continue;
             }
-            while (rest.Count > width)
+            while (Fitting(rest, 0, width) is var fits && fits < rest.Count)
             {
-                int cut = rest.FindLastIndex(width, c => c.Char == ' ');
+                int cut = rest.FindLastIndex(fits, c => c.Char == ' ');
                 if (cut <= 0)
                 {
-                    cut = width;
+                    cut = fits;
                 }
 
                 rows.Add(new Row(rest.Take(cut).ToList()));
@@ -506,7 +544,7 @@ internal static class MarkdownRenderer
         yield return line;
     }
 
-    private readonly record struct Cell(char Char, Attribute Attr);
+    private readonly record struct Cell(char Char, Attribute Attr, int Width);
 
     private readonly record struct Row(List<Cell> Cells, Attribute? Fill = null);
 }

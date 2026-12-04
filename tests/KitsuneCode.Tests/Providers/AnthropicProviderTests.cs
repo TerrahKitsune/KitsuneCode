@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using KitsuneCode.Core.Agent;
@@ -133,6 +134,35 @@ public sealed class AnthropicProviderTests : IDisposable
         var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Fixture("anthropic/overloaded-mid-stream.sse"), Request()));
         Assert.True(error.Retryable);
         Assert.Contains("overloaded", error.Message);
+    }
+
+    [Fact]
+    public async Task A_refused_connection_an_event_that_cannot_be_read_and_a_stream_that_ends_early_are_retryable()
+    {
+        var refused = await Assert.ThrowsAsync<ProviderException>(() => Collect(
+            new FakeHttp().Throw(new HttpRequestException(HttpRequestError.ConnectionError, "refused", new SocketException((int)SocketError.ConnectionRefused))), Request()));
+        Assert.Equal(ProviderErrorKind.Connection, refused.Kind);
+        Assert.StartsWith("No server at ", refused.Message);
+        Assert.EndsWith("/v1.", refused.Message);
+
+        var unreadable = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Sse("data: {\"type\": \n\n"), Request()));
+        Assert.Equal(ProviderErrorKind.Server, unreadable.Kind);
+        Assert.Contains("anthropic sent a stream event that can't be read", unreadable.Message);
+
+        var early = await Assert.ThrowsAsync<ProviderException>(() => Collect(new FakeHttp().Sse("data: {\"type\": \"message_start\", \"message\": {}}\n\n"), Request()));
+        Assert.Equal(ProviderErrorKind.StreamDropped, early.Kind);
+        Assert.True(early.Retryable);
+    }
+
+    [Fact]
+    public async Task An_error_mid_stream_of_a_kind_it_does_not_know_is_not_tried_again()
+    {
+        var error = await Assert.ThrowsAsync<ProviderException>(() => Collect(
+            new FakeHttp().Sse("data: {\"type\": \"error\", \"error\": {\"type\": \"invalid_request_error\", \"message\": \"no such thing\"}}\n\n"), Request()));
+
+        Assert.Equal(ProviderErrorKind.BadRequest, error.Kind);
+        Assert.False(error.Retryable);
+        Assert.Equal("no such thing", error.Message);
     }
 
     [Fact]

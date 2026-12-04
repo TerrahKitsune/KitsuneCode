@@ -9,10 +9,20 @@ namespace KitsuneCode.Storage.Sqlite;
 /// <summary>The session store on SQLite. One connection, used under a lock; WAL so other <c>kc</c> processes can read.</summary>
 public sealed class SqliteSessionStore : ISessionStore
 {
-    private const string SessionColumns = """
+    private const string TextSize = "(SELECT coalesce(sum(length(p.text)), 0) FROM parts p JOIN messages m ON m.id = p.message_id WHERE m.session_id = s.id AND m.subagent_id IS NULL)";
+
+    /// <summary>A session without its text size: adding that up reads every part of the session, which a lookup has no use for.</summary>
+    private const string SessionColumns = $"""
         s.id, s.folder, s.title, s.created_at, s.last_used_at, s.last_agent, s.last_model, s.effort, s.live_pid,
         (SELECT count(*) FROM messages m WHERE m.session_id = s.id AND m.subagent_id IS NULL),
-        (SELECT coalesce(sum(length(p.text)), 0) FROM parts p JOIN messages m ON m.id = p.message_id WHERE m.session_id = s.id AND m.subagent_id IS NULL),
+        0,
+        s.started, s.parent_id
+        """;
+
+    private const string SessionColumnsWithSize = $"""
+        s.id, s.folder, s.title, s.created_at, s.last_used_at, s.last_agent, s.last_model, s.effort, s.live_pid,
+        (SELECT count(*) FROM messages m WHERE m.session_id = s.id AND m.subagent_id IS NULL),
+        {TextSize},
         s.started, s.parent_id
         """;
 
@@ -82,8 +92,8 @@ public sealed class SqliteSessionStore : ISessionStore
         lock (_gate)
         {
             return folder is null
-                ? Query($"SELECT {SessionColumns} FROM sessions s WHERE {Kept} ORDER BY s.last_used_at DESC", ReadSession)
-                : Query($"SELECT {SessionColumns} FROM sessions s WHERE {Kept} AND s.folder_key = $key ORDER BY s.last_used_at DESC", ReadSession, ("$key", Folders.Key(folder)));
+                ? Query($"SELECT {SessionColumnsWithSize} FROM sessions s WHERE {Kept} ORDER BY s.last_used_at DESC", ReadSession)
+                : Query($"SELECT {SessionColumnsWithSize} FROM sessions s WHERE {Kept} AND s.folder_key = $key ORDER BY s.last_used_at DESC", ReadSession, ("$key", Folders.Key(folder)));
         }
     }
 
@@ -93,7 +103,10 @@ public sealed class SqliteSessionStore : ISessionStore
         {
             return folder is null
                 ? Query($"SELECT {SessionColumns} FROM sessions s WHERE s.live_pid IS NOT NULL ORDER BY s.last_used_at DESC", ReadSession)
-                : Query($"SELECT {SessionColumns} FROM sessions s WHERE s.live_pid IS NOT NULL AND s.folder_key = $key ORDER BY s.last_used_at DESC", ReadSession, ("$key", Folders.Key(folder)));
+                : Query(
+                    $"SELECT {SessionColumns} FROM sessions s WHERE s.live_pid IS NOT NULL AND s.folder_key = $key ORDER BY s.last_used_at DESC",
+                    ReadSession,
+                    ("$key", Folders.Key(folder)));
         }
     }
 
@@ -256,7 +269,11 @@ public sealed class SqliteSessionStore : ISessionStore
                 """,
                 MessageParameters(message));
             WriteParts(message);
-            Exec("UPDATE sessions SET last_used_at = $now, started = max(started, $real) WHERE id = $s", ("$now", Timestamps.Utc(DateTimeOffset.UtcNow)), ("$real", message.Synthetic ? 0 : 1), ("$s", message.SessionId));
+            Exec(
+                "UPDATE sessions SET last_used_at = $now, started = max(started, $real) WHERE id = $s",
+                ("$now", Timestamps.Utc(DateTimeOffset.UtcNow)),
+                ("$real", message.Synthetic ? 0 : 1),
+                ("$s", message.SessionId));
             tx.Commit();
         }
     }
@@ -310,7 +327,36 @@ public sealed class SqliteSessionStore : ISessionStore
         }
     }
 
-    public IReadOnlyList<Message> Messages(string sessionId, bool subagents = false)
+    public int? SeqOf(string sessionId, string messageId)
+    {
+        lock (_gate)
+        {
+            return Query(
+                "SELECT seq FROM messages WHERE session_id = $s AND id = $id AND subagent_id IS NULL",
+                r => (int?)r.GetInt32(0),
+                ("$s", sessionId),
+                ("$id", messageId)).FirstOrDefault();
+        }
+    }
+
+    public int? SeqOfLast(string sessionId, int count)
+    {
+        if (count < 1)
+        {
+            return null;
+        }
+
+        lock (_gate)
+        {
+            return Query(
+                "SELECT seq FROM messages WHERE session_id = $s AND subagent_id IS NULL ORDER BY seq DESC LIMIT 1 OFFSET $skip",
+                r => (int?)r.GetInt32(0),
+                ("$s", sessionId),
+                ("$skip", count - 1)).FirstOrDefault();
+        }
+    }
+
+    public IReadOnlyList<Message> Messages(string sessionId, bool subagents = false, int fromSeq = 0)
     {
         lock (_gate)
         {
@@ -319,17 +365,27 @@ public sealed class SqliteSessionStore : ISessionStore
             var messages = Query(
                 """
                 SELECT id, seq, role, agent_hash, model_name, provider, model_id, created_at, completed_at, state, synthetic, finish, error, source, subagent_id
-                FROM messages WHERE session_id = $s AND ($all = 1 OR subagent_id IS NULL) ORDER BY seq
+                FROM messages WHERE session_id = $s AND seq >= $from AND ($all = 1 OR subagent_id IS NULL) ORDER BY seq
                 """,
                 r => new Message
             {
-                Id = r.GetString(0), SessionId = sessionId, Seq = r.GetInt32(1), Role = r.GetString(2) == "user" ? Role.User : Role.Assistant,
-                AgentHash = r.GetString(3), Model = new ModelRef(r.GetString(4), r.GetString(5), r.GetString(6)),
-                CreatedAt = Timestamps.ParseUtc(r.GetString(7)), CompletedAt = r.IsDBNull(8) ? null : Timestamps.ParseUtc(r.GetString(8)),
-                State = Enum.Parse<MessageState>(r.GetString(9), ignoreCase: true), Synthetic = r.GetInt32(10) != 0,
-                Finish = Str(r, 11), Error = Str(r, 12), Source = Str(r, 13), SubagentId = Str(r, 14),
+                Id = r.GetString(0),
+                SessionId = sessionId,
+                Seq = r.GetInt32(1),
+                Role = r.GetString(2) == "user" ? Role.User : Role.Assistant,
+                AgentHash = r.GetString(3),
+                Model = new ModelRef(r.GetString(4), r.GetString(5), r.GetString(6)),
+                CreatedAt = Timestamps.ParseUtc(r.GetString(7)),
+                CompletedAt = r.IsDBNull(8) ? null : Timestamps.ParseUtc(r.GetString(8)),
+                State = Enum.Parse<MessageState>(r.GetString(9), ignoreCase: true),
+                Synthetic = r.GetInt32(10) != 0,
+                Finish = Str(r, 11),
+                Error = Str(r, 12),
+                Source = Str(r, 13),
+                SubagentId = Str(r, 14),
             },
                 ("$s", sessionId),
+                ("$from", fromSeq),
                 ("$all", all));
 
             // Another process may append between this statement and the one before: the parts of a message the first one didn't see are not ours to read.
@@ -337,10 +393,11 @@ public sealed class SqliteSessionStore : ISessionStore
             foreach (var (messageId, part) in Query(
                 """
                 SELECT p.message_id, p.id, p.kind, p.text, p.data FROM parts p JOIN messages m ON m.id = p.message_id
-                WHERE m.session_id = $s AND ($all = 1 OR m.subagent_id IS NULL) ORDER BY m.seq, p.seq
+                WHERE m.session_id = $s AND m.seq >= $from AND ($all = 1 OR m.subagent_id IS NULL) ORDER BY m.seq, p.seq
                 """,
                 r => (r.GetString(0), PartCodec.Decode(r.GetString(1), r.GetString(2), r.GetString(3), Str(r, 4))),
                 ("$s", sessionId),
+                ("$from", fromSeq),
                 ("$all", all)))
                 if (byId.TryGetValue(messageId, out var owner))
                 {
@@ -394,11 +451,21 @@ public sealed class SqliteSessionStore : ISessionStore
                 """,
                 r => new UsageRecord
             {
-                SessionId = sessionId, MessageId = Str(r, 0), Model = new ModelRef(r.GetString(1), r.GetString(2), r.GetString(3)),
-                AgentHash = r.GetString(4), PromptTokens = r.GetInt64(5), CachedTokens = r.GetInt64(6), OutputTokens = r.GetInt64(7),
-                ReasoningTokens = r.IsDBNull(8) ? null : r.GetInt64(8), CacheWriteTokens = r.IsDBNull(9) ? null : r.GetInt64(9),
-                Finish = r.GetString(10), DurationMs = r.GetInt64(11), TimeToFirstTokenMs = r.IsDBNull(12) ? null : r.GetInt64(12),
-                Timings = Str(r, 13), CreatedAt = Timestamps.ParseUtc(r.GetString(14)), Purpose = r.GetString(15),
+                SessionId = sessionId,
+                MessageId = Str(r, 0),
+                Model = new ModelRef(r.GetString(1), r.GetString(2), r.GetString(3)),
+                AgentHash = r.GetString(4),
+                PromptTokens = r.GetInt64(5),
+                CachedTokens = r.GetInt64(6),
+                OutputTokens = r.GetInt64(7),
+                ReasoningTokens = r.IsDBNull(8) ? null : r.GetInt64(8),
+                CacheWriteTokens = r.IsDBNull(9) ? null : r.GetInt64(9),
+                Finish = r.GetString(10),
+                DurationMs = r.GetInt64(11),
+                TimeToFirstTokenMs = r.IsDBNull(12) ? null : r.GetInt64(12),
+                Timings = Str(r, 13),
+                CreatedAt = Timestamps.ParseUtc(r.GetString(14)),
+                Purpose = r.GetString(15),
             },
                 ("$s", sessionId));
         }
@@ -406,24 +473,54 @@ public sealed class SqliteSessionStore : ISessionStore
 
     private static (string, object?)[] SessionParameters(SessionInfo s) =>
     [
-        ("$id", s.Id), ("$folder", Folders.Normalize(s.Folder)), ("$key", Folders.Key(s.Folder)), ("$title", s.Title),
-        ("$created", Timestamps.Utc(s.CreatedAt)), ("$used", Timestamps.Utc(s.LastUsedAt)), ("$agent", s.LastAgent), ("$model", s.LastModel),
-        ("$effort", s.ReasoningEffort), ("$pid", s.LivePid), ("$parent", s.ParentId),
+        ("$id", s.Id),
+        ("$folder", Folders.Normalize(s.Folder)),
+        ("$key", Folders.Key(s.Folder)),
+        ("$title", s.Title),
+        ("$created", Timestamps.Utc(s.CreatedAt)),
+        ("$used", Timestamps.Utc(s.LastUsedAt)),
+        ("$agent", s.LastAgent),
+        ("$model", s.LastModel),
+        ("$effort", s.ReasoningEffort),
+        ("$pid", s.LivePid),
+        ("$parent", s.ParentId),
     ];
 
     private static SessionInfo ReadSession(SqliteDataReader r) => new()
     {
-        Id = r.GetString(0), Folder = r.GetString(1), Title = r.GetString(2), CreatedAt = Timestamps.ParseUtc(r.GetString(3)),
-        LastUsedAt = Timestamps.ParseUtc(r.GetString(4)), LastAgent = Str(r, 5), LastModel = Str(r, 6), ReasoningEffort = Str(r, 7),
-        LivePid = r.IsDBNull(8) ? null : r.GetInt32(8), MessageCount = r.GetInt32(9), Size = r.GetInt64(10), Started = r.GetInt32(11) != 0, ParentId = Str(r, 12),
+        Id = r.GetString(0),
+        Folder = r.GetString(1),
+        Title = r.GetString(2),
+        CreatedAt = Timestamps.ParseUtc(r.GetString(3)),
+        LastUsedAt = Timestamps.ParseUtc(r.GetString(4)),
+        LastAgent = Str(r, 5),
+        LastModel = Str(r, 6),
+        ReasoningEffort = Str(r, 7),
+        LivePid = r.IsDBNull(8) ? null : r.GetInt32(8),
+        MessageCount = r.GetInt32(9),
+        Size = r.GetInt64(10),
+        Started = r.GetInt32(11) != 0,
+        ParentId = Str(r, 12),
     };
 
     private static (string, object?)[] MessageParameters(Message m) =>
     [
-        ("$id", m.Id), ("$s", m.SessionId), ("$seq", m.Seq), ("$role", m.Role == Role.User ? "user" : "assistant"),
-        ("$agent", m.AgentHash), ("$mname", m.Model.Name), ("$provider", m.Model.Provider), ("$mid", m.Model.Id),
-        ("$created", Timestamps.Utc(m.CreatedAt)), ("$completed", m.CompletedAt is { } c ? Timestamps.Utc(c) : null),
-        ("$state", m.State.ToString().ToLowerInvariant()), ("$synthetic", m.Synthetic ? 1 : 0), ("$source", m.Source), ("$sub", m.SubagentId), ("$finish", m.Finish), ("$error", m.Error),
+        ("$id", m.Id),
+        ("$s", m.SessionId),
+        ("$seq", m.Seq),
+        ("$role", m.Role == Role.User ? "user" : "assistant"),
+        ("$agent", m.AgentHash),
+        ("$mname", m.Model.Name),
+        ("$provider", m.Model.Provider),
+        ("$mid", m.Model.Id),
+        ("$created", Timestamps.Utc(m.CreatedAt)),
+        ("$completed", m.CompletedAt is { } c ? Timestamps.Utc(c) : null),
+        ("$state", m.State.ToString().ToLowerInvariant()),
+        ("$synthetic", m.Synthetic ? 1 : 0),
+        ("$source", m.Source),
+        ("$sub", m.SubagentId),
+        ("$finish", m.Finish),
+        ("$error", m.Error),
     ];
 
     private static string? Str(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);

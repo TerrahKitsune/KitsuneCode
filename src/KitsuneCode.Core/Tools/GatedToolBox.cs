@@ -143,7 +143,10 @@ public sealed class GatedToolBox(
 
             string? problem = Wrapped(command.Wraps) is not { } tool
                 ? $"the MCP tool {command.Wraps} does not exist"
-                : _agent.Commands[command.Name].Parameters.Keys.Where(p => !CommandCheck.ParameterNames(tool.Parameters).Contains(p)).Select(p => $"the tool {command.Wraps} has no parameter '{p}'").FirstOrDefault();
+                : _agent.Commands[command.Name].Parameters.Keys
+                    .Where(p => !CommandCheck.ParameterNames(tool.Parameters).Contains(p))
+                    .Select(p => $"the tool {command.Wraps} has no parameter '{p}'")
+                    .FirstOrDefault();
             if (problem is null)
             {
                 continue;

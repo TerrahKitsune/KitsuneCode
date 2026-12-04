@@ -23,6 +23,7 @@ public class ToolProcessTests
         {
             RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = profile.Path,
         };
+        KcProcess.Utf8(start);
         KcProcess.Isolate(start, profile.Path);
         start.Environment[ToolProcess.Variable] = "1";
         using var kc = Process.Start(start)!;

@@ -46,6 +46,12 @@ public sealed partial class ProviderStore(KitsunePaths paths)
             throw new ProviderStoreException($"{(type == ProviderType.Single ? "A single" : "An openai")} provider needs a base URL.");
         }
 
+        // The loader refuses such an address, and with it the whole config: it must never be written.
+        if (!string.IsNullOrWhiteSpace(baseUrl) && !Providers.ProviderHttp.IsValidBaseUrl(baseUrl.Trim()))
+        {
+            throw new ProviderStoreException("The base URL must start with http:// or https://.");
+        }
+
         if (keyReference is { Length: > 0 } && pastedKey is { Length: > 0 })
         {
             throw new ProviderStoreException("Give a key reference or a key, not both.");

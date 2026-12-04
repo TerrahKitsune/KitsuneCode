@@ -12,8 +12,10 @@ public sealed class SessionInfo
     public string? ReasoningEffort { get; set; }
     public int? LivePid { get; set; }
 
-    /// <summary>Messages and their text size, filled by listings.</summary>
+    /// <summary>How many messages the session has, filled by the store.</summary>
     public int MessageCount { get; set; }
+
+    /// <summary>The size of the text of its messages. Only <see cref="ISessionStore.ListSessions"/> fills it: it costs a read of the whole session.</summary>
     public long Size { get; set; }
 
     /// <summary>True once a real (non-synthetic) message was sent in the session, so notes like the /cd one don't start it and /clear doesn't un-start it.</summary>

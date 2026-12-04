@@ -31,7 +31,7 @@ public sealed partial class AgentSession
 
         _unstoredPrompt = null;
         LastUsage = null;
-        HookContext = null;
+        _hooks.ForgetContext();
         _titleAttempted = true;
         _contextTokens = 0;
         _pendingChars = SystemPrompt.Length;

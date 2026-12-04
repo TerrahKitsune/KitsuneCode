@@ -5,6 +5,7 @@ using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Export;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Setup;
@@ -519,12 +520,12 @@ public class SubAgentTests
         Assert.DoesNotContain("sub-agent call-A", TranscriptText.Render(control.Read(rig.Parent.Id, 1, subagents: true)));
         Assert.Contains("sub-agent call-A#1:", TranscriptText.Render(control.Read(rig.Parent.Id, 3, subagents: true)));
 
-        var json = control.ReadJson(rig.Parent.Id, null, subagents: true);
+        var json = SessionExporter.Export(rig.H.Store, rig.Parent.Id, subagents: true);
         Assert.Equal(3, json["messages"]!.AsArray().Count);
         var marked = json["subagentMessages"]!.AsArray();
         Assert.Equal(4, marked.Count);
         Assert.Equal(["call-A#1", "call-A#1", "call-A#2", "call-A#2"], marked.Select(m => (string)m!["info"]!["subagentId"]!).Order());
-        Assert.Empty(control.ReadJson(rig.Parent.Id, null)["subagentMessages"]!.AsArray());
+        Assert.Empty(SessionExporter.Export(rig.H.Store, rig.Parent.Id)["subagentMessages"]!.AsArray());
     }
 
     [Fact]
@@ -700,7 +701,8 @@ public class SubAgentTests
         using var rig = new Rig(providers: provider);
 
         // The session's own model server reports one slot: tasks on the same model go one after another.
-        typeof(AgentSession).GetField("_serverSlots", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(rig.Parent, 1);
+        var loaded = (LoadedModel)typeof(AgentSession).GetField("_loaded", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(rig.Parent)!;
+        loaded.TakeSlots(loaded.Alias!, 1);
         await rig.Parent.RunAsync("go", Token);
 
         Assert.Equal(1, provider.MostAtOnce);

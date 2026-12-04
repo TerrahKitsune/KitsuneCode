@@ -188,6 +188,78 @@ public class MarkdownRendererTests
         Assert.Equal(["half **bold"], Text("half **bold"));
     }
 
+    [Fact]
+    public void Wide_characters_count_as_the_two_columns_they_take()
+    {
+        string wide = new('漢', 25);
+
+        var paragraph = Text(wide, 20);
+        var code = Text($"```\n{wide}\n```", 20);
+        var table = Text($"| 名前 | Description |\n|---|---|\n| 漢字 | plain |\n| ab | 😀 smile |", 40);
+        var plain = TranscriptView.Wrap($"{wide} and 😀😀😀😀😀😀😀😀😀😀😀😀 words", 20).ToList();
+
+        Assert.Equal([10, 10, 5], paragraph.Select(r => r.Length));
+        Assert.Equal([10, 10, 5], code.Select(r => r.Length));
+        Assert.Single(table.Select(r => ScreenColumns.Of(r)).Distinct());
+        Assert.All(plain, r => Assert.True(ScreenColumns.Of(r) <= 20, r));
+        Assert.Equal($"{wide}and😀😀😀😀😀😀😀😀😀😀😀😀words", string.Concat(plain).Replace(" ", string.Empty));
+    }
+
+    [Theory]
+    [InlineData("abc", 2, 2)]
+    [InlineData("漢字", 3, 1)]
+    [InlineData("a😀b", 2, 1)]
+    [InlineData("a😀b", 3, 3)]
+    [InlineData("éx", 1, 2)]
+    [InlineData("abc", 0, 0)]
+    public void Only_whole_characters_that_fit_are_taken(string text, int columns, int chars) =>
+        Assert.Equal(chars, ScreenColumns.Fitting(text, columns));
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(40)]
+    public void An_answer_laid_out_as_it_grows_has_the_rows_of_the_whole_text_at_every_step(int step)
+    {
+        string text = Example
+            + "\n\n    indented code\n    more of it\n\n- a\n\n  still a\n\n- b\n\n> quoted\n> on\n\nSetext\n======\n\ntail\r\nwith a carriage return\n\n"
+            + "A [ref] link.\n\n[ref]: https://example.com\n\nthe end";
+        var grown = new MarkdownRenderer.Streamed();
+        var body = new System.Text.StringBuilder();
+        for (int at = 0; at < text.Length; at += step)
+        {
+            body.Append(text.AsSpan(at, Math.Min(step, text.Length - at)));
+
+            Assert.Equal(Shape(MarkdownRenderer.Render(body.ToString(), 60)), Shape(grown.Render(body, 60)));
+        }
+    }
+
+    [Fact]
+    public void A_change_lays_out_its_own_block_and_leaves_the_others_as_they_are()
+    {
+        var view = new TranscriptView();
+        var first = new Block(BlockKind.Answer);
+        var second = new Block(BlockKind.Answer);
+        first.Body.Append("one");
+        second.Body.Append("two");
+        view.Blocks.Add(first);
+        view.Blocks.Add(second);
+
+        view.Changed();
+        view.Changed();
+        Assert.Equal(2, view.LaidOut);
+
+        second.Body.Append(" more");
+        view.Changed();
+
+        Assert.Equal(3, view.LaidOut);
+        Assert.Equal(["one", string.Empty, "two more", string.Empty], view.Rows);
+    }
+
+    /// <summary>Rows as text with their styled runs, to compare two layouts.</summary>
+    private static List<string> Shape(List<StyledLine> lines) =>
+        [.. lines.Select(l => $"{l.Text}|{string.Join(',', l.Spans.Select(s => $"{s.Start}+{s.Length}:{s.Attr}"))}|{l.Fill}")];
+
     private static List<string> Text(string markdown, int width = 60) => [.. MarkdownRenderer.Render(markdown, width).Select(l => l.Text)];
 
     private static TextStyle StyleAt(StyledLine line, int column) => line.Spans.First(s => column >= s.Start && column < s.Start + s.Length).Attr.Style;

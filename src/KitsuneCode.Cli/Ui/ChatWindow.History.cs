@@ -134,7 +134,7 @@ internal sealed partial class ChatWindow
             return;
         }
 
-        var queued = session.UnqueueAll();
+        var queued = session.ReturnQueued();
         if (queued.Count == 0)
         {
             return;

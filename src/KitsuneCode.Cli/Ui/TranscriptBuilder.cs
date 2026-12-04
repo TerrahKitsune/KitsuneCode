@@ -150,7 +150,11 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
                         Add(new Block(BlockKind.Answer)).Body.Append(t.Text);
                         break;
                     case ToolCallPart c:
-                        var tool = Add(new Block(BlockKind.Tool, ToolTitle(c.Tool, c.Input)) { CallId = c.CallId, Status = $"{StatusMark(c.Status.ToString().ToLowerInvariant())} {c.Ms ?? 0:N0} ms" });
+                        var tool = Add(new Block(BlockKind.Tool, ToolTitle(c.Tool, c.Input))
+                        {
+                            CallId = c.CallId,
+                            Status = $"{StatusMark(c.Status.ToString().ToLowerInvariant())} {c.Ms ?? 0:N0} ms",
+                        });
                         tool.Body.Append(Pretty(c.Input)).Append("\n── result ──\n").Append(ForDisplay(c.Output));
                         foreach (var image in c.Images)
                         {
@@ -199,7 +203,12 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
             }
         }
 
-        if (tool == "subagent" && input.ValueKind == JsonValueKind.Object && input.TryGetProperty("tasks", out var tasks) && tasks.ValueKind == JsonValueKind.Array && tasks.GetArrayLength() > 0 && tasks[0].ValueKind == JsonValueKind.String)
+        if (tool == "subagent"
+            && input.ValueKind == JsonValueKind.Object
+            && input.TryGetProperty("tasks", out var tasks)
+            && tasks.ValueKind == JsonValueKind.Array
+            && tasks.GetArrayLength() > 0
+            && tasks[0].ValueKind == JsonValueKind.String)
         {
             detail = tasks.GetArrayLength() == 1 ? tasks[0].GetString() : $"{tasks.GetArrayLength()} tasks: {tasks[0].GetString()}";
         }
@@ -223,7 +232,9 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
     private static string StatusMark(string status) => status switch { "ok" => "✓", "denied" => "⊘ denied", _ => "✗" };
 
     private static string Pretty(JsonElement input) =>
-        input.ValueKind == JsonValueKind.Undefined ? string.Empty : JsonSerializer.Serialize(input, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        input.ValueKind == JsonValueKind.Undefined
+            ? string.Empty
+            : JsonSerializer.Serialize(input, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 
     private static string ForDisplay(string output)
     {
