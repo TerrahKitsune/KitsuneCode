@@ -237,6 +237,12 @@ internal sealed partial class ChatWindow : Window
             ? string.Empty
             : $" · cache {Math.Floor(100.0 * last.CachedTokens / last.PromptTokens):0}%";
 
+    /// <summary>The model's speed for the status bar: <c>~</c> marks a reply still streaming, whose figure is an estimate. Empty when there is none.</summary>
+    internal static string SpeedText(Core.Agent.OutputSpeed? speed) =>
+        speed is { } s
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" · {(s.Live ? "~" : string.Empty)}{s.TokensPerSecond:0.0} tok/s")
+            : string.Empty;
+
     protected override bool OnKeyDown(Key key)
     {
         if (key == Key.Esc)
@@ -391,7 +397,7 @@ internal sealed partial class ChatWindow : Window
         _agentName.Text = s.Agent.Name;
         _modelName.Text = $" · {s.Model.Name}";
         _modelName.SetScheme(s.ModelConfig.IsOffline ? _offlineScheme : null);
-        _info.Text = $"{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out{CacheShare(s.LastUsage)}";
+        _info.Text = $"{effort} · {context:N0} tok · {percent} ctx · {_sessionOutputTokens:N0} out{SpeedText(s.Speed)}{CacheShare(s.LastUsage)}";
         if (s.Model.Name != _balanceModel)
         {
             _balanceModel = s.Model.Name;

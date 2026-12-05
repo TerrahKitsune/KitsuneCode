@@ -21,6 +21,15 @@ public sealed partial class AgentSession
 
     private bool _dropQueuedAtNextRun;
 
+    /// <summary>The reply that is streaming now; null between model calls.</summary>
+    private volatile StreamSpeed? _streaming;
+
+    /// <summary>
+    /// How fast the model writes: of the reply that is streaming once it has run a moment, else of the last finished
+    /// model call. Null when neither gives a figure.
+    /// </summary>
+    public OutputSpeed? Speed => _streaming?.At(Stopwatch.GetTimestamp()) ?? OutputSpeed.Of(LastUsage);
+
     // ---- the loop
 
     /// <summary>
@@ -367,11 +376,13 @@ public sealed partial class AgentSession
         for (int attempt = 1; ; attempt++)
         {
             var reply = new StreamingReply(this);
+            var speed = new StreamSpeed();
             try
             {
                 var request = new ChatRequest(Model, ModelConfig, SystemPrompt, Context(), _tools.Definitions, EffectiveEffort, Vision);
                 var provider = _services.Providers.For(Model.Provider);
                 var timer = new CallTimer();
+                _streaming = speed;
                 await foreach (var e in provider.StreamAsync(request, cancellationToken))
                 {
                     if (e is CallFinished finished)
@@ -381,6 +392,11 @@ public sealed partial class AgentSession
                         return message;
                     }
                     timer.Token();
+                    if (e is ReasoningChunk or TextChunk or ToolCallBegun or ToolCallArguments)
+                    {
+                        speed.Count(Stopwatch.GetTimestamp());
+                    }
+
                     reply.Apply(e);
                 }
                 throw new ProviderException(ProviderErrorKind.StreamDropped, "The stream ended without a finish reason.");
@@ -406,6 +422,10 @@ public sealed partial class AgentSession
             {
                 reply.Abandon(MessageState.Incomplete, e.Message);
                 throw;
+            }
+            finally
+            {
+                _streaming = null;
             }
         }
     }
