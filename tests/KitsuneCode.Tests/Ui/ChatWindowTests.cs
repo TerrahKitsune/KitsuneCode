@@ -56,6 +56,38 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void The_arrow_keys_in_the_transcript_start_at_the_blocks_on_screen_not_at_the_top_of_a_long_session()
+    {
+        using var h = new SessionHarness();
+        Drive(h, async (app, window) =>
+        {
+            Block first = null!;
+            Block last = null!;
+            await OnUi(app, () =>
+            {
+                for (int i = 0; i < 300; i++)
+                {
+                    var block = new Block(BlockKind.Tool, $"tool {i}") { Status = "✓" };
+                    block.Body.Append("output");
+                    first ??= block;
+                    last = block;
+                    window.Transcript.Blocks.Add(block);
+                }
+
+                window.Transcript.ScrollToEnd();
+            });
+            await OnUi(app, () =>
+            {
+                app.InjectKey(Key.T.WithCtrl);
+                app.InjectKey(Key.CursorUp);
+                app.InjectKey(Key.Enter);
+            });
+            await Until(app, () => last.Expanded, "the block at the bottom to expand");
+            Assert.False(first.Expanded);
+        });
+    }
+
+    [Fact]
     public void An_answer_shows_as_markdown_and_dragging_across_it_copies_the_displayed_text()
     {
         using var h = new SessionHarness();

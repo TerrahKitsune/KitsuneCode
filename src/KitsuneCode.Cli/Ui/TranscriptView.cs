@@ -207,13 +207,13 @@ internal sealed class TranscriptView : View
         var collapsibles = Blocks.Where(b => b.Collapsible).ToList();
         if (key == Key.CursorUp)
         {
-            _selected = Math.Max(0, _selected - 1);
+            _selected = _selected < 0 ? LastShownCollapsible(collapsibles) : Math.Max(0, _selected - 1);
             ScrollTo(collapsibles);
             return true;
         }
         if (key == Key.CursorDown)
         {
-            _selected = Math.Min(collapsibles.Count - 1, _selected + 1);
+            _selected = _selected < 0 ? LastShownCollapsible(collapsibles) : Math.Min(collapsibles.Count - 1, _selected + 1);
             ScrollTo(collapsibles);
             return true;
         }
@@ -409,6 +409,26 @@ internal sealed class TranscriptView : View
         _laid[block] = new Laid(shown, lines, markdown);
         LaidOut++;
         return lines;
+    }
+
+    /// <summary>
+    /// Where a selection starts when there is none: the last block whose header is on screen (or above it), so the keys begin
+    /// where the reader is, not at the top of a session that has run for days. -1 when there is no block.
+    /// </summary>
+    private int LastShownCollapsible(List<Block> collapsibles)
+    {
+        Rebuild();
+        int bottom = _scroll + Viewport.Height - 1;
+        Block? last = null;
+        for (int line = 0; line <= bottom && line < _lines.Count; line++)
+        {
+            if (_lines[line].Header && _lines[line].Block.Collapsible)
+            {
+                last = _lines[line].Block;
+            }
+        }
+
+        return last is null ? -1 : collapsibles.IndexOf(last);
     }
 
     private void ScrollTo(List<Block> collapsibles)
