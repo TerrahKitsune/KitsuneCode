@@ -47,6 +47,35 @@ public class ControlServerWaitTests
     }
 
     [Fact]
+    public async Task Wait_that_began_after_the_end_of_the_turn_and_before_the_session_went_idle_still_returns()
+    {
+        using var h = new SessionHarness();
+        var events = new EventBroadcaster(h.Sink);
+        using var session = AgentSession.Create(h.Services(), events, h.Folder, null, null);
+        bool running = true;
+        var target = new ControlTarget(
+            session,
+            () => Volatile.Read(ref running),
+            null,
+            (_, _) => Task.FromResult(ControlTarget.Started),
+            _ => Task.FromResult(ControlTarget.NothingRunning));
+        using var server = new ControlServer(session.Id, target, events);
+        var control = new SessionControl(h.Paths, h.Store);
+
+        // Nobody heard the turn's last event, and the session still reports running when the wait looks.
+        events.Emit(new RunDone("stop", 0, NoTotals));
+        var wait = control.WaitAsync(session.Id, null, Timeout);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.False(wait.IsCompleted);
+
+        Volatile.Write(ref running, false);
+        events.Emit(new StateChanged(target.Status()));
+
+        var outcome = await wait.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal("finished", outcome.Outcome);
+    }
+
+    [Fact]
     public async Task Send_and_wait_ends_when_the_turn_that_would_have_taken_the_message_was_cancelled()
     {
         using var h = new SessionHarness();

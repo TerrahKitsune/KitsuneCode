@@ -554,6 +554,12 @@ public sealed class ControlServer : IDisposable
                     return (Outcome("finished", result, finished), null, release);
                 }
 
+                // A wait that began between the run's last event and the session going idle never hears that event, and nothing else is coming.
+                if (start is null && _target.Status().State == SessionStatus.Idle)
+                {
+                    return (Outcome("finished", result, Volatile.Read(ref _lastDone)), null, release);
+                }
+
                 // The queued message was given back: no turn is coming for it. An empty queue alone does not say so, since a front end that starts
                 // the next turn from the queue empties it a moment before the turn starts.
                 if (Volatile.Read(ref queued) && Volatile.Read(ref returned) && _target.Status() is { Queued: 0 } status
