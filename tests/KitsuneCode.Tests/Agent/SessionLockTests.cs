@@ -98,7 +98,7 @@ public class SessionLockTests
             b = two.Id;
         }
 
-        string processFolder = Directory.GetCurrentDirectory();
+        string processFolder = AppContext.BaseDirectory;
         try
         {
             using var host = new SessionHost(h.Services(), h.Sink);

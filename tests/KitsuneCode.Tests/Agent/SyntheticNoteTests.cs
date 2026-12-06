@@ -26,7 +26,7 @@ public class SyntheticNoteTests
         using var h = new SessionHarness();
         string other = Path.Combine(h.Dir, "other");
         Directory.CreateDirectory(other);
-        string processFolder = Directory.GetCurrentDirectory();
+        string processFolder = AppContext.BaseDirectory;
         try
         {
             string id;
@@ -53,7 +53,7 @@ public class SyntheticNoteTests
         h.Provider.Text("answer");
         string other = Path.Combine(h.Dir, "other");
         Directory.CreateDirectory(other);
-        string processFolder = Directory.GetCurrentDirectory();
+        string processFolder = AppContext.BaseDirectory;
         try
         {
             string id;

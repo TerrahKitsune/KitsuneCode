@@ -11,6 +11,10 @@ internal sealed class SessionHarness : IDisposable
 {
     private readonly TempDir _dir = new();
 
+    // A session host moves the process into the session's folder, and Linux lets that folder be deleted under it.
+    // The test binary's folder always exists, which the current folder does not while tests run in parallel.
+    private readonly string _processFolder = AppContext.BaseDirectory;
+
     public SessionHarness(Action<KitsunePaths>? configure = null)
     {
         Paths = new KitsunePaths(_dir.Combine("config"));
@@ -87,6 +91,7 @@ internal sealed class SessionHarness : IDisposable
     public void Dispose()
     {
         Store.Dispose();
+        Directory.SetCurrentDirectory(_processFolder);
         _dir.Dispose();
     }
 }

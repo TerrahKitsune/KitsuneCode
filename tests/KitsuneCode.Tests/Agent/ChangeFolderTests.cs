@@ -8,7 +8,7 @@ namespace KitsuneCode.Tests.Agent;
 [Collection("ui")]
 public sealed class ChangeFolderTests : IDisposable
 {
-    private readonly string _processFolder = Directory.GetCurrentDirectory();
+    private readonly string _processFolder = AppContext.BaseDirectory;
 
     public void Dispose() => Directory.SetCurrentDirectory(_processFolder);
 

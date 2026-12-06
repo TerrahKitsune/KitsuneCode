@@ -1026,7 +1026,7 @@ public class ChatWindowTests
     [Fact]
     public void Cd_changes_the_folder_shown_in_the_title()
     {
-        string processFolder = Directory.GetCurrentDirectory();
+        string processFolder = AppContext.BaseDirectory;
         using var h = new SessionHarness();
         string repo = Path.Combine(h.Dir, "repo");
         Directory.CreateDirectory(repo);
@@ -1486,7 +1486,7 @@ public class ChatWindowTests
         Action<IApplication, PendingInput>? setup = null,
         Func<string, KitsuneCode.Core.Config.ProviderConfig, IAccountReader?>? accounts = null)
     {
-        string processFolder = Directory.GetCurrentDirectory();
+        string processFolder = AppContext.BaseDirectory;
         try
         {
             DriveIn(h, script, control, setup, accounts);

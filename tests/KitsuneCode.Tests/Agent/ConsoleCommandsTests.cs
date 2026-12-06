@@ -62,7 +62,7 @@ public class ConsoleCommandsTests
     {
         using var h = new SessionHarness();
         using var session = h.NewSession();
-        string processFolder = Directory.GetCurrentDirectory();
+        string processFolder = AppContext.BaseDirectory;
         try
         {
             var commands = Commands(session);

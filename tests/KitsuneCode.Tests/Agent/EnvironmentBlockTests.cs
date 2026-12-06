@@ -12,7 +12,7 @@ public class EnvironmentBlockTests
         using var dir = new TempDir();
         Git(dir.Path, "init", "-q", "-b", "work");
 
-        string line = EnvironmentBlock.GitLine(dir.Path, TimeSpan.FromMilliseconds(1));
+        string line = EnvironmentBlock.GitLine(dir.Path, TimeSpan.Zero);
 
         Assert.Contains("took longer", line);
         Assert.DoesNotContain("not available", line);
