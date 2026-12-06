@@ -156,7 +156,6 @@ kc command <id> title "Fix the login bug"
 - [docs/cli.md](docs/cli.md): every command, its options and the exit codes.
 - [docs/linux.md](docs/linux.md): running on Linux.
 - [docs/export-format.md](docs/export-format.md): the format of an exported session.
-- [plans/FEATURES.md](plans/FEATURES.md): the full specification of what `kc` does.
 - [AGENTS.md](AGENTS.md): rules for agents working on this repository.
 
 ## Licence

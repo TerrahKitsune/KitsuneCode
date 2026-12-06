@@ -1,7 +1,7 @@
 # KitsuneCode
 
 A coding-agent harness in .NET 10 (Terminal.Gui full-screen UI plus a headless CLI). The plan and feature spec
-are in `plans/` (`plans/kitsune-code.md`, `plans/FEATURES.md`).
+are kept locally in `plans/`, which is not in the repository.
 
 ## Build and test
 - `dotnet build KitsuneCode.sln --no-incremental`: 0 warnings, 0 errors (warnings are errors).
