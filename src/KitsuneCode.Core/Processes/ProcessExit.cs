@@ -5,7 +5,9 @@ namespace KitsuneCode.Core.Processes;
 /// <summary>How a process that a tool or a hook started is waited for and ended, whoever reads its output.</summary>
 internal static class ProcessExit
 {
-    private static readonly TimeSpan DrainAfterExit = TimeSpan.FromMilliseconds(500);
+    // Paid only when a background child still holds the pipes: otherwise the readers end at once. A loaded machine can
+    // leave a reader unscheduled for longer than half a second, and a hook's decision must not be lost to that.
+    private static readonly TimeSpan DrainAfterExit = TimeSpan.FromSeconds(3);
 
     /// <summary>
     /// Waits for <paramref name="process"/> to exit. When <paramref name="deadline"/> is cancelled first, the process and everything it started

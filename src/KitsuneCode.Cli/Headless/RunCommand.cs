@@ -111,17 +111,19 @@ internal static class RunCommand
                 await session.LoadedModelLookup;
             }
 
-            events.Emit(new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null));
+            var sessionStarted = new SessionStarted(session.Id, session.Agent.Name, session.Model.Name, options.Resume is not null);
             if (options.Interactive)
             {
                 Func<bool>? parentAlive = options.Parent is { } parent ? () => SessionLock.IsHeld(paths.SessionLogDir(parent)) : null;
                 using var run = new InteractiveRun(session, events, pending!, options.Limits, options.IdleTimeout, parentAlive);
+                events.Emit(sessionStarted);
 
                 // A session that stays alive takes its first prompt from stdin if there is one, and otherwise waits for kc send. Whoever started it
                 // may hold stdin open, so the session is up before stdin has ended; a console read blocks, hence the thread of its own.
                 var firstPrompt = Console.IsInputRedirected ? Task.Run(ReadStdin) : Task.FromResult(string.Empty);
                 return await run.RunAsync(firstPrompt, options.Resume is not null ? "resume" : "startup");
             }
+            events.Emit(sessionStarted);
             using var control = StartControl(session, events, cancel);
 
             // The run waits for SessionStart itself, so a Ctrl+C during the hooks ends as a cancelled run (130).

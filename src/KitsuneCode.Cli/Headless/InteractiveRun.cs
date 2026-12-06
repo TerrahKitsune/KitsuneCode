@@ -46,6 +46,13 @@ internal sealed class InteractiveRun : IDisposable
         _pending = pending;
         _limits = limits;
         _idleTimeout = idleTimeout;
+
+        // Installed here, before the session event announces the run: a SIGTERM that follows it ends the run cleanly.
+        JobObject.GracefulStop = () =>
+        {
+            End();
+            return true;
+        };
     }
 
     private bool Running
@@ -79,11 +86,6 @@ internal sealed class InteractiveRun : IDisposable
             End();
         };
         Console.CancelKeyPress += onCtrlC;
-        JobObject.GracefulStop = () =>
-        {
-            End();
-            return true;
-        };
         ControlServer? server = null;
         try
         {
@@ -132,6 +134,7 @@ internal sealed class InteractiveRun : IDisposable
 
     public void Dispose()
     {
+        JobObject.GracefulStop = null;
         _end.Dispose();
         lock (_gate)
         {
