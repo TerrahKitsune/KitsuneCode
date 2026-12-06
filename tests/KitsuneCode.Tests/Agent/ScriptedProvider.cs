@@ -7,6 +7,7 @@ namespace KitsuneCode.Tests.Agent;
 internal sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoadedModelLookup
 {
     private readonly Queue<Func<CancellationToken, IAsyncEnumerable<ProviderEvent>>> _calls = new();
+    private readonly Lock _gate = new();
 
     public List<ChatRequest> Requests { get; } = [];
 
@@ -82,8 +83,16 @@ internal sealed class ScriptedProvider : IChatProvider, IProviderFactory, ILoade
 
     public IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, CancellationToken cancellationToken)
     {
-        Requests.Add(request);
-        return _calls.Count > 0 ? _calls.Dequeue()(cancellationToken) : throw new InvalidOperationException("no scripted call left");
+        Func<CancellationToken, IAsyncEnumerable<ProviderEvent>> call;
+
+        // Sub-agents run in parallel against one provider.
+        lock (_gate)
+        {
+            Requests.Add(request);
+            call = _calls.Count > 0 ? _calls.Dequeue() : throw new InvalidOperationException("no scripted call left");
+        }
+
+        return call(cancellationToken);
     }
 
     private static async IAsyncEnumerable<ProviderEvent> Play(ProviderEvent[] events, Exception? error, [EnumeratorCancellation] CancellationToken ct)
