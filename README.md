@@ -12,6 +12,14 @@ model and those tools, in a full-screen view or headless from the command line.
 
 Windows is the main platform. Linux works too; see [docs/linux.md](docs/linux.md).
 
+**Status.** KitsuneCode is a personal project at version 0.1.0. It is used daily, but settings, commands and file
+formats can still change between commits, and there are no releases: you build it yourself.
+
+**Safety.** An agent runs commands and changes files on your machine with your rights. The permissions in an agent
+file are a safety net against a model's mistakes, not a sandbox: an allowed `bash` or MCP tool can reach anything
+you can. Read [Tools and permissions](docs/agent-files.md#tools-and-permissions) before you let an agent run
+unattended.
+
 ## Build
 
 You need the .NET 10 SDK (the version is pinned in [global.json](global.json)).
@@ -144,9 +152,17 @@ kc command <id> title "Fix the login bug"
 
 - [docs/configuration.md](docs/configuration.md): the config folder, `config.json`, secrets and MCP servers.
 - [docs/providers.md](docs/providers.md): provider types and model settings.
-- [docs/agents.md](docs/agents.md): agents, permissions, commands, skills and hooks.
+- [docs/agent-files.md](docs/agent-files.md): agents, permissions, commands, skills and hooks.
 - [docs/cli.md](docs/cli.md): every command, its options and the exit codes.
 - [docs/linux.md](docs/linux.md): running on Linux.
 - [docs/export-format.md](docs/export-format.md): the format of an exported session.
 - [plans/FEATURES.md](plans/FEATURES.md): the full specification of what `kc` does.
 - [AGENTS.md](AGENTS.md): rules for agents working on this repository.
+
+## Licence
+
+KitsuneCode is released under the [MIT licence](LICENSE).
+
+The names, parameters and descriptions of the built-in tools were adapted from
+[opencode](https://github.com/anomalyco/opencode), which is MIT-licensed. The texts they were adapted from, with
+opencode's licence, are in [docs/opencode-tools-reference.md](docs/opencode-tools-reference.md).

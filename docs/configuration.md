@@ -8,8 +8,8 @@ Set the environment variable `KITSUNECODE_HOME` to use another folder.
 | `config.json` | General settings | This page |
 | `mcp.json` | MCP servers | This page |
 | `providers\<name>.json` | One provider and its models | [providers.md](providers.md) |
-| `agents\<name>.json` | One agent | [agents.md](agents.md) |
-| `skills\` | Skills, for agents that list this folder | [agents.md](agents.md#skills) |
+| `agents\<name>.json` | One agent | [agent-files.md](agent-files.md) |
+| `skills\` | Skills, for agents that list this folder | [agent-files.md](agent-files.md#skills) |
 | `sessions.db`, `logs\` | The sessions and their logs | |
 | `cache\mcp\` | The tools each MCP server reported last, so they stay offered while it is down | [mcp.json](#servers-that-are-down) |
 
@@ -144,7 +144,7 @@ A call to a tool that can't run returns an error to the model rather than failin
   disconnected server stays down until you connect it again.
 - a tool in `disabledTools`: `<tool> was disabled by the user; don't call it again this session.`
 - a tool of a server that is `off` for the agent: `<tool> is offline: the <server> server is off for this agent.`
-  See [Tools and permissions](agents.md#tools-and-permissions).
+  See [Tools and permissions](agent-files.md#tools-and-permissions).
 
 A server that failed to start or whose process ended is started again by the next call to one of its tools. A
 server that can't be started gives that call an error (`MCP server <server> could not be started: …`), and the call
@@ -157,7 +157,7 @@ Disconnecting, a server going down and disabling a tool change nothing in them. 
 reports different tools (a new or removed tool, a changed description or parameters; the same tools with their keys
 in another order count as unchanged), when you remove a server whose tools the agent uses (`/mcp` warns before it
 does), and when you change an agent's tools with `/agent` (see
-[Editing tools in the window](agents.md#editing-tools-in-the-window)). A server that reports different tools is named
+[Editing tools in the window](agent-files.md#editing-tools-in-the-window)). A server that reports different tools is named
 in the transcript: `<server>: tool definitions changed; the prompt cache starts over`.
 
 ### `/mcp` in the window
