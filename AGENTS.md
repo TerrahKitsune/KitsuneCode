@@ -6,7 +6,6 @@ are kept locally in `plans/`, which is not in the repository.
 ## Build and test
 - `dotnet build KitsuneCode.sln --no-incremental`: 0 warnings, 0 errors (warnings are errors).
 - `dotnet test`
-- `prototypes/` holds throwaway experiments and is not part of the solution.
 
 ## Documentation
 - `README.md` and `docs/` are for people who use kc. A change to a setting, a command or behaviour they describe
