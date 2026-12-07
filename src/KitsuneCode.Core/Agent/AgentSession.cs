@@ -73,8 +73,10 @@ public sealed partial class AgentSession : IDisposable
 
         LastUsage = services.Store.Usage(info.Id).LastOrDefault(u => u.Purpose.Length == 0);
 
-        // The session waits in its subagent call while sub-agents run, so any elicitation then comes from one of theirs: nobody can answer it.
-        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, new SubAgentElicitation(services.Elicitation, () => Volatile.Read(ref _subAgentsRunning) > 0), Log, services.Config.Paths.McpCacheDir, services.Config.Paths.SessionScratchDir(info.Id))
+        // The session waits in its subagent or review call while sub-agents or a reviewer run, so any elicitation then comes from one of
+        // theirs: nobody can answer it.
+        Elicitation = new SubAgentElicitation(services.Elicitation, () => SubAgentsRunning > 0);
+        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, Elicitation, Log, services.Config.Paths.McpCacheDir, services.Config.Paths.SessionScratchDir(info.Id))
         {
             Notice = Notify,
             Changed = RaiseChanged,
@@ -94,6 +96,7 @@ public sealed partial class AgentSession : IDisposable
         Log = parent.Log;
         FilesRead = parent.FilesRead;
         Mcp = parent.Mcp;
+        Elicitation = parent.Elicitation;
         SubagentId = subagentId;
         _parent = parent;
     }
@@ -236,8 +239,8 @@ public sealed partial class AgentSession : IDisposable
     /// <summary>The environment block as last read, or null when the agent turns it off.</summary>
     public string? Environment { get; private set; }
 
-    /// <summary>The system prompt as sent: the agent's, what SessionStart hooks added, then the environment block.</summary>
-    public string SystemPrompt => string.Join("\n\n", new[] { Agent.SystemPrompt, HookContext, Environment }.Where(p => !string.IsNullOrEmpty(p)));
+    /// <summary>The system prompt as sent: the agent's (a reviewer's own instead), what SessionStart hooks added, then the environment block.</summary>
+    public string SystemPrompt => string.Join("\n\n", new[] { IsReview ? ReviewSystemPrompt : Agent.SystemPrompt, HookContext, Environment }.Where(p => !string.IsNullOrEmpty(p)));
 
     private bool IsSingle => _services.Config.App.Providers.TryGetValue(ModelConfig.Provider, out var provider) && provider.Type == ProviderType.Single;
 
@@ -803,6 +806,11 @@ public sealed partial class AgentSession : IDisposable
     /// <summary>The "started by" line of a child session: who its user messages and its questions and permission requests come from and go to.</summary>
     private string? StartedByLine()
     {
+        if (IsReview)
+        {
+            return $"session {Id} (agent {Agent.Name}) started this run as a reviewer. You end it by calling {ReviewAnswerTool.ToolName}; nobody can be asked; permission asks are declined.";
+        }
+
         if (IsSubAgent)
         {
             return $"session {Id} (agent {Agent.Name}) started this run as a sub-agent. Your final message is your answer; nobody can be asked; permission asks are declined.";

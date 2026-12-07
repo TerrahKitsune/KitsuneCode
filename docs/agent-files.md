@@ -95,9 +95,16 @@ to the model**, so a tool that is missing behaves like one on `deny`. `/agent` e
 | `websearch` | Search the web. Needs `search` in `config.json` |
 | `question` | Ask the user a question with options |
 | `subagent` | Hand a task to a sub-agent that runs inside the session |
+| `review` | Have a reviewer check the agent's own work against a text and return its verdict and reason. Not in the default agents (see below) |
 | `session_start`, `session_list`, `session_read`, `session_send`, `session_wait`, `session_answer`, `session_stop` | Start and steer other sessions, for a coordinator |
 | `mcp__<server>__<tool>` | A tool of an MCP server from `mcp.json` |
 
+- **`review` is opt-in.** The default agents do not have it and their prompts do not mention it. To let an agent
+  review its own work, add `"review": "allow"` to its `tools`. The reviewer is the one of
+  [`/review`](../README.md#reviewing-the-work): the session's agent and tools without `write` and `edit`, on the
+  session's model and effort, with its steps and tool calls counted in the run's limits. The agent gets
+  `<verdict>: <reason>` as the tool result; a review that ends without a verdict is an error result that says why.
+  A child session, a sub-agent and the reviewer itself are never offered `review`, so reviews do not nest.
 - **`allow`** runs the call. **`ask`** prompts first: allow once, always allow (for the rest of the session), or
   deny. **`deny`** hides the tool.
 - **Wildcards** work for MCP tools: `mcp__files__*` covers everything that server offers, now and later. The

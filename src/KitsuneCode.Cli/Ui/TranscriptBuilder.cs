@@ -1,6 +1,8 @@
 using System.Text.Json;
+using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Cli.Ui;
 
@@ -9,6 +11,7 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
 {
     /// <summary>Tool output beyond this is cut in the expanded block; the model's copy is unaffected.</summary>
     private const int DisplayLines = 400;
+    private const string RunningReviewStatus = "running…";
 
     /// <summary>Whether reasoning is shown as it comes in (the agent's <c>showReasoning</c>): the latest reasoning block open, the earlier ones closed.</summary>
     public Func<bool> ShowReasoning { get; set; } = () => false;
@@ -99,6 +102,18 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
                 running.Tasks[TaskOf(p.SubagentId)] = (p.Steps, p.ToolCalls, p.Done);
                 running.Status = "running… " + string.Join(" · ", running.Tasks.Select(t => running.Tasks.Count == 1 ? Steps(t.Value) : $"task {t.Key}: {Steps(t.Value)}"));
                 return true;
+            case ReviewStarted started:
+                Add(NewReview(started.ReviewId, started.Text));
+                return true;
+            case UserMessage { Source: ReviewMessage.Source } reviewAnswer
+                when ReviewMessage.TryRead(reviewAnswer.Text, out string reviewText, out var verdict, out string reason):
+                var runningReview = blocks.LastOrDefault(IsRunningReview);
+                FinishReview(runningReview ?? Add(NewReview(null, reviewText)), verdict, reason);
+                return true;
+            case RunDone { Finish: "cancelled" }:
+                var unfinished = blocks.Where(IsRunningReview).ToList();
+                unfinished.ForEach(b => b.Status = "cancelled");
+                return unfinished.Count > 0;
             case UsageReported u when u.Usage.Finish == "length":
                 Notice("Reply cut off by the output limit.");
                 return true;
@@ -129,6 +144,12 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
             {
                 if (m.Synthetic)
                 {
+                    if (m.Source == ReviewMessage.Source && ReviewMessage.TryRead(m.Text, out string reviewText, out var verdict, out string reason))
+                    {
+                        FinishReview(Add(NewReview(null, reviewText)), verdict, reason);
+                        continue;
+                    }
+
                     Notice($"({m.Source ?? "note"}) {m.Text}");
                 }
                 else
@@ -213,13 +234,49 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
             detail = tasks.GetArrayLength() == 1 ? tasks[0].GetString() : $"{tasks.GetArrayLength()} tasks: {tasks[0].GetString()}";
         }
 
-        detail = detail?.ReplaceLineEndings(" ");
-        if (detail is { Length: > 80 })
+        if (tool == ReviewTool.ToolName)
         {
-            detail = detail[..77] + "...";
+            detail = FirstText(input, "description") ?? FirstText(input, "text");
         }
 
-        return detail is null ? tool : $"{tool}  {detail}";
+        return detail is null ? tool : $"{tool}  {OneLine(detail)}";
+    }
+
+    /// <summary>A header's text: one line, at most 80 characters.</summary>
+    private static string OneLine(string text)
+    {
+        text = text.ReplaceLineEndings(" ");
+        return text.Length > 80 ? text[..77] + "..." : text;
+    }
+
+    private static string? FirstText(JsonElement input, string key) =>
+        input.ValueKind == JsonValueKind.Object
+        && input.TryGetProperty(key, out var value)
+        && value.ValueKind == JsonValueKind.String
+        && !string.IsNullOrWhiteSpace(value.GetString())
+            ? value.GetString()
+            : null;
+
+    /// <summary>A review block, drawn like a <c>subagent</c> call: its header is the text, it runs until the answer arrives. <paramref name="reviewId"/> is null for one restored from its answer.</summary>
+    private static Block NewReview(string? reviewId, string text)
+    {
+        var block = new Block(BlockKind.Tool, $"review  {OneLine(text)}")
+        {
+            CallId = reviewId ?? AgentSession.ReviewIdPrefix,
+            Status = RunningReviewStatus,
+        };
+        block.Body.Append(text);
+        return block;
+    }
+
+    private static bool IsRunningReview(Block block) =>
+        block.CallId?.StartsWith(AgentSession.ReviewIdPrefix, StringComparison.Ordinal) == true
+        && block.Status.StartsWith(RunningReviewStatus, StringComparison.Ordinal);
+
+    private static void FinishReview(Block block, ReviewVerdict verdict, string reason)
+    {
+        block.Status = ReviewResult.NameOf(verdict);
+        block.Body.Append("\n── result ──\n").Append(reason);
     }
 
     /// <summary>The tool call id of a sub-agent id (<c>call_abc</c> or <c>call_abc#2</c>).</summary>

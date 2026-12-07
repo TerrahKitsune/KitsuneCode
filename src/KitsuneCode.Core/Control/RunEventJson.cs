@@ -115,6 +115,10 @@ public static class RunEventJson
             case Notice n:
                 json["message"] = n.Message;
                 break;
+            case ReviewStarted r:
+                json["id"] = r.ReviewId;
+                json["text"] = r.Text;
+                break;
             case CommandRan c:
                 json["name"] = c.Name;
                 json["argument"] = c.Argument;

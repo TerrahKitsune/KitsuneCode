@@ -25,6 +25,12 @@ public sealed partial class AgentSession
     private RunLimits? _runLimits;
     private int _subAgentsRunning;
 
+    /// <summary>How many sub-agent calls and reviews are running now.</summary>
+    internal int SubAgentsRunning => Volatile.Read(ref _subAgentsRunning);
+
+    /// <summary>The handler the MCP servers ask when a server wants a form filled in: it declines while sub-agents or a review run.</summary>
+    internal IElicitationHandler Elicitation { get; }
+
     /// <summary>
     /// Runs every task at once, each as a sub-agent on <paramref name="model"/> (a key of config.json's <c>models</c>) at
     /// <paramref name="effort"/>, and returns when all have finished. A task that fails is an outcome with a problem, not an exception;
@@ -147,12 +153,12 @@ public sealed partial class AgentSession
         }
     }
 
-    private async Task<RunResult> RunSubAsync(string prompt, CancellationToken cancellationToken, RunLimits limits, Totals parentTotals)
+    private async Task<RunResult> RunSubAsync(string prompt, CancellationToken cancellationToken, RunLimits limits, Totals parentTotals, bool synthetic = false)
     {
         _runInProgress = true;
         try
         {
-            return await RunCoreAsync(prompt, cancellationToken, synthetic: false, limits, null, parentTotals);
+            return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, null, parentTotals);
         }
         finally
         {

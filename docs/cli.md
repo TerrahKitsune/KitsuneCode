@@ -252,12 +252,13 @@ sub-agent's, `subagentId`, then `eventId` and `ts`.
 | `type` | Fields of its own | Meaning |
 |---|---|---|
 | `session` | `id`, `agent`, `model`, `resumed` | The session; first line of a run and of `kc read` |
-| `user` | `text`, `images`, `synthetic`, `source` | A user message as stored: a prompt, a queued message that joined the turn, or one `kc` wrote itself (`source`: `compaction`, `output limit`, `repeat`, `stop hook`, `working folder`) |
+| `user` | `text`, `images`, `synthetic`, `source` | A user message as stored: a prompt, a queued message that joined the turn, or one `kc` wrote itself (`source`: `compaction`, `output limit`, `repeat`, `stop hook`, `working folder`, `review`) |
 | `reasoning`, `text` | `text` | The model's reasoning or answer. Live it arrives a little at a time, as several events with the same `messageId` whose `text` a client appends: the first piece at once, then what came in during each 100 ms as one event. In `kc read` each part is one event |
 | `tool_start` | `callId`, `tool`, `input` | A tool call begins |
 | `tool_end` | `callId`, `tool`, `status`, `output`, `truncated`, `ms`, `images` | Its result |
 | `compaction` | `trigger`, `summary`, `keepFromSeq`, `promptSeq` | After it the model sees the summary and the messages from `keepFromSeq` on |
 | `queued_sent` | `text` | A message sent during a turn joined the conversation |
+| `review_started` | `id`, `text` | A review began (`id` is the run id its `subagent` progress events carry, `text` what it checks the work against); live only |
 | `usage` | `prompt`, `cached`, `output`, `reasoning`, `finish`, `ms`, `cacheWrite`, `firstTokenMs`, `timings`, `purpose`, `model` | One model call; live only |
 | `limit`, `error`, `subagent`, `notice` | | A run limit hit, a problem, a sub-agent's progress, something to show; live only |
 | `done` | `finish`, `exit`, `totals` | The turn ended; live only |
@@ -360,6 +361,7 @@ after the command name, so a title needs no quotes. After `--` everything is tex
 | `clear` | Delete all messages, keeping the id and title |
 | `continue` | Carry on a turn that stopped, without a message |
 | `compact` | Compact the context now |
+| `review <text>` | Have a reviewer check the session's work against the text (see below) |
 | `agent <name>`, `model <provider/key>`, `effort <level>` | Switch agent, model or reasoning level, as `kc agent` and the others do |
 | `mcp connect|reconnect|disconnect <server>` | Connect or disconnect an MCP server for this session only |
 | `<skill> [text]` | The agent's skill of that name, then the text, as one message |
@@ -371,14 +373,28 @@ While a turn runs only `title`, `cd` without a folder and a skill work (a skill 
 The others are refused and change nothing: wait for the turn with `kc wait`, or stop it with `kc cancel`, and try
 again. A command that reaches a window while a dialog is open (a prompt, a picker, a confirmation) is refused too.
 
-`compact`, `continue` and a skill reply once the run has started; `kc wait` gives the outcome. A compaction finishes
-as `compacted`, or as `nothing` when there was nothing to summarize. With `--wait` the command waits for the run itself,
+`compact`, `continue`, `review` and a skill reply once the run has started; `kc wait` gives the outcome. A compaction
+finishes as `compacted`, or as `nothing` when there was nothing to summarize. With `--wait` the command waits for the run itself,
 as `kc send --wait` does (`--timeout` and `--quiet` apply), and with `--events` it prints the run's events as JSON
 lines until its `done`, as `kc send --events` does. Both are for these commands only: on any other built-in command they are a usage
 error (exit 2), and a name that is no skill of the agent is refused (exit 1); nothing is done.
 Without `--json` the result text is printed. With it the output has the session's `status`, the `result` text and,
 for `undo`, `undone` with the `prompt` that was taken back and the `changedFiles` of its turn. A refused command
 exits with 1.
+
+`review <text>` is `/review` of the window: an in-process reviewer, on the session's current model and effort, judges
+whether the text holds for the work in the session. The text is required. It is refused while a turn runs. The reviewer
+has the session's agent, tools and permission rules, without `write` and `edit`, and its instructions tell it to
+change nothing by any route (the shell and MCP tools stay, as checking needs them); nobody can be asked, so a permission
+its rules would ask about is declined. The run finishes as the reviewer's verdict: `complete`, `incomplete` or
+`impossible` (exit code 0), or `no answer` (exit code 1) when the model stopped without answering even when asked once
+more, or the review hit a limit or failed; a cancelled review finishes as `cancelled`. The answer goes into the session's
+conversation as one synthetic user message (`source` `review`): `Review of "<text>": <verdict>: <reason>` (for `no answer`:
+that the model failed to answer, and why), so the next prompt the model sees it; a cancelled review adds nothing. It is
+the `user` event that `--events` (or `kc events`) carries, after a `review_started` event and the `subagent` progress
+events of the run, just before the `done`; `--wait` prints no answer text for a review, since the session's own last
+answer is not the review's. The reviewer's own messages are stored with the session as a sub-agent run, so `kc export`
+includes them.
 
 `kc command` is refused from a process a tool started, as `kc answer`, `kc agent`, `kc model` and `kc effort` are, so
 a model cannot change its own session through its shell tool.

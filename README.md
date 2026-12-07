@@ -116,10 +116,43 @@ Type a prompt and press Enter. Typing `/` lists the commands; the ones you will 
 | `/mcp` | Manage MCP servers: connect, disconnect, enable or disable tools, add, remove |
 | `/compact`, `/clear`, `/undo` | Shrink, empty or step back the session |
 | `/continue` | Carry on a turn that stopped (a dropped connection, a crash) without typing "continue" |
+| `/review <text>` | Have a reviewer check whether the work in the session meets the text, and show its verdict and reason (see [Reviewing the work](#reviewing-the-work)) |
 | `/cd` | Change the session's working folder |
 | `/exit`, `/quit` | Quit |
 
 Esc pressed twice stops the running turn.
+
+### Reviewing the work
+
+`/review <text>` starts a reviewer inside kc, like a sub-agent, that judges whether `<text>` holds for the work in the
+session, for example `/review the login bug is fixed and the tests pass`. It runs between turns (it is refused while a
+turn runs) and ends with one of four outcomes:
+
+| Outcome | Means |
+|---|---|
+| `complete` | The text holds for the work |
+| `incomplete` | It does not, or the reviewer could not show that it does |
+| `impossible` | The agent and tools at hand have no way to do or to check what the text asks for |
+| `no answer` | The model stopped without answering, even when asked once more (or the review hit a limit or failed); kc shows why and the last thing it wrote |
+
+The reviewer is the session's agent with its tools and permission rules, on the session's current model and effort, so
+to review with another model, switch with `/model` and then run `/review`. It starts with an empty context and its own
+instructions, and can read what the agent did in the session. It cannot write or edit files (those two tools are left
+out), and its instructions tell it to change nothing by any route; the shell and MCP tools stay, because checking the
+work needs them (running the tests, opening a page). Nobody can be asked: a permission its rules would ask about is
+declined.
+
+The window shows a review as a block like a sub-agent call: its text and a running step count, then the verdict, with the
+reason when the block is expanded (the same block is drawn when the session is resumed). The answer is also added to the
+session's conversation as a note (`Review of "<text>": <verdict>: <reason>`, with the reason of a `no answer`), so the next
+prompt you send is answered with it in view; a review you cancel adds nothing, and `/undo` takes the note back with its
+turn. The reviewer's own messages are stored with the session (`/export` includes them).
+
+An agent can review its own work too: add `"review": "allow"` to the `tools` of its agent file (the default agents do not
+have it) and it gets a `review` tool that takes the text to check, usually the user's request, and returns the verdict and
+reason as the tool result. The reviewer is the same one, and its steps count toward the run's limits. The call is a block
+in the window like a sub-agent call, and no note is added to the conversation, since the tool result already holds the
+answer. See [Tools and permissions](docs/agent-files.md#tools-and-permissions).
 
 ## From the command line
 

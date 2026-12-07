@@ -23,7 +23,7 @@ public sealed class SessionController(AgentSession session) : IDisposable
         }
     }
 
-    /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="ContinueRun"/> and <see cref="CompactNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
+    /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="ContinueRun"/>, <see cref="CompactNow"/> and <see cref="ReviewNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
     public void Execute(SessionCommand command)
     {
         switch (command)
@@ -38,6 +38,9 @@ public sealed class SessionController(AgentSession session) : IDisposable
                 return;
             case CompactNow:
                 Start(Session.CompactRunAsync);
+                return;
+            case ReviewNow review:
+                Start(token => Session.ReviewRunAsync(review.Text, token));
                 return;
             case CancelRun:
                 _run?.Cancel();

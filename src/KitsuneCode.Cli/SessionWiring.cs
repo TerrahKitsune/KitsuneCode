@@ -55,6 +55,15 @@ internal static class SessionWiring
                 builtIn.Add(new SkillTool(profile.Skills));
             }
 
+            // A reviewer changes nothing, so it gets no file-changing tools; it keeps the shell
+            // and MCP tools because checking the work needs them.
+            if (session.IsReview)
+            {
+                builtIn.RemoveAll(t => t is WriteTool or EditTool);
+                builtIn.Add(new ReviewReadTool(session));
+                builtIn.Add(new ReviewAnswerTool(session));
+            }
+
             (int? Context, bool? Vision, IReadOnlyList<string>? Levels) Detected(string name) => name == session.Model.Name
                 ? (session.ContextWindow, session.VisionSource is "server" or "Anthropic" ? session.Vision : null, session.ServerReasoningLevels)
                 : (null, null, null);
@@ -65,10 +74,11 @@ internal static class SessionWiring
                 builtIn.AddRange(SessionTools.Create(children, profile.Config, prompt, session.Permissions, services.Config, session.Model.Name, () => session.ReasoningEffort, Detected));
             }
 
-            // Neither a sub-agent nor a child session is given the subagent tool.
+            // Neither a sub-agent (a reviewer is one) nor a child session is given the subagent and review tools.
             if (!session.IsSubAgent && session.ParentSessionId is null)
             {
                 builtIn.Add(new SubAgentTool(session, services.Config, Detected));
+                builtIn.Add(new ReviewTool(session));
             }
 
             return new GatedToolBox(

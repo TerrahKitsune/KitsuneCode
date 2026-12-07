@@ -12,7 +12,7 @@ namespace KitsuneCode.Core.Agent;
 /// <param name="session">The session the commands act on.</param>
 /// <param name="running">Whether a turn is running.</param>
 /// <param name="send">Delivers a user message (steering a running turn, else starting one); returns <see cref="ControlTarget.Queued"/> or <see cref="ControlTarget.Started"/>.</param>
-/// <param name="startRun">Starts the run of <see cref="CompactNow"/> or <see cref="ContinueRun"/> on the front end's turn owner; null for a front end that can't.</param>
+/// <param name="startRun">Starts the run of <see cref="CompactNow"/>, <see cref="ContinueRun"/> or <see cref="ReviewNow"/> on the front end's turn owner; null for a front end that can't.</param>
 public sealed class ConsoleCommands(
     AgentSession session,
     Func<bool> running,
@@ -20,6 +20,23 @@ public sealed class ConsoleCommands(
     Action<SessionCommand>? startRun)
 {
     public const string RunInProgress = "A run is in progress; wait for it (kc wait) or stop it (kc cancel), then try again.";
+
+    private static readonly HashSet<string> BuiltInNames =
+    [
+        "title",
+        "undo",
+        "continue",
+        "clear",
+        "compact",
+        "cd",
+        "agent",
+        "model",
+        "effort",
+        "mcp",
+        "review",
+    ];
+
+    private static readonly HashSet<string> RunStartingNames = ["compact", "continue", "review"];
 
     /// <summary>The model in use and whether it sees images, with where that answer came from (config, server, Anthropic or default).</summary>
     public static string ModelSummary(AgentSession session)
@@ -32,10 +49,10 @@ public sealed class ConsoleCommands(
     public static string Canonical(string name) => name.Trim().TrimStart('/').ToLowerInvariant();
 
     /// <summary>Whether <paramref name="name"/> is one of the built-in commands rather than a skill.</summary>
-    public static bool IsBuiltIn(string name) => Canonical(name) is "title" or "undo" or "continue" or "clear" or "compact" or "cd" or "agent" or "model" or "effort" or "mcp";
+    public static bool IsBuiltIn(string name) => BuiltInNames.Contains(Canonical(name));
 
-    /// <summary>Whether a built-in command starts a run (<c>compact</c>, <c>continue</c>); a skill does too, which only the session knows.</summary>
-    public static bool StartsRun(string name) => Canonical(name) is "compact" or "continue";
+    /// <summary>Whether a built-in command starts a run (<c>compact</c>, <c>continue</c>, <c>review</c>); a skill does too, which only the session knows.</summary>
+    public static bool StartsRun(string name) => RunStartingNames.Contains(Canonical(name));
 
     /// <summary>
     /// Runs a command by name: a built-in one, else the agent's skill of that name. A refusal (an unknown name, a missing argument, a turn in
@@ -56,6 +73,8 @@ public sealed class ConsoleCommands(
                 return Clear();
             case "compact":
                 return Compact();
+            case "review":
+                return Review(Required("review", argument, "the text to check"));
             case "cd":
                 return ChangeFolder(argument);
             case "agent":
@@ -149,6 +168,19 @@ public sealed class ConsoleCommands(
         RefuseWhileRunning();
         StartRun(new CompactNow());
         return Report("compact", string.Empty, new CommandResult("Compacting the session. kc wait gives the outcome.", Delivery: ControlTarget.Started));
+    }
+
+    /// <summary>Starts a review of the session's work against <paramref name="text"/>; the answer is added to the session when the run ends.</summary>
+    public CommandResult Review(string text)
+    {
+        text = Required("review", text.Trim(), "the text to check");
+        RefuseWhileRunning();
+        RequireFolder();
+        StartRun(new ReviewNow(text));
+        var result = new CommandResult(
+            "Reviewing the session's work. kc wait gives the outcome; the answer is added to the session.",
+            Delivery: ControlTarget.Started);
+        return Report("review", text, result);
     }
 
     public CommandResult Continue()

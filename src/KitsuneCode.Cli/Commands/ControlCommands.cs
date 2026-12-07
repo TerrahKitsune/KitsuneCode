@@ -586,7 +586,7 @@ internal static class ControlCommands
         string argument = string.Join(' ', parsed.Positionals.Skip(2));
         if ((parsed.Wait || parsed.Events) && ConsoleCommands.IsBuiltIn(name) && !ConsoleCommands.StartsRun(name))
         {
-            throw new UsageException($"--wait and --events apply to the commands that start a run (compact, continue, a skill), not to {name}.");
+            throw new UsageException($"--wait and --events apply to the commands that start a run (compact, continue, review, a skill), not to {name}.");
         }
 
         if (parsed.Events)

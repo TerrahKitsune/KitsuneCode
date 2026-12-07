@@ -195,7 +195,7 @@ internal sealed class InteractiveRun : IDisposable
         }
     }
 
-    /// <summary>Starts the run of <c>compact</c> or <c>continue</c> as a turn of this run, under its lock.</summary>
+    /// <summary>Starts the run of <c>compact</c>, <c>continue</c> or <c>review</c> as a turn of this run, under its lock.</summary>
     private void StartRun(SessionCommand command)
     {
         lock (_gate)
@@ -217,6 +217,9 @@ internal sealed class InteractiveRun : IDisposable
                     break;
                 case ContinueRun:
                     StartTurn(token => _session.ContinueAsync(token, _limits));
+                    break;
+                case ReviewNow review:
+                    StartTurn(token => _session.ReviewRunAsync(review.Text, token));
                     break;
                 default:
                     throw new SessionException($"This session does not start {command.GetType().Name} from a command.");

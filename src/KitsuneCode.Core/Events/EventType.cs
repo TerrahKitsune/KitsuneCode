@@ -16,6 +16,7 @@ public enum EventType
     Error,
     Subagent,
     Notice,
+    ReviewStarted,
     Done,
     Command,
     State,

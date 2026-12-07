@@ -5,6 +5,7 @@ using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.BuiltIn;
 using KitsuneCode.Tests.Agent;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
@@ -587,6 +588,48 @@ public class ChatWindowTests
 
             await Type(app, "/continue");
             await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("Nothing to continue")), "the refusal");
+        });
+    }
+
+    [Fact]
+    public void Review_runs_a_reviewer_and_shows_its_verdict_and_reason()
+    {
+        using var h = new SessionHarness();
+        h.ToolBoxFactory = (_, session) => new ToolBox(session.IsReview ? [new ReviewAnswerTool(session)] : []);
+        h.Provider.Text("built it").ToolCall("review_answer", """{"verdict":"complete","reason":"the tests pass"}""");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "build X");
+            await Until(app, () => window.State == "Ready" && Answers(window) == 1, "the answer");
+
+            await Type(app, "/review X works");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Title == "review  X works" && b.Status == "complete"), "the verdict");
+            await Until(app, () => window.State == "Ready", "the review to end");
+            var block = window.Transcript.Blocks.Single(b => b.Title == "review  X works");
+            Assert.Equal("X works\n── result ──\nthe tests pass", block.Body.ToString());
+            Assert.Equal(1, Answers(window));
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Kind is BlockKind.Notice && b.Body.ToString().Contains("Review"));
+        });
+    }
+
+    [Fact]
+    public void Review_waits_for_its_text_in_the_input_and_is_refused_while_a_run_is_going()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Hang();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/rev", enter: false);
+            await OnUi(app, () => app.InjectKey(Key.Enter));
+            await Until(app, () => window.Input.Text == "/review ", "/review to be filled in");
+            Assert.DoesNotContain(window.Transcript.Blocks, b => b.Body.ToString().Contains("needs an argument"));
+            await OnUi(app, () => window.Input.Text = string.Empty);
+
+            await Type(app, "go");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the run to start streaming");
+            await Type(app, "/review X works");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("A run is in progress")), "the refusal");
+            Assert.Equal("/review X works", await Read(app, () => window.Input.Text));
         });
     }
 

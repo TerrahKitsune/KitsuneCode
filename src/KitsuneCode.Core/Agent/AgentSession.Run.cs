@@ -211,6 +211,13 @@ public sealed partial class AgentSession
                 {
                     stopContinues = 0;
                     await RunToolsAsync(reply, totals, effective.MaxToolCalls, token);
+                    if (ReviewAnswered)
+                    {
+                        // The answer ends a review: no model call follows it.
+                        finish = "stop";
+                        break;
+                    }
+
                     continue;
                 }
                 if (HasQueued)

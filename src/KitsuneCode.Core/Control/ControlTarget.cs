@@ -18,7 +18,7 @@ namespace KitsuneCode.Core.Control;
 /// <param name="command">Carries a console command out on the front end (name, argument); null calls <see cref="ConsoleCommands"/> directly, which a front end with nothing to redraw does.</param>
 /// <param name="end">What ends the session, for a front end that stays alive between turns.</param>
 /// <param name="exitsOnCancel">True when cancelling the run ends the process.</param>
-/// <param name="startRun">Starts the run of <see cref="CompactNow"/> or <see cref="ContinueRun"/> on the front end's own turn owner; used by the direct call of <paramref name="command"/>.</param>
+/// <param name="startRun">Starts the run of <see cref="CompactNow"/>, <see cref="ContinueRun"/> or <see cref="ReviewNow"/> on the front end's own turn owner; used by the direct call of <paramref name="command"/>.</param>
 /// <param name="sendWithImages">Delivers a user message with images attached, as <paramref name="send"/> delivers one without; null for a front end that can't.</param>
 public sealed class ControlTarget(
     AgentSession session,

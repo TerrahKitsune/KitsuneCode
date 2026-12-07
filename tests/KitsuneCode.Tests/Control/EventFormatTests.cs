@@ -204,6 +204,7 @@ public class EventFormatTests
             new RunError("bad", false),
             new SubAgentProgress("c1", 1, 1, false),
             new Notice("n"),
+            new ReviewStarted("review_1", "the tests pass"),
             new RunDone("stop", 0, new RunTotals(1, 0, 1, 0, 1, null, 5)),
             new CommandRan("undo", string.Empty, "Undid the last turn.", 2),
             new StateChanged(new SessionStatus("ses_1", "C:/work", "title", "build", "llama/local", null, true, 1, "idle", 0, null, 0, 0, null, 0, DateTimeOffset.UtcNow)),

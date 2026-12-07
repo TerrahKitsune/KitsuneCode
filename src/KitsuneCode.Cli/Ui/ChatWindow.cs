@@ -31,7 +31,7 @@ internal sealed partial class ChatWindow : Window
     private static readonly Terminal.Gui.Drawing.Attribute OfflineInk = new(new Color(255, 110, 110), Color.Black);
 
     /// <summary>Commands that can't run without an argument: Enter on them fills in the name and waits for the rest.</summary>
-    private static readonly string[] NeedsArgument = ["/title"];
+    private static readonly string[] NeedsArgument = ["/title", "/review"];
 
     private readonly IApplication _app;
     private readonly SessionHost _host;

@@ -29,6 +29,7 @@ internal sealed partial class ChatWindow
         new("/resume", "switch to a session: /resume [id]; alone, the last used one in this folder"),
         new("/title", "rename the session: /title <text>"),
         new("/compact", "compact now"),
+        new("/review", "have a reviewer check the work against a text: /review <text>"),
         new("/export", "export this session: /export [file]"),
         new("/expand", "expand all blocks"),
         new("/collapse", "collapse all blocks"),
@@ -101,7 +102,7 @@ internal sealed partial class ChatWindow
     /// <summary>The console commands as a slash command in the input box runs them.</summary>
     private ConsoleCommands TypedTable() => TableFor(_host.Session!, typed: true);
 
-    /// <summary>Starts the run of <c>compact</c> or <c>continue</c> on this window's turn owner and shows that it works.</summary>
+    /// <summary>Starts the run of <c>compact</c>, <c>continue</c> or <c>review</c> on this window's turn owner and shows that it works.</summary>
     private void StartRun(SessionCommand command)
     {
         var controller = _host.Controller!;
@@ -117,6 +118,11 @@ internal sealed partial class ChatWindow
                 SetWorking(true, "Working…");
                 Watch(controller.CurrentRun!);
                 break;
+            case ReviewNow:
+                SetWorking(true, "Reviewing…");
+                controller.Execute(command);
+                Watch(controller.CurrentRun!);
+                break;
             default:
                 throw new SessionException($"The window does not start {command.GetType().Name} from a command.");
         }
@@ -130,7 +136,7 @@ internal sealed partial class ChatWindow
             case "clear":
                 ShowSession();
                 break;
-            case "compact" or "continue":
+            case "compact" or "continue" or "review":
                 break;
             case "cd":
                 Notice(result.Text);
@@ -223,6 +229,9 @@ internal sealed partial class ChatWindow
                 case "/compact":
                     Compact();
                     break;
+                case "/review" when arg.Length > 0:
+                    Review(arg);
+                    break;
                 case "/export":
                     Export(arg);
                     break;
@@ -241,7 +250,7 @@ internal sealed partial class ChatWindow
                 case "/exit" or "/quit":
                     Exit();
                     break;
-                case "/title":
+                case "/title" or "/review":
                     Notice($"{name} needs an argument: {Commands.Single(c => c.Name == name).Help}");
                     break;
                 default:
@@ -844,6 +853,24 @@ internal sealed partial class ChatWindow
         }
 
         Present("compact", TypedTable().Compact());
+    }
+
+    private void Review(string text)
+    {
+        if (RefuseWhileRunning())
+        {
+            return;
+        }
+
+        var session = _host.Session!;
+        if (session.FolderMissing)
+        {
+            _refused = true;
+            OfferMove(session);
+            return;
+        }
+
+        Present("review", TypedTable().Review(text));
     }
 
     private void Export(string file)
