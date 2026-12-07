@@ -8,6 +8,8 @@ namespace KitsuneCode.Tests.Agent;
 [Collection("ui")]
 public class SessionLockTests
 {
+    private static readonly TimeSpan ChildStartTimeout = TimeSpan.FromSeconds(120);
+
     [Fact]
     public void A_lock_is_held_until_it_is_disposed_and_probing_never_keeps_it()
     {
@@ -205,12 +207,26 @@ public class SessionLockTests
 
         start.CreateNoWindow = true;
         var child = Process.Start(start)!;
-        for (int i = 0; i < 600 && !SessionLock.IsHeld(lockDir); i++)
+        var waited = Stopwatch.StartNew();
+        while (!SessionLock.IsHeld(lockDir) && !child.HasExited && waited.Elapsed < ChildStartTimeout)
         {
             Thread.Sleep(50); // a PowerShell child can take a while to start on a busy machine
         }
 
-        Assert.True(SessionLock.IsHeld(lockDir), "the child never took the lock");
-        return child;
+        if (SessionLock.IsHeld(lockDir))
+        {
+            return child;
+        }
+
+        string outcome = child.HasExited
+            ? $"exited with code {child.ExitCode}"
+            : $"was still starting after {waited.Elapsed.TotalSeconds:F0} s";
+        if (!child.HasExited)
+        {
+            child.Kill(entireProcessTree: true);
+        }
+
+        child.Dispose();
+        throw new Xunit.Sdk.XunitException($"the child never took the lock: it {outcome}");
     }
 }
