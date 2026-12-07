@@ -237,6 +237,10 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
         if (tool == ReviewTool.ToolName)
         {
             detail = FirstText(input, "description") ?? FirstText(input, "text");
+            if (FirstText(input, "description") is { } described)
+            {
+                detail = tasks.GetArrayLength() == 1 ? described : $"{tasks.GetArrayLength()} tasks: {described}";
+            }
         }
 
         return detail is null ? tool : $"{tool}  {OneLine(detail)}";

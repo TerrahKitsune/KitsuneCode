@@ -53,6 +53,7 @@ public sealed class SubAgentTool : ITool
           "type": "object",
           "properties": {
             "tasks": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "One prompt per sub-agent: the task, with everything it needs to know and what its answer should contain" },
+            "description": { "type": "string", "description": "A few words saying what these tasks do, for the call's title. The sub-agents do not see it" },
             "model": { "type": "string", "description": "The sub-agents' model, one of those listed. Leave it out unless the user asked for a specific model: the default is your own" },
             "effort": { "type": "string", "description": "The sub-agents' reasoning effort, one of the model's efforts. Leave it out unless the user asked for one: the default is your current effort, on your own model" }
           },

@@ -18,4 +18,15 @@ public class ToolTitleTests
     {
         Assert.Equal(title, TranscriptBuilder.ToolTitle(tool, JsonDocument.Parse(input).RootElement));
     }
+
+    [Theory]
+    [InlineData("""{"tasks":["find the callers of Foo"]}""", "subagent  find the callers of Foo")]
+    [InlineData("""{"tasks":["find the callers of Foo"],"description":"callers of Foo"}""", "subagent  callers of Foo")]
+    [InlineData("""{"tasks":["a","b"]}""", "subagent  2 tasks: a")]
+    [InlineData("""{"tasks":["a","b"],"description":"two searches"}""", "subagent  2 tasks: two searches")]
+    [InlineData("""{"tasks":["a","b"],"description":" "}""", "subagent  2 tasks: a")]
+    public void A_subagent_block_is_headed_by_its_description_when_it_has_one_else_by_its_first_task(string input, string title)
+    {
+        Assert.Equal(title, TranscriptBuilder.ToolTitle("subagent", JsonDocument.Parse(input).RootElement));
+    }
 }
