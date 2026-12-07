@@ -169,7 +169,7 @@ internal sealed partial class ChatWindow : Window
         };
         _transcript.Copied = text =>
         {
-            bool ok = _app.Clipboard is { } clipboard && clipboard.TrySetClipboardData(text);
+            bool ok = CopyToClipboard(text);
             ShowBriefly(ok ? $"Copied {text.Length} chars" : "Copy failed");
         };
         _input.SetFocus();
@@ -188,6 +188,20 @@ internal sealed partial class ChatWindow : Window
 
     /// <summary>The balance part of the status bar, and whether it is red (not enough for calls). For tests.</summary>
     public (string Text, bool Red) ShownBalance => (_balance.Text, _balance.GetScheme() == _offlineScheme);
+
+    // ---- clipboard
+
+    /// <summary>Puts text on the clipboard; over SSH on the clipboard of the terminal the person is using.</summary>
+    public bool CopyToClipboard(string text)
+    {
+        if (RemoteClipboard.IsRemoteSession() && _app.Driver is { } driver)
+        {
+            driver.WriteRaw(RemoteClipboard.Osc52(text));
+            return true;
+        }
+
+        return _app.Clipboard is { } clipboard && clipboard.TrySetClipboardData(text);
+    }
 
     // ---- session
 

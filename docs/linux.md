@@ -8,6 +8,10 @@
 - **Paths:** any path starting with `/` is absolute and paths are case-sensitive. The Git Bash `/c/…` mapping and
   drive letters are Windows-only. `externalPaths` follows the same rules.
 - **Image paste:** pasting an image from the clipboard is Windows-only; attach images with `@path` or by dropping the files on the terminal instead.
+- **Copying over SSH:** in an SSH session, selecting text and `/copy` send the text to your own terminal's clipboard
+  with the OSC 52 escape sequence, since the remote machine's clipboard is not the one you see. Windows Terminal,
+  iTerm2, kitty and WezTerm accept it; PuTTY needs "Allow remote to set clipboard"; inside tmux set
+  `set -g set-clipboard on`. The conhost window of a plain `powershell.exe` ignores it: run `ssh` in Windows Terminal.
 - **Child processes:** Windows ends everything `kc` started with a job object. On Linux `kc` finds its children
   through `/proc` and kills their process trees when it exits, on SIGTERM and on SIGHUP (what an SSH disconnect
   sends). A timeout or cancel kills the command's tree.

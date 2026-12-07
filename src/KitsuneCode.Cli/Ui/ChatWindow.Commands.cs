@@ -885,7 +885,7 @@ internal sealed partial class ChatWindow
     private void CopyLastAnswer()
     {
         var last = _host.Session!.LastAnswer();
-        bool ok = last is not null && _app.Clipboard?.TrySetClipboardData(last) == true;
+        bool ok = last is not null && CopyToClipboard(last);
         Notice(ok ? "Copied the last answer." : "Nothing to copy.");
     }
 
