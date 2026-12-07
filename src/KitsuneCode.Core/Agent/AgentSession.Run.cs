@@ -36,13 +36,13 @@ public sealed partial class AgentSession
     /// Runs one turn: the prompt, then model calls and tool calls until the model stops, a limit is hit, the run is
     /// cancelled or the provider fails. <paramref name="limits"/> overrides the agent's own limits field by field.
     /// </summary>
-    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null, IReadOnlyList<ToolImage>? images = null)
+    public async Task<RunResult> RunAsync(string prompt, CancellationToken cancellationToken, bool synthetic = false, RunLimits? limits = null, IReadOnlyList<ToolImage>? images = null, string? source = null)
     {
         _runInProgress = true;
         SetWorking(true);
         try
         {
-            return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, images, null);
+            return await RunCoreAsync(prompt, cancellationToken, synthetic, limits, images, null, source);
         }
         finally
         {
@@ -78,7 +78,7 @@ public sealed partial class AgentSession
     }
 
     /// <summary>A null <paramref name="prompt"/> continues the history as it is (<see cref="ContinueAsync(CancellationToken)"/>).</summary>
-    private async Task<RunResult> RunCoreAsync(string? prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images, Totals? parentTotals)
+    private async Task<RunResult> RunCoreAsync(string? prompt, CancellationToken cancellationToken, bool synthetic, RunLimits? limits, IReadOnlyList<ToolImage>? images, Totals? parentTotals, string? source = null)
     {
         await LoadedModelLookup;
         if (IsSingle)
@@ -111,7 +111,7 @@ public sealed partial class AgentSession
         {
             Log.Write($"{ModelConfig.Provider} is offline; nothing was sent");
             _sink.Emit(new RunError(OfflineMessage(), false));
-            return Done("error", ExitCode.Failure);
+            return Done("error", ExitCode.Failure, ProviderErrorKind.Connection);
         }
         if (_toolsBuiltFor != Model.Name)
         {
@@ -148,7 +148,7 @@ public sealed partial class AgentSession
 
             if (prompt is not null)
             {
-                AddUserMessage(prompt, synthetic, images);
+                AddUserMessage(prompt, synthetic, images, source);
                 promptStored = true;
             }
             while (true)
@@ -228,7 +228,7 @@ public sealed partial class AgentSession
                 }
                 if (await StopHookAsync(reply, stopContinues > 0, token) is not { } next)
                 {
-                    if (_queue.CloseIfEmpty())
+                    if (CloseQueueIfEmpty())
                     {
                         break;
                     }
@@ -273,7 +273,7 @@ public sealed partial class AgentSession
         {
             Log.Write($"provider error ({e.Kind})", e);
             _sink.Emit(new RunError(e.Message, false));
-            return Done("error", ExitCode.Failure);
+            return Done("error", ExitCode.Failure, e.Kind);
         }
         catch (Exception e)
         {
@@ -289,10 +289,14 @@ public sealed partial class AgentSession
             return Done("limit", ExitCode.Limit);
         }
 
-        RunResult Done(string reason, int exit)
+        RunResult Done(string reason, int exit, ProviderErrorKind? errorKind = null)
         {
             ReportProgress(totals, done: true);
-            _queue.Close();
+            if (!_goalLoopActive)
+            {
+                _queue.Close();
+            }
+
             if (prompt is not null && !promptStored && !synthetic)
             {
                 _unstoredPrompt = prompt;
@@ -303,8 +307,8 @@ public sealed partial class AgentSession
                 _dropQueuedAtNextRun = true;
             }
 
-            var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds));
-            _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
+            var result = new RunResult(reason, exit, totals.ToEvent(watch.ElapsedMilliseconds), errorKind);
+            EmitDone(result);
             return result;
         }
     }

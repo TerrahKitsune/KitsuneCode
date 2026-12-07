@@ -16,14 +16,14 @@ public sealed class SqliteSessionStore : ISessionStore
         s.id, s.folder, s.title, s.created_at, s.last_used_at, s.last_agent, s.last_model, s.effort, s.live_pid,
         (SELECT count(*) FROM messages m WHERE m.session_id = s.id AND m.subagent_id IS NULL),
         0,
-        s.started, s.parent_id
+        s.started, s.parent_id, s.goal
         """;
 
     private const string SessionColumnsWithSize = $"""
         s.id, s.folder, s.title, s.created_at, s.last_used_at, s.last_agent, s.last_model, s.effort, s.live_pid,
         (SELECT count(*) FROM messages m WHERE m.session_id = s.id AND m.subagent_id IS NULL),
         {TextSize},
-        s.started, s.parent_id
+        s.started, s.parent_id, s.goal
         """;
 
     /// <summary>A session in which no message was ever sent is never listed (it is removed when closed, and once by migration 003); /clear keeps a session started.</summary>
@@ -58,8 +58,8 @@ public sealed class SqliteSessionStore : ISessionStore
         {
             Exec(
                 """
-                INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at, last_agent, last_model, effort, live_pid, parent_id)
-                VALUES ($id, $folder, $key, $title, $created, $used, $agent, $model, $effort, $pid, $parent)
+                INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at, last_agent, last_model, effort, live_pid, parent_id, goal)
+                VALUES ($id, $folder, $key, $title, $created, $used, $agent, $model, $effort, $pid, $parent, $goal)
                 """,
                 SessionParameters(session));
         }
@@ -72,7 +72,7 @@ public sealed class SqliteSessionStore : ISessionStore
             Exec(
                 """
                 UPDATE sessions SET folder = $folder, folder_key = $key, title = $title, last_used_at = max(last_used_at, $used),
-                    last_agent = $agent, last_model = $model, effort = $effort, live_pid = $pid, parent_id = $parent
+                    last_agent = $agent, last_model = $model, effort = $effort, live_pid = $pid, parent_id = $parent, goal = $goal
                 WHERE id = $id
                 """,
                 SessionParameters(session));
@@ -484,6 +484,7 @@ public sealed class SqliteSessionStore : ISessionStore
         ("$effort", s.ReasoningEffort),
         ("$pid", s.LivePid),
         ("$parent", s.ParentId),
+        ("$goal", s.Goal),
     ];
 
     private static SessionInfo ReadSession(SqliteDataReader r) => new()
@@ -501,6 +502,7 @@ public sealed class SqliteSessionStore : ISessionStore
         Size = r.GetInt64(10),
         Started = r.GetInt32(11) != 0,
         ParentId = Str(r, 12),
+        Goal = Str(r, 13),
     };
 
     private static (string, object?)[] MessageParameters(Message m) =>

@@ -117,10 +117,41 @@ Type a prompt and press Enter. Typing `/` lists the commands; the ones you will 
 | `/compact`, `/clear`, `/undo` | Shrink, empty or step back the session |
 | `/continue` | Carry on a turn that stopped (a dropped connection, a crash) without typing "continue" |
 | `/review <text>` | Have a reviewer check whether the work in the session meets the text, and show its verdict and reason (see [Reviewing the work](#reviewing-the-work)) |
+| `/goal <text>` | Work until a reviewer says the text holds, over as many turns as it takes (see [Working towards a goal](#working-towards-a-goal)); `/goal` alone removes the goal |
 | `/cd` | Change the session's working folder |
 | `/exit`, `/quit` | Quit |
 
 Esc pressed twice stops the running turn.
+
+### Working towards a goal
+
+`/goal <text>` makes the session work until the reviewer of `/review` says `<text>` holds. The text is the first prompt. When a
+turn ends, a reviewer checks the work against the text. On `incomplete` kc starts another turn with a message that carries
+the goal and the reviewer's reason (a user message with source `goal`, so it survives a compaction or a restart), and so on,
+with no cap on the rounds; the run limits still apply inside each turn. Each review is drawn as `/review`'s block. The
+reviewer is the session's own agent, model and effort, as for `/review`; to use another model, switch with `/model` and then
+run `/goal`.
+
+The goal belongs to the session (the title line shows it, and so do `kc status` and `kc sessions`) and is saved with it. It
+ends, and is removed, when:
+
+- the reviewer answers `complete` or `impossible` (kc says "goal complete", or that the reviewer found it impossible);
+- you send `/goal` alone (after the turn that is running, if one is), or `/clear`, which removes the goal with the conversation.
+
+It stops and stays on the session when:
+
+- you press Esc twice;
+- the reviewer gives no answer (kc has already asked it once more), or the first turn after `/goal` ended without any tool
+  call, which means something is wrong (the model believes it is finished): kc says "goal paused" and why;
+- a turn ends at a run limit or with a full context, or the provider refuses it (rate limit, authentication, a bad request):
+  "goal paused".
+
+A prompt or `/continue` on a session with a goal runs a turn again, and the loop goes on from the end of that turn.
+
+A turn or a review that fails on the connection, the server or the stream is not an end: kc waits (1 s, doubling up to 60 s, with no limit on
+the attempts), says "connection lost, retrying in N s" and continues the turn (or runs the review again); Esc Esc stops the wait. `/goal <text>` is
+accepted only between turns and replaces a goal the session already has. Messages you queue while it runs, also during a review, are handled as in
+any turn. A child session (one another session started) has no goal. A goal is set from the window and with `kc command <id> goal`; a plain `kc run` (without `--cli-interactive`) runs one turn of a session that has one and does not review it.
 
 ### Reviewing the work
 

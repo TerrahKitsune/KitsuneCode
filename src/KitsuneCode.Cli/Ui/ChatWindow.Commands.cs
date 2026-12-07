@@ -30,6 +30,7 @@ internal sealed partial class ChatWindow
         new("/title", "rename the session: /title <text>"),
         new("/compact", "compact now"),
         new("/review", "have a reviewer check the work against a text: /review <text>"),
+        new("/goal", "work until a reviewer says a text holds: /goal <text>; alone removes the goal"),
         new("/export", "export this session: /export [file]"),
         new("/expand", "expand all blocks"),
         new("/collapse", "collapse all blocks"),
@@ -102,7 +103,7 @@ internal sealed partial class ChatWindow
     /// <summary>The console commands as a slash command in the input box runs them.</summary>
     private ConsoleCommands TypedTable() => TableFor(_host.Session!, typed: true);
 
-    /// <summary>Starts the run of <c>compact</c>, <c>continue</c> or <c>review</c> on this window's turn owner and shows that it works.</summary>
+    /// <summary>Starts the run of <c>compact</c>, <c>continue</c>, <c>review</c> or <c>goal</c> on this window's turn owner and shows that it works.</summary>
     private void StartRun(SessionCommand command)
     {
         var controller = _host.Controller!;
@@ -123,6 +124,13 @@ internal sealed partial class ChatWindow
                 controller.Execute(command);
                 Watch(controller.CurrentRun!);
                 break;
+            case GoalNow goal:
+                _builder.User(goal.Text);
+                _transcript.Changed();
+                SetWorking(true, "Working…");
+                controller.Execute(command);
+                Watch(controller.CurrentRun!);
+                break;
             default:
                 throw new SessionException($"The window does not start {command.GetType().Name} from a command.");
         }
@@ -137,6 +145,14 @@ internal sealed partial class ChatWindow
                 ShowSession();
                 break;
             case "compact" or "continue" or "review":
+                break;
+            case "goal":
+                if (result.Delivery is null)
+                {
+                    Notice(result.Text);
+                    UpdateInfo();
+                }
+
                 break;
             case "cd":
                 Notice(result.Text);
@@ -232,6 +248,9 @@ internal sealed partial class ChatWindow
                 case "/review" when arg.Length > 0:
                     Review(arg);
                     break;
+                case "/goal":
+                    Goal(arg);
+                    break;
                 case "/export":
                     Export(arg);
                     break;
@@ -281,7 +300,12 @@ internal sealed partial class ChatWindow
             return;
         }
 
+        bool hadGoal = session.Goal is not null;
         Present("clear", TypedTable().Clear());
+        if (hadGoal)
+        {
+            Notice("goal removed");
+        }
     }
 
     private void Undo()
@@ -871,6 +895,27 @@ internal sealed partial class ChatWindow
         }
 
         Present("review", TypedTable().Review(text));
+    }
+
+    private void Goal(string text)
+    {
+        var session = _host.Session!;
+        if (text.Length > 0)
+        {
+            if (RefuseWhileRunning())
+            {
+                return;
+            }
+
+            if (session.FolderMissing)
+            {
+                _refused = true;
+                OfferMove(session);
+                return;
+            }
+        }
+
+        Present("goal", TypedTable().Goal(text));
     }
 
     private void Export(string file)

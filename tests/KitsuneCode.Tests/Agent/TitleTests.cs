@@ -191,7 +191,8 @@ public class TitleTests
             Run("DROP TABLE file_reads");
             Run("DROP INDEX sessions_parent");
             Run("ALTER TABLE sessions DROP COLUMN parent_id");
-            Run("DELETE FROM schema_version WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9)");
+            Run("ALTER TABLE sessions DROP COLUMN goal");
+            Run("DELETE FROM schema_version WHERE version IN (2, 3, 4, 5, 6, 7, 8, 9, 10)");
             string Row(string id, string title) => $"INSERT INTO sessions (id, folder, folder_key, title, created_at, last_used_at) VALUES ('{id}', 'C:\\f', 'c:\\f', '{title}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')";
             Run(Row("empty", string.Empty));
             Run(Row("named", "mine"));

@@ -23,6 +23,11 @@ public sealed partial class AgentSession
     /// </summary>
     public void Clear()
     {
+        if (Goal is not null)
+        {
+            SetGoal(null);
+        }
+
         _services.Store.DeleteMessagesFrom(Id, 0);
         lock (_messagesLock)
         {

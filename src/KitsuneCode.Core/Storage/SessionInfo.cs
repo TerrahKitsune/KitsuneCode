@@ -24,6 +24,9 @@ public sealed class SessionInfo
     /// <summary>The session that started this one as a child with the session tools, or null for a session a person started.</summary>
     public string? ParentId { get; set; }
 
+    /// <summary>The goal the session works towards until a reviewer says it holds (<c>/goal</c>), or null for a regular session.</summary>
+    public string? Goal { get; set; }
+
     /// <summary>The title, or a placeholder for a session without one.</summary>
     public string DisplayTitle => Display(Title);
 

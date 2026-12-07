@@ -30,6 +30,18 @@ public class TurnActivityTests
     }
 
     [Fact]
+    public void A_review_shows_as_reviewing_and_the_next_round_goes_back_to_working()
+    {
+        var activity = new TurnActivity();
+
+        Assert.True(activity.Apply(new ReviewStarted("review_1", "X works")));
+        Assert.Equal("Reviewing…", activity.Text);
+
+        Assert.True(activity.Apply(new UserMessage("Review of \"X works\": incomplete: no", [], true, "review")));
+        Assert.Equal("Working…", activity.Text);
+    }
+
+    [Fact]
     public void Several_tools_at_once_are_counted_and_the_last_one_left_is_named()
     {
         var activity = new TurnActivity();

@@ -46,33 +46,25 @@ public sealed partial class AgentSession
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var totals = new Totals();
-        _runTotals = totals;
-        _runLimits = EffectiveLimits(null);
         SetWorking(true);
         try
         {
-            string id = ReviewIdPrefix + Ids.New();
-            _sink.Emit(new ReviewStarted(id, text));
-            var review = await RunReviewAsync(id, text, cancellationToken);
-            if (cancellationToken.IsCancellationRequested)
+            if (await ReviewAndRecordAsync(text, totals, cancellationToken) is not { } review)
             {
                 return Done("cancelled", ExitCode.Cancelled);
             }
 
-            AddUserMessage(ReviewMessage.Text(text, review), synthetic: true, source: ReviewMessage.Source);
             return Done(review.VerdictName, review.Verdict == ReviewVerdict.NoAnswer ? ExitCode.Failure : ExitCode.Ok);
         }
         finally
         {
-            _runTotals = null;
-            _runLimits = null;
             SetWorking(false);
         }
 
         RunResult Done(string finish, int exit)
         {
             var result = new RunResult(finish, exit, totals.ToEvent(watch.ElapsedMilliseconds));
-            _sink.Emit(new RunDone(result.Finish, result.ExitCode, result.Totals));
+            EmitDone(result);
             return result;
         }
     }
@@ -114,7 +106,7 @@ public sealed partial class AgentSession
                 "cancelled" => "the review was cancelled",
                 _ => observer.Error ?? "the review failed",
             };
-            return new ReviewResult(ReviewVerdict.NoAnswer, why, reviewer.LastAnswer());
+            return new ReviewResult(ReviewVerdict.NoAnswer, why, reviewer.LastAnswer(), result.ErrorKind);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -155,6 +147,48 @@ public sealed partial class AgentSession
 
     private static string ReviewTask(string text) =>
         $"Review whether this holds for the work in the session under review:\n\n{text}";
+
+    /// <summary>
+    /// Reviews the session's work against <paramref name="text"/> and adds the answer to the session as a user message (<see cref="ReviewMessage"/>). Null when the review was cancelled,
+    /// which adds nothing to the conversation. With <paramref name="waitOutFailures"/> (the goal loop) a review that failed on the connection or the server is waited out and run again, as a turn is, and nothing is added for the failed ones.
+    /// </summary>
+    private async Task<ReviewResult?> ReviewAndRecordAsync(string text, Totals totals, CancellationToken cancellationToken, bool waitOutFailures = false)
+    {
+        _runTotals = totals;
+        _runLimits = EffectiveLimits(null);
+        try
+        {
+            string id = ReviewIdPrefix + Ids.New();
+            _sink.Emit(new ReviewStarted(id, text));
+            var backoff = new Backoff();
+            while (true)
+            {
+                var review = await RunReviewAsync(id, text, cancellationToken);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                if (waitOutFailures && review.ErrorKind is { } kind && IsWaitedOut(kind))
+                {
+                    if (!await WaitOutAsync(kind, backoff, cancellationToken))
+                    {
+                        return null;
+                    }
+
+                    continue;
+                }
+
+                AddUserMessage(ReviewMessage.Text(text, review), synthetic: true, source: ReviewMessage.Source);
+                return review;
+            }
+        }
+        finally
+        {
+            _runTotals = null;
+            _runLimits = null;
+        }
+    }
 
     /// <summary>Sets a reviewer up: a sub-agent on the session's own model and effort, with the reviewer's tools and prompt.</summary>
     private void InitReview(AgentSession reviewed)

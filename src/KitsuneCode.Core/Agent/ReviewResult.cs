@@ -1,10 +1,13 @@
+using KitsuneCode.Core.Providers;
+
 namespace KitsuneCode.Core.Agent;
 
 /// <summary>What a review came to.</summary>
 /// <param name="Verdict">The reviewer's answer, or <see cref="ReviewVerdict.NoAnswer"/>.</param>
 /// <param name="Reason">The reviewer's reason; for <see cref="ReviewVerdict.NoAnswer"/>, why there is no answer (it stopped, hit a limit, failed or was cancelled).</param>
 /// <param name="LastText">For <see cref="ReviewVerdict.NoAnswer"/>, the last thing the reviewer wrote, if it wrote anything.</param>
-public sealed record ReviewResult(ReviewVerdict Verdict, string Reason, string? LastText = null)
+/// <param name="ErrorKind">For <see cref="ReviewVerdict.NoAnswer"/>, what failed when the reviewer ended on a provider error; null otherwise.</param>
+public sealed record ReviewResult(ReviewVerdict Verdict, string Reason, string? LastText = null, ProviderErrorKind? ErrorKind = null)
 {
     /// <summary>The verdict as the reviewer's tool and the command's answer name it.</summary>
     public string VerdictName => NameOf(Verdict);

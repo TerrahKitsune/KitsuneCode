@@ -1,3 +1,4 @@
+using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Events;
 
 namespace KitsuneCode.Cli.Ui;
@@ -28,6 +29,8 @@ internal sealed class TurnActivity
             ToolStarted started => Tools(() => _runningTools[started.CallId] = started.Tool),
             ToolFinished finished => Tools(() => _runningTools.Remove(finished.CallId)),
             RunError { Retryable: true } retry => string.Join(' ', retry.Message.Split(' ').Take(2)),
+            ReviewStarted => "Reviewing…",
+            UserMessage { Source: ReviewMessage.Source } => Waiting,
             _ => null,
         };
         if (text is null || text == Text)

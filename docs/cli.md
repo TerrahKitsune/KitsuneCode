@@ -185,7 +185,7 @@ kc status <id> [--json]
 ```
 
 One session's details, such as its agent, model, state and context use. It asks the running `kc` when the session
-is live and reads the store otherwise.
+is live and reads the store otherwise. A session with a goal (see [`kc command`](#kc-command)) shows it, and `--json` has it as `goal`, null for a regular session; so does each entry of `kc sessions --json`.
 
 ## kc read
 
@@ -252,7 +252,7 @@ sub-agent's, `subagentId`, then `eventId` and `ts`.
 | `type` | Fields of its own | Meaning |
 |---|---|---|
 | `session` | `id`, `agent`, `model`, `resumed` | The session; first line of a run and of `kc read` |
-| `user` | `text`, `images`, `synthetic`, `source` | A user message as stored: a prompt, a queued message that joined the turn, or one `kc` wrote itself (`source`: `compaction`, `output limit`, `repeat`, `stop hook`, `working folder`, `review`) |
+| `user` | `text`, `images`, `synthetic`, `source` | A user message as stored: a prompt, a queued message that joined the turn, or one `kc` wrote itself (`source`: `compaction`, `output limit`, `repeat`, `stop hook`, `working folder`, `review`, `goal`) |
 | `reasoning`, `text` | `text` | The model's reasoning or answer. Live it arrives a little at a time, as several events with the same `messageId` whose `text` a client appends: the first piece at once, then what came in during each 100 ms as one event. In `kc read` each part is one event |
 | `tool_start` | `callId`, `tool`, `input` | A tool call begins |
 | `tool_end` | `callId`, `tool`, `status`, `output`, `truncated`, `ms`, `images` | Its result |
@@ -362,6 +362,7 @@ after the command name, so a title needs no quotes. After `--` everything is tex
 | `continue` | Carry on a turn that stopped, without a message |
 | `compact` | Compact the context now |
 | `review <text>` | Have a reviewer check the session's work against the text (see below) |
+| `goal [text]` | Work until a reviewer says the text holds (see below); without text, remove the goal |
 | `agent <name>`, `model <provider/key>`, `effort <level>` | Switch agent, model or reasoning level, as `kc agent` and the others do |
 | `mcp connect|reconnect|disconnect <server>` | Connect or disconnect an MCP server for this session only |
 | `<skill> [text]` | The agent's skill of that name, then the text, as one message |
@@ -369,11 +370,11 @@ after the command name, so a title needs no quotes. After `--` everything is tex
 A built-in command wins over a skill of the same name. Editing the configuration (`/providers`, `/mcp` add and remove,
 enabling MCP tools) is not a console command here.
 
-While a turn runs only `title`, `cd` without a folder and a skill work (a skill steers the turn, as `kc send` does).
+While a turn runs only `title`, `cd` without a folder, `goal` without text and a skill work (a skill steers the turn, as `kc send` does).
 The others are refused and change nothing: wait for the turn with `kc wait`, or stop it with `kc cancel`, and try
 again. A command that reaches a window while a dialog is open (a prompt, a picker, a confirmation) is refused too.
 
-`compact`, `continue`, `review` and a skill reply once the run has started; `kc wait` gives the outcome. A compaction
+`compact`, `continue`, `review`, `goal` with text and a skill reply once the run has started; `kc wait` gives the outcome. A compaction
 finishes as `compacted`, or as `nothing` when there was nothing to summarize. With `--wait` the command waits for the run itself,
 as `kc send --wait` does (`--timeout` and `--quiet` apply), and with `--events` it prints the run's events as JSON
 lines until its `done`, as `kc send --events` does. Both are for these commands only: on any other built-in command they are a usage
@@ -395,6 +396,18 @@ the `user` event that `--events` (or `kc events`) carries, after a `review_start
 events of the run, just before the `done`; `--wait` prints no answer text for a review, since the session's own last
 answer is not the review's. The reviewer's own messages are stored with the session as a sub-agent run, so `kc export`
 includes them.
+
+`goal <text>` is `/goal` of the window (see [Working towards a goal](../README.md#working-towards-a-goal)): it saves the
+text as the session's goal, replacing one, and runs worker turns and reviews until the reviewer answers `complete` or
+`impossible`, as one run. The text is the first prompt. It is refused while a turn runs, and `goal` without text removes
+the goal (printing `goal removed`, or `no goal set`), which also ends a loop that is running after its current turn. A
+prompt (`kc send`) or `continue` on a session with a goal runs the same loop, going on from the end of that turn.
+`kc wait`, `kc events` and `--wait` / `--events` wait for the whole loop, not for each turn or review: the one `done` event
+comes when the loop ends, and its `finish` is `complete` or `impossible` (exit code 0; the goal is gone), `no answer` or
+`paused` (exit code 1; the goal stays), the finish of a turn that cannot go on (`limit` 3, `context` 6, `error` 1), or
+`cancelled`. A turn or a review that fails on the connection or the server does not end the loop: kc waits, with a notice, and
+continues the turn or runs the review again. `kc send` is accepted while the loop runs, also during a review. A child session refuses `goal`. Each round after the first starts with a synthetic user message (`source` `goal`) that carries the goal and
+the reviewer's reason, and each review comes as for `review`. The `done` totals are those of the turns, not of the reviews.
 
 `kc command` is refused from a process a tool started, as `kc answer`, `kc agent`, `kc model` and `kc effort` are, so
 a model cannot change its own session through its shell tool.

@@ -365,7 +365,7 @@ public sealed class ControlServer : IDisposable
         }
 
         var (_, result) = await _target.CommandAsync(name, request["argument"]?.GetValue<string>() ?? string.Empty, _stopping);
-        return new Delivered(result.Delivery ?? ControlTarget.Started, result.Text);
+        return new Delivered(result.Delivery, result.Text);
     }
 
     /// <summary>
@@ -789,5 +789,5 @@ public sealed class ControlServer : IDisposable
         }
     }
 
-    private sealed record Delivered(string Delivery, string? Text = null);
+    private sealed record Delivered(string? Delivery, string? Text = null);
 }

@@ -322,8 +322,13 @@ internal sealed partial class ChatWindow : Window
         return base.OnKeyDown(key);
     }
 
-    /// <summary>The title names the session's folder, so a /cd shows at a glance.</summary>
-    private void ShowFolder() => Title = $"KitsuneCode — {_host.Session!.WorkingFolder}  (Tab: agent · Ctrl+T: transcript · /help)";
+    /// <summary>The title names the session's folder, so a /cd shows at a glance, and its goal, when it has one.</summary>
+    private void ShowFolder()
+    {
+        var session = _host.Session!;
+        string goal = session.Goal is { } text ? $"  goal: {Shorten(text.ReplaceLineEndings(" "))}" : string.Empty;
+        Title = $"KitsuneCode — {session.WorkingFolder}{goal}  (Tab: agent · Ctrl+T: transcript · /help)";
+    }
 
     private void OfferMove(AgentSession session)
     {
@@ -359,7 +364,7 @@ internal sealed partial class ChatWindow : Window
                 _sessionOutputTokens += u.Usage.OutputTokens;
                 break;
             case RunDone done:
-                SetWorking(false, done.Finish switch { "cancelled" => "Cancelled", "error" => "Failed", "limit" => "Stopped at a limit", "context" => "Context full", _ => "Ready" });
+                SetWorking(false, done.Finish switch { "cancelled" => "Cancelled", "error" => "Failed", "limit" => "Stopped at a limit", "context" => "Context full", "paused" or "no answer" => "Goal paused", _ => "Ready" });
                 if (done.Finish == "cancelled")
                 {
                     Notice("⨯ Cancelled");
@@ -408,6 +413,7 @@ internal sealed partial class ChatWindow : Window
         long context = s.ContextTokens;
         string percent = s.ContextWindow is { } window and > 0 ? $"{100.0 * context / window:0.0}%" : "?";
         string effort = s.EffectiveEffort is { } level ? $" · {level}" : string.Empty;
+        ShowFolder();
         _agentName.Text = s.Agent.Name;
         _modelName.Text = $" · {s.Model.Name}";
         _modelName.SetScheme(s.ModelConfig.IsOffline ? _offlineScheme : null);

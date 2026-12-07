@@ -613,6 +613,44 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void Goal_works_in_rounds_until_the_reviewer_says_it_holds_and_the_window_shows_it_and_then_drops_it()
+    {
+        using var h = new SessionHarness();
+        h.ToolBoxFactory = (_, session) => new ToolBox(session.IsReview ? [new ReviewAnswerTool(session)] : [new EchoTool()]);
+        h.Provider.ToolCall("echo", """{"text":"x"}""").Text("done").ToolCall("review_answer", """{"verdict":"incomplete","reason":"one fails"}""", "call-r1");
+        h.Provider.Text("fixed").ToolCall("review_answer", """{"verdict":"complete","reason":"all pass"}""", "call-r2");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/goal X works");
+            await Until(app, () => window.Title.Contains("goal: X works"), "the goal in the title");
+            await Until(app, () => window.State == "Ready" && window.Transcript.Blocks.Any(b => b.Body.ToString() == "goal complete"), "the goal to complete");
+
+            Assert.Equal(["X works"], window.Transcript.Blocks.Where(b => b.Kind == BlockKind.User).Select(b => b.Body.ToString()));
+            Assert.Equal(["incomplete", "complete"], window.Transcript.Blocks.Where(b => b.Title == "review  X works").Select(b => b.Status));
+            Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.Notice && b.Body.ToString() == "goal: X works");
+            Assert.DoesNotContain("goal:", window.Title);
+        });
+    }
+
+    [Fact]
+    public void Goal_alone_says_there_is_none_and_is_refused_with_text_while_a_run_is_going()
+    {
+        using var h = new SessionHarness();
+        h.Provider.Hang();
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/goal");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString() == "no goal set"), "the answer");
+
+            await Type(app, "go");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Kind == BlockKind.Answer), "the run to start streaming");
+            await Type(app, "/goal X works");
+            await Until(app, () => window.Transcript.Blocks.Any(b => b.Body.ToString().StartsWith("A run is in progress")), "the refusal");
+            Assert.Equal("/goal X works", await Read(app, () => window.Input.Text));
+        });
+    }
+
+    [Fact]
     public void Review_waits_for_its_text_in_the_input_and_is_refused_while_a_run_is_going()
     {
         using var h = new SessionHarness();

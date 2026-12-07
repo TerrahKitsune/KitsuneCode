@@ -219,6 +219,11 @@ internal static class ControlCommands
         stdout.WriteLine($"  live:     {(status.Live ? $"yes (pid {status.Pid})" : "no")}");
         stdout.WriteLine($"  context:  {status.ContextTokens:N0} tokens{(status.ContextWindow is { } window ? $" of {window:N0} ({Percent(status)})" : string.Empty)}");
         stdout.WriteLine($"  messages: {status.Messages}{(status.Queued > 0 ? $", {status.Queued} queued" : string.Empty)}");
+        if (status.Goal is { } goal)
+        {
+            stdout.WriteLine($"  goal:     {TerminalText.Clean(goal)}");
+        }
+
         stdout.WriteLine($"  last use: {Timestamps.Local(status.LastUsedAt)}");
     }
 
@@ -586,7 +591,7 @@ internal static class ControlCommands
         string argument = string.Join(' ', parsed.Positionals.Skip(2));
         if ((parsed.Wait || parsed.Events) && ConsoleCommands.IsBuiltIn(name) && !ConsoleCommands.StartsRun(name))
         {
-            throw new UsageException($"--wait and --events apply to the commands that start a run (compact, continue, review, a skill), not to {name}.");
+            throw new UsageException($"--wait and --events apply to the commands that start a run (compact, continue, review, goal with text, a skill), not to {name}.");
         }
 
         if (parsed.Events)

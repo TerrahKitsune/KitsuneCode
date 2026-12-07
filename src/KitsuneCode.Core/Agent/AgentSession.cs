@@ -649,6 +649,11 @@ public sealed partial class AgentSession : IDisposable
 
     private void SetWorking(bool working)
     {
+        if (!working && _goalLoopActive)
+        {
+            return;
+        }
+
         Volatile.Write(ref _working, working);
         RaiseChanged();
     }

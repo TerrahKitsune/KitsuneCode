@@ -124,6 +124,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
                 ["createdAt"] = Timestamps.Utc(s.CreatedAt), ["lastUsedAt"] = Timestamps.Utc(s.LastUsedAt),
                 ["lastAgent"] = s.LastAgent, ["lastModel"] = s.LastModel, ["messages"] = s.MessageCount, ["size"] = s.Size,
                 ["live"] = s.LivePid is not null && IsLive(s.Id),
+                ["goal"] = s.Goal,
             });
         }
 

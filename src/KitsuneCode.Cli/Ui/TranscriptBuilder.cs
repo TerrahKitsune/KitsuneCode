@@ -144,6 +144,11 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
             {
                 if (m.Synthetic)
                 {
+                    if (m.Source == GoalMessage.Source)
+                    {
+                        continue;
+                    }
+
                     if (m.Source == ReviewMessage.Source && ReviewMessage.TryRead(m.Text, out string reviewText, out var verdict, out string reason))
                     {
                         FinishReview(Add(NewReview(null, reviewText)), verdict, reason);
@@ -232,15 +237,15 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
             && tasks[0].ValueKind == JsonValueKind.String)
         {
             detail = tasks.GetArrayLength() == 1 ? tasks[0].GetString() : $"{tasks.GetArrayLength()} tasks: {tasks[0].GetString()}";
+            if (FirstText(input, "description") is { } described)
+            {
+                detail = tasks.GetArrayLength() == 1 ? described : $"{tasks.GetArrayLength()} tasks: {described}";
+            }
         }
 
         if (tool == ReviewTool.ToolName)
         {
             detail = FirstText(input, "description") ?? FirstText(input, "text");
-            if (FirstText(input, "description") is { } described)
-            {
-                detail = tasks.GetArrayLength() == 1 ? described : $"{tasks.GetArrayLength()} tasks: {described}";
-            }
         }
 
         return detail is null ? tool : $"{tool}  {OneLine(detail)}";

@@ -1,10 +1,12 @@
 using System.Net;
 using System.Text.Json.Nodes;
+using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Providers;
 using KitsuneCode.Core.Tools;
+using KitsuneCode.Core.Tools.BuiltIn;
 using KitsuneCode.Core.Tools.Sessions;
 using KitsuneCode.Tests.Agent;
 
@@ -277,6 +279,31 @@ public class SingleProviderTests
         Assert.Equal("stop", back.Finish);
         Assert.Equal("llama/gemma", session.Model.Name);
         Assert.Contains("The server of llama now has llama/gemma loaded (was llama/qwen3.8).", Notices(h));
+    }
+
+    [Fact]
+    public async Task A_goal_turn_that_failed_before_its_prompt_was_stored_runs_the_prompt_again_once_the_server_is_back()
+    {
+        using var h = Harness();
+        h.ToolBoxFactory = (_, session) => new ToolBox(session.IsReview ? [new ReviewAnswerTool(session)] : []);
+        h.DelayHook = (_, _) =>
+        {
+            h.Provider.LookupFails = false;
+            h.Provider.ListedModel = "qwen3.8";
+            return Task.CompletedTask;
+        };
+        h.Provider.LookupFails = true;
+        h.Provider.Text("done").ToolCall("review_answer", """{"verdict":"complete","reason":"fine"}""");
+        using var session = h.NewSession();
+        session.SetGoal("X works");
+        var controller = new SessionController(session);
+
+        controller.Execute(new SendMessage("go"));
+        var result = await controller.CurrentRun!;
+
+        Assert.Equal("complete", result.Finish);
+        Assert.Single(session.Messages, m => m.Role == Role.User && m.Text == "go");
+        Assert.Contains(Notices(h), n => n.StartsWith("connection lost, retrying in 1 s", StringComparison.Ordinal));
     }
 
     [Fact]

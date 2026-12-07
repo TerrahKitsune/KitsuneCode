@@ -195,7 +195,7 @@ internal sealed class InteractiveRun : IDisposable
         }
     }
 
-    /// <summary>Starts the run of <c>compact</c>, <c>continue</c> or <c>review</c> as a turn of this run, under its lock.</summary>
+    /// <summary>Starts the run of <c>compact</c>, <c>continue</c>, <c>review</c> or <c>goal</c> as a turn of this run, under its lock.</summary>
     private void StartRun(SessionCommand command)
     {
         lock (_gate)
@@ -216,7 +216,11 @@ internal sealed class InteractiveRun : IDisposable
                     StartTurn(_session.CompactRunAsync);
                     break;
                 case ContinueRun:
-                    StartTurn(token => _session.ContinueAsync(token, _limits));
+                    StartTurn(token => _session.RunTurnAsync(prompt: null, images: null, token, _limits));
+                    break;
+                case GoalNow goal:
+                    _session.SetGoal(goal.Text);
+                    StartTurn(token => _session.GoalRunAsync(goal.Text, images: null, startedNow: true, token, _limits));
                     break;
                 case ReviewNow review:
                     StartTurn(token => _session.ReviewRunAsync(review.Text, token));
@@ -227,7 +231,7 @@ internal sealed class InteractiveRun : IDisposable
         }
     }
 
-    private void StartTurn(string text, IReadOnlyList<ToolImage>? images = null) => StartTurn(token => _session.RunAsync(text, token, limits: _limits, images: images));
+    private void StartTurn(string text, IReadOnlyList<ToolImage>? images = null) => StartTurn(token => _session.RunTurnAsync(text, images, token, _limits));
 
     private void StartTurn(Func<CancellationToken, Task<RunResult>> work)
     {

@@ -24,7 +24,8 @@ public sealed record SessionStatus(
     int Queued,
     string? LastMessageId,
     int LastSeq,
-    DateTimeOffset LastUsedAt)
+    DateTimeOffset LastUsedAt,
+    string? Goal = null)
 {
     public const int FormatVersion = 1;
     public const string Idle = "idle";
@@ -53,7 +54,8 @@ public sealed record SessionStatus(
         session.QueuedCount,
         session.LastMessageId,
         session.LastSeq,
-        session.Info.LastUsedAt);
+        session.Info.LastUsedAt,
+        session.Goal);
 
     /// <summary>Read from the store. The context window is a config matter, so a stored status has none.</summary>
     public static SessionStatus FromStore(SessionInfo info, long contextTokens, bool live, string state, (string Id, int Seq)? lastMessage = null) => new(
@@ -72,7 +74,8 @@ public sealed record SessionStatus(
         0,
         lastMessage?.Id,
         lastMessage?.Seq ?? 0,
-        info.LastUsedAt);
+        info.LastUsedAt,
+        info.Goal);
 
     public static SessionStatus FromJson(JsonObject json) => new(
         (string)json["id"]!,
@@ -90,13 +93,14 @@ public sealed record SessionStatus(
         (int)json["queued"]!,
         (string?)json["lastMessageId"],
         (int?)json["lastSeq"] ?? 0,
-        Timestamps.ParseUtc((string)json["lastUsedAt"]!));
+        Timestamps.ParseUtc((string)json["lastUsedAt"]!),
+        (string?)json["goal"]);
 
     public JsonObject ToJson() => new()
     {
         ["id"] = Id, ["folder"] = Folder, ["title"] = Title, ["agent"] = Agent, ["model"] = Model, ["effort"] = Effort,
         ["live"] = Live, ["pid"] = Pid, ["state"] = State, ["contextTokens"] = ContextTokens, ["contextWindow"] = ContextWindow,
         ["contextPercent"] = ContextPercent is { } p ? Math.Round(p, 1) : null, ["messages"] = Messages, ["queued"] = Queued,
-        ["lastMessageId"] = LastMessageId, ["lastSeq"] = LastSeq, ["lastUsedAt"] = Timestamps.Utc(LastUsedAt),
+        ["lastMessageId"] = LastMessageId, ["lastSeq"] = LastSeq, ["lastUsedAt"] = Timestamps.Utc(LastUsedAt), ["goal"] = Goal,
     };
 }

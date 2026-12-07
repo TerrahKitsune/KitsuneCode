@@ -44,6 +44,9 @@ internal sealed class SessionHarness : IDisposable
     public RecordingSink Sink { get; } = new();
     public string Folder { get; }
     public List<TimeSpan> Delays { get; } = [];
+
+    /// <summary>What a wait does when the session waits (retries, backoff); null returns at once, with the wait recorded in <see cref="Delays"/>.</summary>
+    public Func<TimeSpan, CancellationToken, Task>? DelayHook { get; set; }
     public List<ITool> Tools { get; } = [];
     public Func<AgentProfile, AgentSession, ToolBox>? ToolBoxFactory { get; set; }
 
@@ -78,10 +81,10 @@ internal sealed class SessionHarness : IDisposable
         GenerateTitles = GenerateTitles,
         ChildLauncher = ChildLauncher,
         Tools = ToolBoxFactory ?? ((_, _) => new ToolBox(Tools)),
-        Delay = (delay, _) =>
+        Delay = (delay, token) =>
         {
             Delays.Add(delay);
-            return Task.CompletedTask;
+            return DelayHook?.Invoke(delay, token) ?? Task.CompletedTask;
         },
     };
 

@@ -23,18 +23,23 @@ public sealed class SessionController(AgentSession session) : IDisposable
         }
     }
 
-    /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="ContinueRun"/>, <see cref="CompactNow"/> and <see cref="ReviewNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
+    /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="ContinueRun"/>, <see cref="CompactNow"/>, <see cref="ReviewNow"/> and <see cref="GoalNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
     public void Execute(SessionCommand command)
     {
         switch (command)
         {
             case SendMessage send:
                 // Off the caller's thread: a run starts with hooks and MCP connections that would block a UI.
-                Start(token => Session.RunAsync(send.Text, token, images: send.Images));
+                Start(token => Session.RunTurnAsync(send.Text, send.Images, token));
                 return;
             case ContinueRun:
                 EnsureCanContinue(Session);
-                Start(Session.ContinueAsync);
+                Start(token => Session.RunTurnAsync(prompt: null, images: null, token));
+                return;
+            case GoalNow goal:
+                EnsureIdle();
+                Session.SetGoal(goal.Text);
+                Start(token => Session.GoalRunAsync(goal.Text, images: null, startedNow: true, token));
                 return;
             case CompactNow:
                 Start(Session.CompactRunAsync);
@@ -79,12 +84,17 @@ public sealed class SessionController(AgentSession session) : IDisposable
         }
     }
 
-    private void Start(Func<CancellationToken, Task<RunResult>> work)
+    private void EnsureIdle()
     {
         if (Running)
         {
             throw new SessionException("A run is already in progress.");
         }
+    }
+
+    private void Start(Func<CancellationToken, Task<RunResult>> work)
+    {
+        EnsureIdle();
 
         _run?.Dispose();
         _run = new CancellationTokenSource();

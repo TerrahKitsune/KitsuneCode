@@ -21,7 +21,7 @@ public class SqliteSessionStoreTests
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT group_concat(version) FROM schema_version";
-        Assert.Equal("1,2,3,4,5,6,7,8,9", command.ExecuteScalar());
+        Assert.Equal("1,2,3,4,5,6,7,8,9,10", command.ExecuteScalar());
     }
 
     [Fact]

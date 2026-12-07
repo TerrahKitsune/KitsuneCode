@@ -76,8 +76,9 @@ internal static class SessionCommands
         foreach (var s in sessions)
         {
             string live = s.LivePid is { } pid && SessionLock.IsHeld(paths.SessionLogDir(s.Id)) ? $"  live (pid {pid})" : string.Empty;
+            string goal = s.Goal is { } text ? $"  goal: {TerminalText.Clean(text)}" : string.Empty;
             string where = folder is null ? $"  {s.Folder}" : string.Empty;
-            Console.WriteLine($"{s.Id}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.LastAgent} · {s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {TerminalText.Clean(s.DisplayTitle)}{where}{live}");
+            Console.WriteLine($"{s.Id}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.LastAgent} · {s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {TerminalText.Clean(s.DisplayTitle)}{goal}{where}{live}");
         }
         return ExitCode.Ok;
     }

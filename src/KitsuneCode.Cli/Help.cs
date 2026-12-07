@@ -32,7 +32,7 @@ internal static class Help
           kc answer <id> <pending id> <answer>         allow | always | deny; decline | cancel | '{json}';
                                                        per question an option label, other:<text>, a|b for several
           kc agent <id> <name>   kc model <id> <provider/key>   kc effort <id> <level>   between turns only
-          kc command <id> <command> [argument]         a console command: title, undo, continue, clear, compact, review, cd,
+          kc command <id> <command> [argument]         a console command: title, undo, continue, clear, compact, review, goal, cd,
                                                        agent, model, effort, mcp, or a skill (kc command --help)
           kc mcp <id>                                  the session's MCP servers: state, tools, error
           kc queue <id>                                the messages waiting for the running turn
@@ -280,16 +280,19 @@ internal static class Help
               compact                  compact the context now
               review <text>            have a reviewer check the session's work against the text; it answers complete,
                                        incomplete, impossible or no answer, with a reason (a user message, source review, in the conversation)
+              goal [text]              work until a reviewer says the text holds, as one run of worker turns and reviews (complete or impossible
+                                       ends it, the goal is then removed); alone it removes the goal (works during a turn)
               agent <name>             switch agent
               model <provider/key>     switch model
               effort <level>           set the reasoning level
               mcp connect|reconnect|disconnect <server>   for this session only
               <skill> [text]           the agent's skill of that name, then the text, as one message; steers a running turn
 
-            Only title, cd without a folder and a skill work while a turn runs; the others are refused: wait for the
-            turn (kc wait) or stop it (kc cancel) first. compact, continue, review and a skill reply once the run has started;
+            Only title, cd without a folder, goal without text and a skill work while a turn runs; the others are refused: wait for the
+            turn (kc wait) or stop it (kc cancel) first. compact, continue, review, goal with text and a skill reply once the run has started;
             kc wait gives the outcome (a compaction finishes as compacted or nothing, a review as its verdict: complete,
-            incomplete, impossible or no answer); --wait does the waiting and --events
+            incomplete, impossible or no answer; a goal when its loop ends: complete, impossible, paused,
+            no answer or the finish of a turn that cannot go on); --wait does the waiting and --events
             prints the run's events until its done, as kc send does, for these commands only (a usage error on another
             built-in command). A command that reaches a window
             while a dialog is open is refused. A built-in command wins over a skill of the same name. After --

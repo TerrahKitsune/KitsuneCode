@@ -12,7 +12,7 @@ namespace KitsuneCode.Core.Agent;
 /// <param name="session">The session the commands act on.</param>
 /// <param name="running">Whether a turn is running.</param>
 /// <param name="send">Delivers a user message (steering a running turn, else starting one); returns <see cref="ControlTarget.Queued"/> or <see cref="ControlTarget.Started"/>.</param>
-/// <param name="startRun">Starts the run of <see cref="CompactNow"/>, <see cref="ContinueRun"/> or <see cref="ReviewNow"/> on the front end's turn owner; null for a front end that can't.</param>
+/// <param name="startRun">Starts the run of <see cref="CompactNow"/>, <see cref="ContinueRun"/>, <see cref="ReviewNow"/> or <see cref="GoalNow"/> on the front end's turn owner; null for a front end that can't.</param>
 public sealed class ConsoleCommands(
     AgentSession session,
     Func<bool> running,
@@ -34,9 +34,10 @@ public sealed class ConsoleCommands(
         "effort",
         "mcp",
         "review",
+        "goal",
     ];
 
-    private static readonly HashSet<string> RunStartingNames = ["compact", "continue", "review"];
+    private static readonly HashSet<string> RunStartingNames = ["compact", "continue", "review", "goal"];
 
     /// <summary>The model in use and whether it sees images, with where that answer came from (config, server, Anthropic or default).</summary>
     public static string ModelSummary(AgentSession session)
@@ -51,7 +52,7 @@ public sealed class ConsoleCommands(
     /// <summary>Whether <paramref name="name"/> is one of the built-in commands rather than a skill.</summary>
     public static bool IsBuiltIn(string name) => BuiltInNames.Contains(Canonical(name));
 
-    /// <summary>Whether a built-in command starts a run (<c>compact</c>, <c>continue</c>, <c>review</c>); a skill does too, which only the session knows.</summary>
+    /// <summary>Whether a built-in command starts a run (<c>compact</c>, <c>continue</c>, <c>review</c>, <c>goal</c> with text); a skill does too, which only the session knows.</summary>
     public static bool StartsRun(string name) => RunStartingNames.Contains(Canonical(name));
 
     /// <summary>
@@ -75,6 +76,8 @@ public sealed class ConsoleCommands(
                 return Compact();
             case "review":
                 return Review(Required("review", argument, "the text to check"));
+            case "goal":
+                return Goal(argument);
             case "cd":
                 return ChangeFolder(argument);
             case "agent":
@@ -112,10 +115,11 @@ public sealed class ConsoleCommands(
     public CommandResult Clear()
     {
         RefuseWhileRunning();
+        bool hadGoal = session.Goal is not null;
         session.Clear();
 
         // Reported before the hooks, which may add messages: the cut is never hidden behind what follows it.
-        var cleared = Report("clear", string.Empty, new CommandResult("Cleared the session."));
+        var cleared = Report("clear", string.Empty, new CommandResult(hadGoal ? "Cleared the session. The goal is removed." : "Cleared the session."));
 
         // The hooks start before anyone can start a run, so that run finds them pending and waits for them.
         _ = session.StartAsync("clear", CancellationToken.None).ContinueWith(
@@ -181,6 +185,32 @@ public sealed class ConsoleCommands(
             "Reviewing the session's work. kc wait gives the outcome; the answer is added to the session.",
             Delivery: ControlTarget.Started);
         return Report("review", text, result);
+    }
+
+    /// <summary>
+    /// With text: sets it as the session's goal (replacing one) and starts working towards it, as a run that lasts until the goal loop ends; refused while a run is going.
+    /// Without text: removes the goal, which also ends a loop that is running, after its current turn.
+    /// </summary>
+    public CommandResult Goal(string text)
+    {
+        text = text.Trim();
+        if (text.Length == 0)
+        {
+            return RemoveGoal();
+        }
+
+        if (!session.CanHaveGoal)
+        {
+            throw new SessionException("A child session has no goal.");
+        }
+
+        RefuseWhileRunning();
+        RequireFolder();
+        StartRun(new GoalNow(text));
+        var result = new CommandResult(
+            "Working towards the goal. kc wait ends when the goal is reached, the loop pauses or it is stopped.",
+            Delivery: ControlTarget.Started);
+        return Report("goal", text, result);
     }
 
     public CommandResult Continue()
@@ -264,5 +294,16 @@ public sealed class ConsoleCommands(
     {
         session.Emit(new CommandRan(name, argument, result.Text, session.LastSeq));
         return result;
+    }
+
+    private CommandResult RemoveGoal()
+    {
+        if (session.Goal is null)
+        {
+            return Report("goal", string.Empty, new CommandResult("no goal set"));
+        }
+
+        session.SetGoal(null);
+        return Report("goal", string.Empty, new CommandResult("goal removed"));
     }
 }
