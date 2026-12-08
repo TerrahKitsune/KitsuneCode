@@ -31,6 +31,21 @@ internal static partial class McpToolDefinitions
     /// <summary><paramref name="text"/> with what a model API does not take in a tool name replaced by <c>_</c>.</summary>
     public static string Sanitized(string text) => UnsafeNameCharacters().Replace(text, "_");
 
+    /// <summary>
+    /// A tool's name without the server's own name at its start (<c>mint_bash</c> on server <c>mint</c> is <c>bash</c>), so a server that already
+    /// prefixes its tools does not get the prefix twice. A tool that is nothing but the prefix keeps its name.
+    /// </summary>
+    public static string WithoutServerPrefix(string serverAlias, string toolName)
+    {
+        if (!toolName.StartsWith(serverAlias + "_", StringComparison.OrdinalIgnoreCase))
+        {
+            return toolName;
+        }
+
+        string rest = toolName[serverAlias.Length..].TrimStart('_');
+        return rest.Length == 0 ? toolName : rest;
+    }
+
     /// <summary>Whether a <c>tools</c> key naming an MCP tool uses only characters a tool name can hold (wildcards allowed); the names the model sees are sanitised, so a key with other characters never matches.</summary>
     public static bool IsMatchableKey(string key) => !UnsafeKeyCharacters().IsMatch(key);
 

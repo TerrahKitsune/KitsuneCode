@@ -54,6 +54,25 @@ public class McpToolNameTests
     }
 
     [Fact]
+    public async Task A_tool_that_already_starts_with_the_servers_name_does_not_get_it_twice()
+    {
+        var (servers, fakes, dir) = await ConnectAsync(new() { ["mint"] = ["mint_bash", "mint__file_read", "mint_", "other"] }, """{ "mcp__mint__*": "allow" }""");
+        using (dir)
+        {
+            await using (servers)
+            {
+                var names = servers.Tools.Select(t => t.Name).Order().ToList();
+                Assert.Equal(["mcp__mint__bash", "mcp__mint__file_read", "mcp__mint__mint_", "mcp__mint__other"], names);
+            }
+
+            foreach (var fake in fakes)
+            {
+                await fake.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_long_name_is_cut_to_what_a_model_api_takes()
     {
         var (servers, fakes, dir) = await ConnectAsync(new() { ["srv"] = [new string('x', 100)] }, """{ "mcp__srv__*": "allow" }""");

@@ -543,7 +543,8 @@ public sealed class McpServers : IAsyncDisposable
         var named = new Dictionary<string, McpTool>();
         foreach (var tool in reported)
         {
-            string wanted = ToolNamePrefix(server.Name) + McpToolDefinitions.Sanitized(tool.Name);
+            string toolName = McpToolDefinitions.WithoutServerPrefix(server.Alias, McpToolDefinitions.Sanitized(tool.Name));
+            string wanted = ToolNamePrefix(server.Name) + toolName;
             string name = McpToolDefinitions.UniqueName(wanted, candidate => taken.Contains(candidate) || named.ContainsKey(candidate));
             named[name] = new McpTool(this, server, tool, name);
         }

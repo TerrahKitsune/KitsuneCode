@@ -116,7 +116,8 @@ call brings the new ones (see [The prompt cache](#the-prompt-cache)).
 | `disabledTools` | Both | Tools the agent may not call, by the name the server gives them (`write_file`, not `mcp__files__write_file`). They stay in the tool definitions, and a call returns an error that tells the model not to call them again. `/mcp` sets it |
 
 A server's tools are named `mcp__<server>__<tool>`, for example `mcp__files__read_file`. In a name, any character
-other than a letter, a digit, `_` or `-` is written as `_`.
+other than a letter, a digit, `_` or `-` is written as `_`. A tool that already starts with the server's name and
+an underscore does not get it twice: server `mint`'s `mint_bash` is `mcp__mint__bash`.
 
 ### The session's folders
 
