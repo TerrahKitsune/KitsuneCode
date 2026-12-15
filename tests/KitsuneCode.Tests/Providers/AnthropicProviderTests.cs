@@ -295,6 +295,23 @@ public sealed class AnthropicProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task Adaptive_thinking_asks_for_thinking_from_before_a_tool_change_to_be_dropped()
+    {
+        var http = new FakeHttp().Fixture("anthropic/thinking-text.sse").Fixture("anthropic/thinking-text.sse").Fixture("anthropic/thinking-text.sse");
+        await Collect(http, Request(model: Model(new ReasoningLevels(["low", "high"])), effort: "high"));
+        await Collect(http, Request(model: Model(new ReasoningLevels(new Dictionary<string, int> { ["high"] = 16000 })), effort: "high"));
+        await Collect(http, Request());
+
+        var adaptive = JsonNode.Parse(http.Bodies[0])!;
+        Assert.Equal("drop_block", (string?)adaptive["thinking"]!["block_binding"]!["prefix_mismatch_behavior"]);
+        Assert.Equal(AnthropicProvider.ThinkingBindingBeta, http.Requests[0].Headers.GetValues("anthropic-beta").Single());
+
+        Assert.Null(JsonNode.Parse(http.Bodies[1])!["thinking"]!["block_binding"]);
+        Assert.False(http.Requests[1].Headers.Contains("anthropic-beta"));
+        Assert.False(http.Requests[2].Headers.Contains("anthropic-beta"));
+    }
+
+    [Fact]
     public async Task A_session_on_anthropic_keeps_the_key_out_of_events_the_database_and_the_export()
     {
         Environment.SetEnvironmentVariable(KeyVariable, KeyValue);

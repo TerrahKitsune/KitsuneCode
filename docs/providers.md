@@ -71,6 +71,11 @@ address that is only a host gets `/v1` added; one with a path of its own is used
 where the default costs 1.25, and it survives a pause of up to an hour. Set it only for an endpoint known to accept
 it. The status bar shows the share of the last request that came from the cache.
 
+Anthropic ties a model's thinking to the tools and conversation it was made in. When an MCP server's tools change
+during a turn, a model with named `reasoningLevels` carries on without its thinking from before the change, rather
+than the request being refused. An endpoint of your own in front of Anthropic must pass on the
+`thinking-binding-controls-2026-08-01` beta header for this.
+
 ### `single`
 
 One server that serves one model, such as a llama.cpp server. The file has no `models`: `kc` asks the server what

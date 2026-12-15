@@ -13,6 +13,7 @@ namespace KitsuneCode.Core.Providers;
 public sealed class AnthropicProvider(string name, ProviderConfig config, HttpClient http) : IChatProvider
 {
     public const string ApiVersion = "2026-10-21";
+    public const string ThinkingBindingBeta = "thinking-binding-controls-2026-08-01";
     private const string DefaultBaseUrl = "https://api.anthropic.com/v1";
 
     private readonly ProviderPipeline _pipeline = new(name, (config.Address ?? DefaultBaseUrl).TrimEnd('/'), http)
@@ -22,7 +23,7 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
     };
 
     public IAsyncEnumerable<ProviderEvent> StreamAsync(ChatRequest request, CancellationToken cancellationToken) =>
-        _pipeline.StreamAsync(_pipeline.BaseUrl + "/messages", () => BuildBody(request), Prepare, new StreamState(this, name), cancellationToken);
+        _pipeline.StreamAsync(_pipeline.BaseUrl + "/messages", () => BuildBody(request), message => Prepare(message, request), new StreamState(this, name), cancellationToken);
 
     private static ProviderEvent? BlockStart(int index, JsonNode block) => (string?)block["type"] switch
     {
@@ -74,9 +75,16 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
         || message.Contains("context window", StringComparison.OrdinalIgnoreCase)
         || message.Contains("exceed context limit", StringComparison.OrdinalIgnoreCase);
 
-    private void Prepare(HttpRequestMessage message)
+    /// <summary>A model with named reasoning levels thinks adaptively; one with budgets is an older model.</summary>
+    private static bool ThinksAdaptively(ChatRequest request) => request.Config.ReasoningLevels is { Budgets: null };
+
+    private void Prepare(HttpRequestMessage message, ChatRequest request)
     {
         message.Headers.Add("anthropic-version", ApiVersion);
+        if (ThinksAdaptively(request))
+        {
+            message.Headers.Add("anthropic-beta", ThinkingBindingBeta);
+        }
         if (_pipeline.ApiKey(config.ApiKey) is { } key)
         {
             message.Headers.Add("x-api-key", key);
@@ -115,9 +123,16 @@ public sealed class AnthropicProvider(string name, ProviderConfig config, HttpCl
                 body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = budget };
             }
         }
-        else if (request.Config.ReasoningLevels is not null)
+        else if (ThinksAdaptively(request))
         {
-            body["thinking"] = new JsonObject { ["type"] = "adaptive", ["display"] = "summarized" };
+            // A thinking block is bound to the tools and history it was made with. When an MCP server's tools change
+            // mid-conversation the API drops the blocks from before the change instead of refusing the request.
+            body["thinking"] = new JsonObject
+            {
+                ["type"] = "adaptive",
+                ["display"] = "summarized",
+                ["block_binding"] = new JsonObject { ["prefix_mismatch_behavior"] = "drop_block" },
+            };
             if (request.ReasoningEffort is { } effort)
             {
                 body["output_config"] = new JsonObject { ["effort"] = effort };
