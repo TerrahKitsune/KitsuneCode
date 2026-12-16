@@ -31,6 +31,7 @@ internal sealed partial class ChatWindow
         new("/compact", "compact now"),
         new("/review", "have a reviewer check the work against a text: /review <text>"),
         new("/goal", "work until a reviewer says a text holds: /goal <text>; alone removes the goal"),
+        new("/loop", "send a prompt again after every turn: /loop <interval> <prompt> (minutes, or 30s, 5m, 1h); alone clears the schedule"),
         new("/export", "export this session: /export [file]"),
         new("/expand", "expand all blocks"),
         new("/collapse", "collapse all blocks"),
@@ -159,7 +160,7 @@ internal sealed partial class ChatWindow
                 ShowFolder();
                 UpdateInfo();
                 break;
-            case "agent" or "model" or "effort":
+            case "agent" or "model" or "effort" or "loop":
                 Notice(result.Text);
                 UpdateInfo();
                 break;
@@ -251,6 +252,9 @@ internal sealed partial class ChatWindow
                 case "/goal":
                     Goal(arg);
                     break;
+                case "/loop":
+                    Present("loop", TypedTable().Loop(arg));
+                    break;
                 case "/export":
                     Export(arg);
                     break;
@@ -301,10 +305,16 @@ internal sealed partial class ChatWindow
         }
 
         bool hadGoal = session.Goal is not null;
+        var scheduled = session.Schedule;
         Present("clear", TypedTable().Clear());
         if (hadGoal)
         {
             Notice("goal removed");
+        }
+
+        if (scheduled.Count > 0)
+        {
+            Notice($"Removed from the schedule: {string.Join("; ", scheduled.Select(e => e.Summary))}.");
         }
     }
 

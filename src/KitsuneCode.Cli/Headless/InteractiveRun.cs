@@ -33,6 +33,7 @@ internal sealed class InteractiveRun : IDisposable
     private CancellationTokenSource? _turnCancel;
     private Task? _turn;
     private DateTime _idleSince = DateTime.UtcNow;
+    private bool _wasScheduled;
 
     /// <summary>Set once the run is shutting down, under the gate: no turn may start after the last one has been collected.</summary>
     private bool _closing;
@@ -358,11 +359,14 @@ internal sealed class InteractiveRun : IDisposable
             DateTime since;
             lock (_gate)
             {
-                // A pending schedule keeps the run alive: the idle time counts from when it became empty, or from the last turn's end if that is later.
-                if (_session.Schedule.Count > 0)
+                // A pending schedule keeps the run alive: the idle time counts from the first tick that finds it empty, or from the last turn's end if that is later.
+                var scheduled = _session.Schedule.Count > 0;
+                if (scheduled || _wasScheduled)
                 {
                     _idleSince = DateTime.UtcNow;
                 }
+
+                _wasScheduled = scheduled;
 
                 since = _idleSince;
             }

@@ -125,6 +125,7 @@ public sealed class SessionControl(KitsunePaths paths, ISessionStore store)
                 ["lastAgent"] = s.LastAgent, ["lastModel"] = s.LastModel, ["messages"] = s.MessageCount, ["size"] = s.Size,
                 ["live"] = s.LivePid is not null && IsLive(s.Id),
                 ["goal"] = s.Goal,
+                ["schedule"] = SessionStatus.ScheduleJson(s.Schedule),
             });
         }
 

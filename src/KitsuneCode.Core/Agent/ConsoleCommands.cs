@@ -1,3 +1,4 @@
+using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Mcp;
@@ -20,6 +21,8 @@ public sealed class ConsoleCommands(
     Func<string, CancellationToken, Task<string>> send,
     Action<SessionCommand>? startRun)
 {
+    public const string LoopUsage = "Usage: loop <interval> <prompt>, the interval in minutes or as 30s, 5m, 1h (1 minute to 24 hours); loop alone clears the schedule.";
+
     public const string RunInProgress = "A run is in progress; wait for it (kc wait) or stop it (kc cancel), then try again.";
 
     private static readonly HashSet<string> BuiltInNames =
@@ -36,6 +39,7 @@ public sealed class ConsoleCommands(
         "mcp",
         "review",
         "goal",
+        "loop",
     ];
 
     private static readonly HashSet<string> RunStartingNames = ["compact", "continue", "review", "goal"];
@@ -55,6 +59,18 @@ public sealed class ConsoleCommands(
 
     /// <summary>Whether a built-in command starts a run (<c>compact</c>, <c>continue</c>, <c>review</c>, <c>goal</c> with text); a skill does too, which only the session knows.</summary>
     public static bool StartsRun(string name) => RunStartingNames.Contains(Canonical(name));
+
+    /// <summary>A loop's interval: a bare number of minutes, or a duration such as <c>30s</c>, <c>5m</c>, <c>1h</c>. The range is checked where the loop is set.</summary>
+    public static bool TryParseInterval(string text, out TimeSpan interval)
+    {
+        if (int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int minutes))
+        {
+            interval = TimeSpan.FromMinutes(minutes);
+            return true;
+        }
+
+        return Duration.TryParse(text, out interval);
+    }
 
     /// <summary>
     /// Runs a command by name: a built-in one, else the agent's skill of that name. A refusal (an unknown name, a missing argument, a turn in
@@ -79,6 +95,8 @@ public sealed class ConsoleCommands(
                 return Review(Required("review", argument, "the text to check"));
             case "goal":
                 return Goal(argument);
+            case "loop":
+                return Loop(argument);
             case "cd":
                 return ChangeFolder(argument);
             case "agent":
@@ -215,6 +233,11 @@ public sealed class ConsoleCommands(
             throw new SessionException("A child session has no goal.");
         }
 
+        if (HasLoop())
+        {
+            throw new SessionException("The session has a loop, and a goal and a loop don't combine: clear the loop first (loop alone).");
+        }
+
         RefuseWhileRunning();
         RequireFolder();
         StartRun(new GoalNow(text));
@@ -222,6 +245,41 @@ public sealed class ConsoleCommands(
             "Working towards the goal. kc wait ends when the goal is reached, the loop pauses or it is stopped.",
             Delivery: ControlTarget.Started);
         return Report("goal", text, result);
+    }
+
+    /// <summary>
+    /// With an interval and a prompt: sets the session's loop, which sends the prompt that long after every turn end, replacing the loop there was. Alone: clears the
+    /// whole schedule, the loop and the model's wake-up, and lists what it removed. Both work during a turn; a loop counts from that turn's end.
+    /// </summary>
+    public CommandResult Loop(string argument)
+    {
+        argument = argument.Trim();
+        if (argument.Length == 0)
+        {
+            var removed = session.ClearSchedule();
+            string cleared = removed.Count == 0 ? "Nothing is scheduled." : $"Removed from the schedule: {Listed(removed)}.";
+            return Report("loop", argument, new CommandResult(cleared));
+        }
+
+        string[] words = argument.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (words.Length < 2 || !TryParseInterval(words[0], out var interval))
+        {
+            throw new SessionException(LoopUsage);
+        }
+
+        if (session.Goal is not null)
+        {
+            throw new SessionException("The session has a goal, and a loop and a goal don't combine: remove the goal first (goal alone).");
+        }
+
+        var replaced = session.SetLoop(interval, words[1]);
+        string text = $"Loop: \"{words[1]}\" {Duration.Format(interval)} after every turn ends.";
+        if (replaced is not null)
+        {
+            text += $" It replaces the {replaced.Summary}.";
+        }
+
+        return Report("loop", argument, new CommandResult(text));
     }
 
     public CommandResult Continue()
@@ -282,6 +340,8 @@ public sealed class ConsoleCommands(
 
     private static string Required(string command, string value, string what) =>
         value.Length > 0 ? value : throw new SessionException($"{command} needs {what}.");
+
+    private bool HasLoop() => session.Schedule.Any(e => !e.IsWakeUp);
 
     private void RefuseWhileRunning()
     {

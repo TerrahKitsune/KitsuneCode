@@ -22,6 +22,18 @@ public sealed partial class AgentSession
     /// <summary>When the next entry comes due, or null when none counts down.</summary>
     public DateTimeOffset? NextDue => _schedule.NextDue;
 
+    /// <summary>The entry that comes due next and the time left until it does (zero once due), for a countdown; null when none counts down.</summary>
+    public (ScheduleEntry Entry, TimeSpan Left)? NextScheduled()
+    {
+        if (_schedule.Entries.Where(e => e.Due is not null).OrderBy(e => e.Due).FirstOrDefault() is not { Due: { } due } next)
+        {
+            return null;
+        }
+
+        var left = due - _services.Time.GetUtcNow();
+        return (next, left > TimeSpan.Zero ? left : TimeSpan.Zero);
+    }
+
     /// <summary>The model's wake-up: <paramref name="prompt"/> is sent <paramref name="delay"/> after the run ends. Replaces a pending one, which is returned.</summary>
     public ScheduleEntry? ScheduleWakeUp(TimeSpan delay, string prompt, string description)
     {

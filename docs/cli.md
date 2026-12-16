@@ -48,6 +48,7 @@ and its options. `kc --version` prints the version.
 | 4 | `kc wait`, `kc send --wait`, `kc events --until-done` and the like: the session is waiting for input |
 | 5 | The same: the `--timeout` ran out |
 | 6 | The context is full and compaction cannot make room |
+| 7 | A goal run ended because the model scheduled a wake-up: the session goes on by itself when it fires (see [`kc command`](#kc-command)) |
 | 130 | The turn was cancelled |
 
 ## The window
@@ -90,7 +91,7 @@ The session is saved as it goes, so a killed run leaves its record.
 | `--max-steps <N>` | Stop after N model calls |
 | `--elicitation decline\|cancel` | The answer to an MCP server's form. Default: `decline` |
 | `--cli-interactive` | Stay alive between turns; see below |
-| `--idle-timeout <duration>` | With `--cli-interactive`: end after this long without a turn |
+| `--idle-timeout <duration>` | With `--cli-interactive`: end after this long without a turn and with nothing scheduled (a loop or the model's wake-up keeps the run alive; see [Scheduled turns](../README.md#scheduled-turns)) |
 
 The three limits override the agent's own `limits`.
 
@@ -186,6 +187,11 @@ kc status <id> [--json]
 
 One session's details, such as its agent, model, state and context use. It asks the running `kc` when the session
 is live and reads the store otherwise. A session with a goal (see [`kc command`](#kc-command)) shows it, and `--json` has it as `goal`, null for a regular session; so does each entry of `kc sessions --json`.
+A session with something scheduled (see [Scheduled turns](../README.md#scheduled-turns)) shows one line per entry, with its
+kind, due time and description or prompt, and `kc sessions` marks it with `next: <time>`. `--json` has `schedule`, an array
+of `{ "kind": "wakeup" | "loop", "description", "prompt", "interval", "due" }`: `description` is null for a loop,
+`interval` is the loop's in seconds (null for a wake-up), and `due` is UTC (null while the turn a loop started runs). It is
+empty when nothing is scheduled; each entry of `kc sessions --json` has it too.
 
 ## kc read
 
@@ -252,7 +258,7 @@ sub-agent's, `subagentId`, then `eventId` and `ts`.
 | `type` | Fields of its own | Meaning |
 |---|---|---|
 | `session` | `id`, `agent`, `model`, `resumed` | The session; first line of a run and of `kc read` |
-| `user` | `text`, `images`, `synthetic`, `source` | A user message as stored: a prompt, a queued message that joined the turn, or one `kc` wrote itself (`source`: `compaction`, `output limit`, `repeat`, `stop hook`, `working folder`, `review`, `goal`) |
+| `user` | `text`, `images`, `synthetic`, `source` | A user message as stored: a prompt, a queued message that joined the turn, or one `kc` wrote itself (`source`: `compaction`, `output limit`, `repeat`, `stop hook`, `working folder`, `review`, `goal`, `wakeup`, `loop`) |
 | `reasoning`, `text` | `text` | The model's reasoning or answer. Live it arrives a little at a time, as several events with the same `messageId` whose `text` a client appends: the first piece at once, then what came in during each 100 ms as one event. In `kc read` each part is one event |
 | `tool_start` | `callId`, `tool`, `input` | A tool call begins |
 | `tool_end` | `callId`, `tool`, `status`, `output`, `truncated`, `ms`, `images` | Its result |
@@ -363,6 +369,7 @@ after the command name, so a title needs no quotes. After `--` everything is tex
 | `compact` | Compact the context now |
 | `review <text>` | Have a reviewer check the session's work against the text (see below) |
 | `goal [text]` | Work until a reviewer says the text holds (see below); without text, remove the goal |
+| `loop [interval prompt]` | Send the prompt once the interval has passed after every turn end (see below); without arguments, clear the schedule |
 | `agent <name>`, `model <provider/key>`, `effort <level>` | Switch agent, model or reasoning level, as `kc agent` and the others do |
 | `mcp connect|reconnect|disconnect <server>` | Connect or disconnect an MCP server for this session only |
 | `<skill> [text]` | The agent's skill of that name, then the text, as one message |
@@ -370,7 +377,7 @@ after the command name, so a title needs no quotes. After `--` everything is tex
 A built-in command wins over a skill of the same name. Editing the configuration (`/providers`, `/mcp` add and remove,
 enabling MCP tools) is not a console command here.
 
-While a turn runs only `title`, `cd` without a folder, `goal` without text and a skill work (a skill steers the turn, as `kc send` does).
+While a turn runs only `title`, `cd` without a folder, `goal` without text, `loop` and a skill work (a skill steers the turn, as `kc send` does).
 The others are refused and change nothing: wait for the turn with `kc wait`, or stop it with `kc cancel`, and try
 again. A command that reaches a window while a dialog is open (a prompt, a picker, a confirmation) is refused too.
 
@@ -404,10 +411,20 @@ the goal (printing `goal removed`, or `no goal set`), which also ends a loop tha
 prompt (`kc send`) or `continue` on a session with a goal runs the same loop, going on from the end of that turn.
 `kc wait`, `kc events` and `--wait` / `--events` wait for the whole loop, not for each turn or review: the one `done` event
 comes when the loop ends, and its `finish` is `complete` or `impossible` (exit code 0; the goal is gone), `no answer` or
-`paused` (exit code 1; the goal stays), the finish of a turn that cannot go on (`limit` 3, `context` 6, `error` 1), or
-`cancelled`. A turn or a review that fails on the connection or the server does not end the loop: kc waits, with a notice, and
+`paused` (exit code 1; the goal stays), `scheduled` (exit code 7; a worker turn left the model's wake-up pending, so it was not
+reviewed, and the wake-up's turn runs the loop again by itself: wait again), the finish of a turn that cannot go on (`limit` 3,
+`context` 6, `error` 1), or `cancelled`. A turn or a review that fails on the connection or the server does not end the loop: kc waits, with a notice, and
 continues the turn or runs the review again. `kc send` is accepted while the loop runs, also during a review. A child session refuses `goal`. Each round after the first starts with a synthetic user message (`source` `goal`) that carries the goal and
 the reviewer's reason, and each review comes as for `review`. The `done` totals are those of the turns, not of the reviews.
+
+`loop <interval> <prompt>` is `/loop` of the window (see [Scheduled turns](../README.md#scheduled-turns)): after every turn
+end, once the interval has passed, the session runs a turn on the prompt, started by a synthetic user message (`source`
+`loop`). The interval is a number of minutes or `30s`, `5m`, `1h`, from 1 minute to 24 hours; a value outside that is a
+refusal that names the range. It replaces the session's loop, saying which, and works while a turn runs (the countdown
+starts when that turn ends). `loop` alone clears the whole schedule, the loop and the model's wake-up (whose turns come with
+`source` `wakeup`), and prints what it removed. Only a session that stays open between turns ticks: the window or
+an interactive [`kc run`](#kc-run). A plain `kc run`, a child session and a session with a goal refuse `loop`, and a
+session with a loop refuses `goal` with text.
 
 `kc command` is refused from a process a tool started, as `kc answer`, `kc agent`, `kc model` and `kc effort` are, so
 a model cannot change its own session through its shell tool.

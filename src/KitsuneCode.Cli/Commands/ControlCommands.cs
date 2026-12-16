@@ -225,6 +225,13 @@ internal static class ControlCommands
             stdout.WriteLine($"  goal:     {TerminalText.Clean(goal)}");
         }
 
+        foreach (var entry in status.Schedule ?? [])
+        {
+            string due = entry.Due is { } at ? Timestamps.LocalShort(at) : "after this turn";
+            string kind = entry.IsWakeUp ? "wake-up" : $"loop every {Duration.Format(entry.Interval)}";
+            stdout.WriteLine($"  schedule: {due}  {kind}: {TerminalText.Clean(entry.Label)}");
+        }
+
         stdout.WriteLine($"  last use: {Timestamps.Local(status.LastUsedAt)}");
     }
 

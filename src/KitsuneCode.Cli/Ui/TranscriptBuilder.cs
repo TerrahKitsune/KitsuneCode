@@ -102,6 +102,9 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
                 running.Tasks[TaskOf(p.SubagentId)] = (p.Steps, p.ToolCalls, p.Done);
                 running.Status = "running… " + string.Join(" · ", running.Tasks.Select(t => running.Tasks.Count == 1 ? Steps(t.Value) : $"task {t.Key}: {Steps(t.Value)}"));
                 return true;
+            case UserMessage { Synthetic: true } scheduled when ScheduledMessage.Marker(scheduled.Text, scheduled.Source) is { } marker:
+                User(marker);
+                return true;
             case ReviewStarted started:
                 Add(NewReview(started.ReviewId, started.Text));
                 return true;
@@ -146,6 +149,12 @@ internal sealed class TranscriptBuilder(List<Block> blocks)
                 {
                     if (m.Source == GoalMessage.Source)
                     {
+                        continue;
+                    }
+
+                    if (ScheduledMessage.Marker(m.Text, m.Source) is { } marker)
+                    {
+                        User(marker);
                         continue;
                     }
 

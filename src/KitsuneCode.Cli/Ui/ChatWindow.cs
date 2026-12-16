@@ -323,12 +323,16 @@ internal sealed partial class ChatWindow : Window
         return base.OnKeyDown(key);
     }
 
-    /// <summary>The title names the session's folder, so a /cd shows at a glance, and its goal, when it has one.</summary>
+    /// <summary>The title names the session's folder, so a /cd shows at a glance, its goal, when it has one, and when the next scheduled turn runs.</summary>
     private void ShowFolder()
     {
         var session = _host.Session!;
         string goal = session.Goal is { } text ? $"  goal: {Shorten(text.ReplaceLineEndings(" "))}" : string.Empty;
-        Title = $"KitsuneCode — {session.WorkingFolder}{goal}  (Tab: agent · Ctrl+T: transcript · /help)";
+        string title = $"KitsuneCode — {session.WorkingFolder}{goal}{NextInTitle(session)}  (Tab: agent · Ctrl+T: transcript · /help)";
+        if (Title != title)
+        {
+            Title = title;
+        }
     }
 
     private void OfferMove(AgentSession session)

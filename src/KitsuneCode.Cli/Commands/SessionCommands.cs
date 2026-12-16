@@ -77,8 +77,9 @@ internal static class SessionCommands
         {
             string live = s.LivePid is { } pid && SessionLock.IsHeld(paths.SessionLogDir(s.Id)) ? $"  live (pid {pid})" : string.Empty;
             string goal = s.Goal is { } text ? $"  goal: {TerminalText.Clean(text)}" : string.Empty;
+            string next = s.Schedule.Where(e => e.Due is not null).Min(e => e.Due) is { } due ? $"  next: {Timestamps.LocalShort(due)}" : string.Empty;
             string where = folder is null ? $"  {s.Folder}" : string.Empty;
-            Console.WriteLine($"{s.Id}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.LastAgent} · {s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {TerminalText.Clean(s.DisplayTitle)}{goal}{where}{live}");
+            Console.WriteLine($"{s.Id}  {Timestamps.LocalShort(s.LastUsedAt)}  {s.LastAgent} · {s.LastModel}  {s.MessageCount} msgs  {Size(s.Size)}  {TerminalText.Clean(s.DisplayTitle)}{goal}{next}{where}{live}");
         }
         return ExitCode.Ok;
     }

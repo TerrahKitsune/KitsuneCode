@@ -24,7 +24,8 @@ public sealed record ScheduleEntry(string Kind, string Prompt, string? Descripti
     /// <summary>One line naming the entry, for the messages that list what was set, replaced or removed.</summary>
     public string Summary => IsWakeUp ? $"wake-up: {Label}" : $"loop every {Duration.Format(Interval)}: {Label}";
 
-    private static string Shorten(string text)
+    /// <summary>The first line of <paramref name="text"/>, cut to 60 characters.</summary>
+    internal static string Shorten(string text)
     {
         string line = text.Trim().Split('\n')[0].Trim();
         return line.Length <= 60 ? line : line[..57] + "...";

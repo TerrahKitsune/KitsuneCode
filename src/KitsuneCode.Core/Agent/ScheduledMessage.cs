@@ -11,11 +11,13 @@ public static class ScheduledMessage
     public const string WakeUpSource = "wakeup";
     public const string LoopSource = "loop";
 
+    private const string WakeUpLead = "This is the wake-up you scheduled, waiting for: ";
+
     public static string SourceOf(ScheduleEntry entry) => entry.IsWakeUp ? WakeUpSource : LoopSource;
 
     public static string Text(ScheduleEntry entry) => entry.IsWakeUp
         ? $"""
-            This is the wake-up you scheduled, waiting for: {entry.Description}
+            {WakeUpLead}{entry.Description}
 
             {entry.Prompt}
             """
@@ -24,4 +26,17 @@ public static class ScheduledMessage
 
             {entry.Prompt}
             """;
+
+    /// <summary>How the window marks the message of a scheduled turn ("⏰ wake-up: the build to finish", "⏰ loop: check the logs"); null for any other message.</summary>
+    public static string? Marker(string text, string? source)
+    {
+        string[] parts = text.ReplaceLineEndings("\n").Split("\n\n", 2);
+        string rest = parts.Length > 1 ? parts[1] : string.Empty;
+        return source switch
+        {
+            WakeUpSource => $"⏰ wake-up: {(parts[0].StartsWith(WakeUpLead, StringComparison.Ordinal) ? parts[0][WakeUpLead.Length..] : ScheduleEntry.Shorten(rest))}",
+            LoopSource => $"⏰ loop: {ScheduleEntry.Shorten(rest)}",
+            _ => null,
+        };
+    }
 }

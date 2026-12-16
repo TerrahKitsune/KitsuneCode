@@ -655,6 +655,29 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void Loop_counts_down_in_the_status_area_runs_a_marked_turn_and_alone_clears_the_schedule()
+    {
+        using var h = new SessionHarness { RunsScheduledTurns = true };
+        h.Provider.Text("it is noon");
+        Drive(h, async (app, window) =>
+        {
+            await Type(app, "/loop 1m say the time");
+            await Until(app, () => window.State == "loop: say the time · 1:00", "the countdown");
+            Assert.Contains("  next: ", window.Title);
+            Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString() == "Loop: \"say the time\" 1m after every turn ends.");
+
+            h.Time.Advance(TimeSpan.FromMinutes(1));
+            await Until(app, () => Answers(window) == 1 && window.State == "loop: say the time · 1:00", "the loop's turn and the next countdown");
+            Assert.Contains(window.Transcript.Blocks, b => b.Kind == BlockKind.User && b.Body.ToString() == "⏰ loop: say the time");
+
+            await Type(app, "/loop");
+            await Until(app, () => window.State == "Ready", "the plain idle look");
+            Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString() == "Removed from the schedule: loop every 1m: say the time.");
+            Assert.DoesNotContain("next:", window.Title);
+        });
+    }
+
+    [Fact]
     public void Goal_alone_says_there_is_none_and_is_refused_with_text_while_a_run_is_going()
     {
         using var h = new SessionHarness();

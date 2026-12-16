@@ -100,17 +100,8 @@ public sealed record SessionStatus(
         (string?)json["goal"],
         ReadSchedule(json["schedule"] as JsonArray));
 
-    public JsonObject ToJson() => new()
-    {
-        ["id"] = Id, ["folder"] = Folder, ["title"] = Title, ["agent"] = Agent, ["model"] = Model, ["effort"] = Effort,
-        ["live"] = Live, ["pid"] = Pid, ["state"] = State, ["contextTokens"] = ContextTokens, ["contextWindow"] = ContextWindow,
-        ["contextPercent"] = ContextPercent is { } p ? Math.Round(p, 1) : null, ["messages"] = Messages, ["queued"] = Queued,
-        ["lastMessageId"] = LastMessageId, ["lastSeq"] = LastSeq, ["lastUsedAt"] = Timestamps.Utc(LastUsedAt), ["goal"] = Goal,
-        ["schedule"] = WriteSchedule(Schedule ?? []),
-    };
-
     /// <summary>Each entry as <c>{ kind, description, prompt, interval, due }</c>: the interval in seconds (null for a wake-up), due in UTC (null while a loop's run goes on).</summary>
-    private static JsonArray WriteSchedule(IReadOnlyList<ScheduleEntry> entries)
+    public static JsonArray ScheduleJson(IReadOnlyList<ScheduleEntry> entries)
     {
         var array = new JsonArray();
         foreach (var entry in entries)
@@ -128,7 +119,16 @@ public sealed record SessionStatus(
         return array;
     }
 
-    /// <summary>The entries of <see cref="WriteSchedule"/>; a wake-up's delay is not in the JSON, so it reads as zero.</summary>
+    public JsonObject ToJson() => new()
+    {
+        ["id"] = Id, ["folder"] = Folder, ["title"] = Title, ["agent"] = Agent, ["model"] = Model, ["effort"] = Effort,
+        ["live"] = Live, ["pid"] = Pid, ["state"] = State, ["contextTokens"] = ContextTokens, ["contextWindow"] = ContextWindow,
+        ["contextPercent"] = ContextPercent is { } p ? Math.Round(p, 1) : null, ["messages"] = Messages, ["queued"] = Queued,
+        ["lastMessageId"] = LastMessageId, ["lastSeq"] = LastSeq, ["lastUsedAt"] = Timestamps.Utc(LastUsedAt), ["goal"] = Goal,
+        ["schedule"] = ScheduleJson(Schedule ?? []),
+    };
+
+    /// <summary>The entries of <see cref="ScheduleJson"/>; a wake-up's delay is not in the JSON, so it reads as zero.</summary>
     private static IReadOnlyList<ScheduleEntry> ReadSchedule(JsonArray? array)
     {
         if (array is null)
