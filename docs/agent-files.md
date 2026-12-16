@@ -99,6 +99,7 @@ to the model**, so a tool that is missing behaves like one on `deny`. `/agent` e
 | `question` | Ask the user a question with options |
 | `subagent` | Hand a task to a sub-agent that runs inside the session |
 | `review` | Have a reviewer check the agent's own work against a text and return its verdict and reason. Not in the default agents (see below) |
+| `wakeup` | Schedule a turn for itself some seconds after the current one ends, to come back to a build or a deploy. Not in the default agents (see below) |
 | `session_start`, `session_list`, `session_read`, `session_send`, `session_wait`, `session_answer`, `session_stop` | Start and steer other sessions, for a coordinator |
 | `mcp__<server>__<tool>` | A tool of an MCP server from `mcp.json` |
 
@@ -108,6 +109,13 @@ to the model**, so a tool that is missing behaves like one on `deny`. `/agent` e
   session's model and effort, with its steps and tool calls counted in the run's limits. The agent gets
   `<verdict>: <reason>` as the tool result; a review that ends without a verdict is an error result that says why.
   A child session, a sub-agent and the reviewer itself are never offered `review`, so reviews do not nest.
+- **`wakeup` is opt-in** in the same way: add `"wakeup": "allow"` to an agent's `tools`. It takes `delay` (seconds,
+  10 to 86400), `prompt` (the message the model gets when it wakes) and `description` (what it waits for, which kc
+  shows). The countdown starts when the turn ends, and the wake-up then runs as a turn of its own (see
+  [Scheduled turns](../README.md#scheduled-turns)). The model has one wake-up at a time: a new call replaces the pending
+  one, and a delay out of range is an error result. It fires once; to keep checking, the model calls it again in the
+  turn it starts. It is offered only where scheduled turns fire, the window and `kc run --cli-interactive`; a plain
+  `kc run`, a child session and a sub-agent are never offered it.
 - **`allow`** runs the call. **`ask`** prompts first: allow once, always allow (for the rest of the session), or
   deny. **`deny`** hides the tool.
 - **Wildcards** work for MCP tools: `mcp__files__*` covers everything that server offers, now and later. The

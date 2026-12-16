@@ -83,6 +83,12 @@ internal static class SessionWiring
                 builtIn.Add(new ReviewTool(session));
             }
 
+            // Only where a scheduled turn can fire; like review, an agent has it only when its tools list it.
+            if (session.CanSchedule)
+            {
+                builtIn.Add(new WakeUpTool(session));
+            }
+
             return new GatedToolBox(
                 profile.Config,
                 () => builtIn.Concat(session.Mcp.Tools),
