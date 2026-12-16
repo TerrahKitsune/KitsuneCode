@@ -645,11 +645,12 @@ internal sealed partial class ChatWindow
         }
         try
         {
-            _host.Open(id);
+            // A session whose agent file is gone opens with the agent that is selected now.
+            _host.Open(id, fallbackAgent: _host.Session?.Agent.Name);
         }
         catch (Exception e) when (e is SessionException or ConfigException)
         {
-            // The id may not exist, or the stored agent or model may be gone from the config: the current session stays open.
+            // The id may not exist, or the stored model may be gone from the config: the current session stays open.
             Notice($"Can't open session {id}: {e.Message}", error: true);
             return;
         }

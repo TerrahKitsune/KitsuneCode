@@ -301,7 +301,8 @@ public sealed partial class AgentSession : IDisposable
     /// <param name="agent">The agent to switch to; null keeps the one the session last used.</param>
     /// <param name="model">The model to switch to; null keeps the one the session last used.</param>
     /// <param name="parentId">Set when the session's parent starts it again as its child; a session a person opens has no parent line.</param>
-    public static AgentSession Resume(SessionServices services, IRunEventSink sink, string sessionId, string? agent, string? model, string? parentId = null)
+    /// <param name="fallbackAgent">Takes the place of the agent the session last used when that agent's file is gone; null refuses such a session.</param>
+    public static AgentSession Resume(SessionServices services, IRunEventSink sink, string sessionId, string? agent, string? model, string? parentId = null, string? fallbackAgent = null)
     {
         var info = services.Store.GetSession(sessionId) ?? throw new SessionException($"No session {sessionId}.");
         if (parentId is not null)
@@ -319,7 +320,7 @@ public sealed partial class AgentSession : IDisposable
             session.FilesRead.Restore(services.Store.FileReads(sessionId));
             session.MarkInterrupted();
             string? saved = info.LastModel;
-            session.Select(agent ?? info.LastAgent ?? services.Config.App.Defaults.Agent, model ?? info.LastModel, info.ReasoningEffort);
+            session.Select(agent ?? session.LastAgentOr(fallbackAgent), model ?? info.LastModel, info.ReasoningEffort);
 
             // The model the session was saved with is the one its user last saw: a server that has another loaded now is a swap.
             if (session.IsSingle && saved is not null && services.Config.App.SameModel(saved, session.Model.Name))
@@ -562,6 +563,20 @@ public sealed partial class AgentSession : IDisposable
         _lock?.Dispose();
         _lock = null;
         Info.LivePid = null;
+    }
+
+    /// <summary>The agent the session last used; when its file is gone, <paramref name="fallback"/> takes its place and the user is told.</summary>
+    private string LastAgentOr(string? fallback)
+    {
+        var config = _services.Config;
+        string last = Info.LastAgent ?? config.App.Defaults.Agent;
+        if (fallback is null || config.Agents.ContainsKey(last))
+        {
+            return last;
+        }
+
+        Notify($"Agent '{last}' no longer exists; using '{fallback}'.");
+        return fallback;
     }
 
     private void Select(string agentName, string? modelName, string? effort)

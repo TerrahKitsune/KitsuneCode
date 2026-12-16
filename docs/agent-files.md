@@ -8,6 +8,9 @@ agent says so.
 - An agent file anywhere else is used by its path: `kc --agent C:\work\review.agent.json`. Relative paths inside
   such a file (prompt files, skill folders, hook scripts) are resolved from the file's own folder. In `agents\`,
   write those paths in full, or from the home folder with `%USERPROFILE%` or a leading `~`.
+- A session keeps the agent it last used. If that agent's file has since been removed or renamed, opening the
+  session in the window gives it the agent of the session open now, with a notice; `kc run --session` refuses it
+  unless `--agent` names one.
 
 The first run creates three agents: `build` (all built-in tools), `plan` (read-only) and `coordinator` (starts and
 steers other sessions).

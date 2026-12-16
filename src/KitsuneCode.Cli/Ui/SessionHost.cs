@@ -62,8 +62,8 @@ internal sealed class SessionHost(SessionServices services, IRunEventSink sink) 
     public AgentSession OpenNew(string folder, string? agent = null, string? model = null) =>
         Replace(() => AgentSession.Create(_services, sink, folder, agent, model));
 
-    public AgentSession Open(string id, string? agent = null, string? model = null) =>
-        Replace(() => AgentSession.Resume(_services, sink, id, agent, model));
+    public AgentSession Open(string id, string? agent = null, string? model = null, string? fallbackAgent = null) =>
+        Replace(() => AgentSession.Resume(_services, sink, id, agent, model, fallbackAgent: fallbackAgent));
 
     public void Close()
     {

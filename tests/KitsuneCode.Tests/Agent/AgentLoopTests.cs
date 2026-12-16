@@ -240,6 +240,26 @@ public class AgentLoopTests
         Assert.Equal(3, h.Provider.Requests[1].Messages.Count);
     }
 
+    [Fact]
+    public async Task A_session_whose_agent_file_is_gone_opens_with_the_fallback_agent_and_a_notice_and_is_refused_without_one()
+    {
+        using var h = new SessionHarness(paths => File.WriteAllText(Path.Combine(paths.AgentsDir, "log.json"), """{ "name": "log" }"""));
+        h.Provider.Text("one");
+        string id;
+        using (var session = h.NewSession("log"))
+        {
+            id = session.Id;
+            await session.RunAsync("first", CancellationToken.None);
+        }
+        File.Delete(Path.Combine(h.Paths.AgentsDir, "log.json"));
+
+        Assert.Throws<ConfigException>(() => AgentSession.Resume(h.Services(), h.Sink, id, null, null));
+
+        using var resumed = AgentSession.Resume(h.Services(), h.Sink, id, null, null, fallbackAgent: "plan");
+        Assert.Equal("plan", resumed.Agent.Name);
+        Assert.Contains(h.Sink.Of<Notice>(), n => n.Message == "Agent 'log' no longer exists; using 'plan'.");
+    }
+
     private sealed class EchoTool : ITool
     {
         public string Name => "echo";
