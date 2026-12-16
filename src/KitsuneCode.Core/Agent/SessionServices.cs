@@ -17,6 +17,12 @@ public sealed class SessionServices
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
     public int ProcessId { get; init; } = Environment.ProcessId;
 
+    /// <summary>The clock the session's schedule counts by.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>Whether this front end stays alive between turns and fires scheduled turns (the window, <c>kc run --cli-interactive</c>); a session elsewhere cannot schedule.</summary>
+    public bool RunsScheduledTurns { get; init; }
+
     /// <summary>Answers MCP elicitations; headless declines.</summary>
     public IElicitationHandler Elicitation { get; init; } = new FixedElicitationAnswer("decline");
 

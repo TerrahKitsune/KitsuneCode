@@ -1,0 +1,81 @@
+namespace KitsuneCode.Core.Agent;
+
+/// <content>
+/// The schedule: prompts the session runs later, the model's wake-up and the user's loop. It is session state, saved on the session's row with
+/// each entry's due time, and counts down from the end of every run; the front end that keeps the session open fires what comes due.
+/// </content>
+public sealed partial class AgentSession
+{
+    private readonly SessionSchedule _schedule;
+
+    /// <summary>
+    /// False for a sub-agent, a child session, and a session whose front end does not stay alive between turns (plain <c>kc run</c>): they set nothing on the
+    /// schedule, and a schedule saved on the session does not count down there.
+    /// </summary>
+    public bool CanSchedule => !IsSubAgent && Info.ParentId is null && _services.RunsScheduledTurns;
+
+    /// <summary>The entries on the schedule, with their due times.</summary>
+    public IReadOnlyList<ScheduleEntry> Schedule => _schedule.Entries;
+
+    /// <summary>When the next entry comes due, or null when none counts down.</summary>
+    public DateTimeOffset? NextDue => _schedule.NextDue;
+
+    /// <summary>The model's wake-up: <paramref name="prompt"/> is sent <paramref name="delay"/> after the run ends. Replaces a pending one, which is returned.</summary>
+    public ScheduleEntry? ScheduleWakeUp(TimeSpan delay, string prompt, string description)
+    {
+        RequireCanSchedule();
+        var replaced = _schedule.SetWakeUp(delay, prompt, description);
+        SaveSchedule();
+        return replaced;
+    }
+
+    /// <summary>The user's loop: <paramref name="prompt"/> is sent <paramref name="interval"/> after every run end. Replaces the loop there was, which is returned.</summary>
+    public ScheduleEntry? SetLoop(TimeSpan interval, string prompt)
+    {
+        RequireCanSchedule();
+        var replaced = _schedule.SetLoop(interval, prompt);
+        SaveSchedule();
+        return replaced;
+    }
+
+    /// <summary>Removes every entry, the user's loop and the model's wake-up alike; returns what was removed.</summary>
+    public IReadOnlyList<ScheduleEntry> ClearSchedule()
+    {
+        var removed = _schedule.Clear();
+        if (removed.Count > 0)
+        {
+            SaveSchedule();
+        }
+
+        return removed;
+    }
+
+    /// <summary>A run ended: every entry counts down again from now. Only where the schedule ticks.</summary>
+    private void ArmSchedule()
+    {
+        if (!CanSchedule || _schedule.IsEmpty)
+        {
+            return;
+        }
+
+        _schedule.ArmAll();
+        SaveSchedule();
+    }
+
+    private void RequireCanSchedule()
+    {
+        if (!CanSchedule)
+        {
+            throw new SessionException(IsSubAgent || Info.ParentId is not null
+                ? "A sub-agent or a child session cannot schedule turns."
+                : "Scheduled turns need a kc that stays open between turns: the window or kc run --cli-interactive.");
+        }
+    }
+
+    private void SaveSchedule()
+    {
+        Info.Schedule = _schedule.Entries;
+        _services.Store.UpdateSession(Info);
+        RaiseChanged();
+    }
+}

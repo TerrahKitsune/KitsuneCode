@@ -59,6 +59,12 @@ internal sealed class SessionHarness : IDisposable
     /// <summary>Stands in for the window's browser when an MCP server asks for a sign-in; null, as headless, signs in nowhere.</summary>
     public KitsuneCode.Core.Mcp.IMcpSignIn? McpSignIn { get; set; }
 
+    /// <summary>The clock of the sessions' schedules.</summary>
+    public FakeTime Time { get; } = new();
+
+    /// <summary>Like the window and <c>kc run --cli-interactive</c>, which fire scheduled turns; headless leaves it off.</summary>
+    public bool RunsScheduledTurns { get; set; }
+
     public string Dir => _dir.Path;
 
     /// <summary>Adds a model entry (<c>{ "id": … }</c>, no provider field) to the harness's llama provider file.</summary>
@@ -84,6 +90,8 @@ internal sealed class SessionHarness : IDisposable
         GenerateTitles = GenerateTitles,
         ChildLauncher = ChildLauncher,
         McpSignIn = McpSignIn,
+        Time = Time,
+        RunsScheduledTurns = RunsScheduledTurns,
         Tools = ToolBoxFactory ?? ((_, _) => new ToolBox(Tools)),
         Delay = (delay, token) =>
         {

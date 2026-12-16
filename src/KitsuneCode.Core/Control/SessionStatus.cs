@@ -25,7 +25,8 @@ public sealed record SessionStatus(
     string? LastMessageId,
     int LastSeq,
     DateTimeOffset LastUsedAt,
-    string? Goal = null)
+    string? Goal = null,
+    IReadOnlyList<ScheduleEntry>? Schedule = null)
 {
     public const int FormatVersion = 1;
     public const string Idle = "idle";
@@ -55,7 +56,8 @@ public sealed record SessionStatus(
         session.LastMessageId,
         session.LastSeq,
         session.Info.LastUsedAt,
-        session.Goal);
+        session.Goal,
+        session.Schedule);
 
     /// <summary>Read from the store. The context window is a config matter, so a stored status has none.</summary>
     public static SessionStatus FromStore(SessionInfo info, long contextTokens, bool live, string state, (string Id, int Seq)? lastMessage = null) => new(
@@ -75,7 +77,8 @@ public sealed record SessionStatus(
         lastMessage?.Id,
         lastMessage?.Seq ?? 0,
         info.LastUsedAt,
-        info.Goal);
+        info.Goal,
+        info.Schedule);
 
     public static SessionStatus FromJson(JsonObject json) => new(
         (string)json["id"]!,
@@ -94,7 +97,8 @@ public sealed record SessionStatus(
         (string?)json["lastMessageId"],
         (int?)json["lastSeq"] ?? 0,
         Timestamps.ParseUtc((string)json["lastUsedAt"]!),
-        (string?)json["goal"]);
+        (string?)json["goal"],
+        ReadSchedule(json["schedule"] as JsonArray));
 
     public JsonObject ToJson() => new()
     {
@@ -102,5 +106,41 @@ public sealed record SessionStatus(
         ["live"] = Live, ["pid"] = Pid, ["state"] = State, ["contextTokens"] = ContextTokens, ["contextWindow"] = ContextWindow,
         ["contextPercent"] = ContextPercent is { } p ? Math.Round(p, 1) : null, ["messages"] = Messages, ["queued"] = Queued,
         ["lastMessageId"] = LastMessageId, ["lastSeq"] = LastSeq, ["lastUsedAt"] = Timestamps.Utc(LastUsedAt), ["goal"] = Goal,
+        ["schedule"] = WriteSchedule(Schedule ?? []),
     };
+
+    /// <summary>Each entry as <c>{ kind, description, prompt, interval, due }</c>: the interval in seconds (null for a wake-up), due in UTC (null while a loop's run goes on).</summary>
+    private static JsonArray WriteSchedule(IReadOnlyList<ScheduleEntry> entries)
+    {
+        var array = new JsonArray();
+        foreach (var entry in entries)
+        {
+            array.Add(new JsonObject
+            {
+                ["kind"] = entry.Kind,
+                ["description"] = entry.Description,
+                ["prompt"] = entry.Prompt,
+                ["interval"] = entry.IsWakeUp ? null : (long)entry.Interval.TotalSeconds,
+                ["due"] = entry.Due is { } due ? Timestamps.Utc(due) : null,
+            });
+        }
+
+        return array;
+    }
+
+    /// <summary>The entries of <see cref="WriteSchedule"/>; a wake-up's delay is not in the JSON, so it reads as zero.</summary>
+    private static IReadOnlyList<ScheduleEntry> ReadSchedule(JsonArray? array)
+    {
+        if (array is null)
+        {
+            return [];
+        }
+
+        return array.OfType<JsonObject>().Select(entry => new ScheduleEntry(
+            (string)entry["kind"]!,
+            (string)entry["prompt"]!,
+            (string?)entry["description"],
+            TimeSpan.FromSeconds((long?)entry["interval"] ?? 0),
+            entry["due"] is { } due ? Timestamps.ParseUtc((string)due!) : null)).ToList();
+    }
 }

@@ -83,7 +83,7 @@ public class SubagentStorageTests
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "ALTER TABLE sessions DROP COLUMN goal; ALTER TABLE messages DROP COLUMN subagent_id; DELETE FROM schema_version WHERE version IN (9, 10)";
+            command.CommandText = "ALTER TABLE sessions DROP COLUMN schedule; ALTER TABLE sessions DROP COLUMN goal; ALTER TABLE messages DROP COLUMN subagent_id; DELETE FROM schema_version WHERE version IN (9, 10, 11)";
             command.ExecuteNonQuery();
         }
 

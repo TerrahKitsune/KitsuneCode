@@ -27,6 +27,9 @@ public sealed class SessionInfo
     /// <summary>The goal the session works towards until a reviewer says it holds (<c>/goal</c>), or null for a regular session.</summary>
     public string? Goal { get; set; }
 
+    /// <summary>The prompts the session runs later (the model's wake-up, the user's loop), each with its due time; empty for none.</summary>
+    public IReadOnlyList<Agent.ScheduleEntry> Schedule { get; set; } = [];
+
     /// <summary>The title, or a placeholder for a session without one.</summary>
     public string DisplayTitle => Display(Title);
 

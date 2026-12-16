@@ -63,6 +63,7 @@ public sealed partial class AgentSession : IDisposable
         _hooks = new SessionHooks(this);
         Info = info;
         _messages = messages;
+        _schedule = new SessionSchedule(services.Time, info.Schedule);
         Permissions = new SessionPermissions();
         Log = new FileLog(Path.Combine(services.Config.Paths.SessionLogDir(info.Id), "session.log"));
         FilesRead = new FileReadTracker((path, stamp) => services.Store.SaveFileRead(info.Id, path, stamp));
@@ -93,6 +94,7 @@ public sealed partial class AgentSession : IDisposable
         _hooks = new SessionHooks(this);
         Info = parent.Info;
         _messages = [];
+        _schedule = parent._schedule;
         Permissions = new SessionPermissions(parent.Permissions);
         Log = parent.Log;
         FilesRead = parent.FilesRead;
@@ -668,6 +670,11 @@ public sealed partial class AgentSession : IDisposable
         if (!working && _goalLoopActive)
         {
             return;
+        }
+
+        if (!working)
+        {
+            ArmSchedule();
         }
 
         Volatile.Write(ref _working, working);

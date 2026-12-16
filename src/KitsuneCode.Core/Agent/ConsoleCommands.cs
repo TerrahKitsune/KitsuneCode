@@ -117,10 +117,20 @@ public sealed class ConsoleCommands(
     {
         RefuseWhileRunning();
         bool hadGoal = session.Goal is not null;
-        session.Clear();
+        var unscheduled = session.Clear();
+        string text = "Cleared the session.";
+        if (hadGoal)
+        {
+            text += " The goal is removed.";
+        }
+
+        if (unscheduled.Count > 0)
+        {
+            text += $" Removed from the schedule: {Listed(unscheduled)}.";
+        }
 
         // Reported before the hooks, which may add messages: the cut is never hidden behind what follows it.
-        var cleared = Report("clear", string.Empty, new CommandResult(hadGoal ? "Cleared the session. The goal is removed." : "Cleared the session."));
+        var cleared = Report("clear", string.Empty, new CommandResult(text));
 
         // The hooks start before anyone can start a run, so that run finds them pending and waits for them.
         _ = session.StartAsync("clear", CancellationToken.None).ContinueWith(
@@ -267,6 +277,8 @@ public sealed class ConsoleCommands(
             : $"Started a turn with skill {skill.Name}. kc wait gives the outcome.";
         return Report(skill.Name, argument, new CommandResult(text, Delivery: sent));
     }
+
+    private static string Listed(IEnumerable<ScheduleEntry> entries) => string.Join("; ", entries.Select(e => e.Summary));
 
     private static string Required(string command, string value, string what) =>
         value.Length > 0 ? value : throw new SessionException($"{command} needs {what}.");

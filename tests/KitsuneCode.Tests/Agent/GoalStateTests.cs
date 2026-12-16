@@ -62,7 +62,7 @@ public class GoalStateTests
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "ALTER TABLE sessions DROP COLUMN goal; DELETE FROM schema_version WHERE version = 10;";
+            command.CommandText = "ALTER TABLE sessions DROP COLUMN schedule; ALTER TABLE sessions DROP COLUMN goal; DELETE FROM schema_version WHERE version IN (10, 11);";
             command.ExecuteNonQuery();
         }
 

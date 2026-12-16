@@ -17,16 +17,18 @@ public sealed partial class AgentSession
     private string? _unstoredPrompt;
 
     /// <summary>
-    /// Deletes every message of the session (<c>/clear</c>): the store, the context and the usage. The id, title,
+    /// Deletes every message of the session (<c>/clear</c>): the store, the context and the usage. The goal and the schedule go with them. The id, title,
     /// folder, agent and model stay, and the session stays stored. The caller runs the SessionStart hooks (source
-    /// <c>clear</c>) afterwards.
+    /// <c>clear</c>) afterwards. Returns what was removed from the schedule.
     /// </summary>
-    public void Clear()
+    public IReadOnlyList<ScheduleEntry> Clear()
     {
         if (Goal is not null)
         {
             SetGoal(null);
         }
+
+        var unscheduled = ClearSchedule();
 
         _services.Store.DeleteMessagesFrom(Id, 0);
         lock (_messagesLock)
@@ -41,6 +43,7 @@ public sealed partial class AgentSession
         _contextTokens = 0;
         _pendingChars = SystemPrompt.Length;
         Log.Write("session cleared");
+        return unscheduled;
     }
 
     /// <summary>What <see cref="UndoLastTurn"/> would take back, without taking it: the prompt and how many messages go, the prompt included. Null when there is no turn.</summary>
