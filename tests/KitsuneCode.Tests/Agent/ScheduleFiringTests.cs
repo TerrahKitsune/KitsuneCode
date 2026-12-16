@@ -111,6 +111,30 @@ public class ScheduleFiringTests
     }
 
     [Fact]
+    public async Task A_loop_whose_turn_never_ended_fires_once_on_reopen_with_a_notice()
+    {
+        using var h = new SessionHarness { RunsScheduledTurns = true };
+        string id;
+        using (var session = h.NewSession())
+        {
+            id = session.Id;
+            h.Provider.Text("hello");
+            await session.RunAsync("hi", Token);
+            session.SetLoop(OneMinute, "check the logs");
+            h.Time.Advance(OneMinute);
+            Assert.NotNull(session.TakeDue());
+        }
+
+        h.Time.Advance(TimeSpan.FromHours(3));
+        using var reopened = AgentSession.Resume(h.Services(), h.Sink, id, null, null);
+
+        Assert.Equal(h.Time.GetUtcNow(), reopened.NextDue);
+        Assert.Equal("check the logs", reopened.TakeDue()!.Prompt);
+        Assert.Contains(h.Sink.Of<Notice>(), n => n.Message.StartsWith("overdue loop every 1m: check the logs (was due ", StringComparison.Ordinal));
+        Assert.Null(reopened.TakeDue());
+    }
+
+    [Fact]
     public async Task A_plain_run_never_takes_a_due_entry()
     {
         using var h = new SessionHarness { RunsScheduledTurns = true };

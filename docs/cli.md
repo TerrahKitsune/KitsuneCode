@@ -190,8 +190,8 @@ is live and reads the store otherwise. A session with a goal (see [`kc command`]
 A session with something scheduled (see [Scheduled turns](../README.md#scheduled-turns)) shows one line per entry, with its
 kind, due time and description or prompt, and `kc sessions` marks it with `next: <time>`. `--json` has `schedule`, an array
 of `{ "kind": "wakeup" | "loop", "description", "prompt", "interval", "due" }`: `description` is null for a loop,
-`interval` is the loop's in seconds (null for a wake-up), and `due` is UTC (null while the turn a loop started runs). It is
-empty when nothing is scheduled; each entry of `kc sessions --json` has it too.
+`interval` is in seconds (the wake-up's delay or the loop's interval), and `due` is UTC (null while the turn a loop
+started runs). It is empty when nothing is scheduled; each entry of `kc sessions --json` has it too.
 
 ## kc read
 
@@ -304,8 +304,9 @@ kc wait <id> [--timeout 10m] [--quiet | --json]
 ```
 
 Waits until the session's turn ends or it asks for input, then prints the final answer. Ctrl+C stops waiting and
-does not touch the session. It exits with 0 when the turn finished, 3 for a run limit, 130 when cancelled, 4 when
-the session waits for input and 5 when `--timeout` ran out. A session that does not answer
+does not touch the session. It exits with 0 when the turn finished, 3 for a run limit, 6 when the context is full,
+7 when a goal waits for the model's wake-up, 130 when cancelled, 4 when the session waits for input and 5 when
+`--timeout` ran out. A session that does not answer
 at all is given up with an error: ten seconds after the timeout here, and two minutes after it for `kc send --wait`
 and `kc command --wait`.
 

@@ -25,7 +25,7 @@ public sealed partial class AgentSession
     /// <summary>The entry that comes due next and the time left until it does (zero once due), for a countdown; null when none counts down.</summary>
     public (ScheduleEntry Entry, TimeSpan Left)? NextScheduled()
     {
-        if (_schedule.Entries.Where(e => e.Due is not null).OrderBy(e => e.Due).FirstOrDefault() is not { Due: { } due } next)
+        if (_schedule.Next is not { Due: { } due } next)
         {
             return null;
         }
@@ -75,7 +75,7 @@ public sealed partial class AgentSession
             return null;
         }
 
-        if (entry.Due < _schedule.OpenedAt)
+        if (entry.Due <= _schedule.OpenedAt)
         {
             Notify($"overdue {entry.Summary} (was due {Timestamps.LocalShort(entry.Due.Value)}), running now");
         }

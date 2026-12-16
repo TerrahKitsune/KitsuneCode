@@ -97,7 +97,7 @@ internal static class Help
                                              nothing scheduled (a /loop or the model's wake-up keeps it alive)
 
             Exit codes: 0 finished, 1 failure, 2 usage error or the session is open in another kc, 3 a run limit was
-            reached, 6 the context is full, 7 a goal waits for the model's wake-up, 130 cancelled.
+            reached, 6 the context is full, 130 cancelled.
 
             Example (PowerShell):
               "Run the tests and fix what fails" | kc run --agent build --max-wall-time 30m
@@ -220,7 +220,8 @@ internal static class Help
                                      to standard error with exit 1 before any event
 
             Exit codes with --wait or --events: 0 finished, 1 failure or not live, 3 a run limit, 4 waiting for input (see
-            kc pending), 5 the timeout ran out, 130 cancelled.
+            kc pending), 5 the timeout ran out, 6 the context is full, 7 a goal waits for the model's wake-up,
+            130 cancelled.
 
             Example:
               kc send ses_01ab "Also update the tests" --wait --timeout 20m
@@ -237,7 +238,7 @@ internal static class Help
               --json                 the done event, not the answer
 
             Exit codes: 0 finished, 1 failure or not live, 3 a run limit, 4 waiting for input, 5 the timeout ran
-            out, 130 cancelled.
+            out, 6 the context is full, 7 a goal waits for the model's wake-up, 130 cancelled.
             """,
         ["pending"] = """
             kc pending <id> [--json]

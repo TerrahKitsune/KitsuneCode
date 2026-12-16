@@ -100,7 +100,7 @@ public sealed record SessionStatus(
         (string?)json["goal"],
         ReadSchedule(json["schedule"] as JsonArray));
 
-    /// <summary>Each entry as <c>{ kind, description, prompt, interval, due }</c>: the interval in seconds (null for a wake-up), due in UTC (null while a loop's run goes on).</summary>
+    /// <summary>Each entry as <c>{ kind, description, prompt, interval, due }</c>: the interval in seconds (a wake-up's delay, a loop's interval), due in UTC (null while a loop's run goes on).</summary>
     public static JsonArray ScheduleJson(IReadOnlyList<ScheduleEntry> entries)
     {
         var array = new JsonArray();
@@ -111,7 +111,7 @@ public sealed record SessionStatus(
                 ["kind"] = entry.Kind,
                 ["description"] = entry.Description,
                 ["prompt"] = entry.Prompt,
-                ["interval"] = entry.IsWakeUp ? null : (long)entry.Interval.TotalSeconds,
+                ["interval"] = (long)entry.Interval.TotalSeconds,
                 ["due"] = entry.Due is { } due ? Timestamps.Utc(due) : null,
             });
         }
@@ -140,7 +140,7 @@ public sealed record SessionStatus(
             (string)entry["kind"]!,
             (string)entry["prompt"]!,
             (string?)entry["description"],
-            TimeSpan.FromSeconds((long?)entry["interval"] ?? 0),
+            TimeSpan.FromSeconds((long)entry["interval"]!),
             entry["due"] is { } due ? Timestamps.ParseUtc((string)due!) : null)).ToList();
     }
 }

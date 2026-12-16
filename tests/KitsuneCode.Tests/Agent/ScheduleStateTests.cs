@@ -263,9 +263,9 @@ public class ScheduleStateTests
         Assert.Equal("wakeup", (string?)entries[1]!["kind"]);
         Assert.Equal("the build", (string?)entries[1]!["description"]);
         Assert.Equal("look again", (string?)entries[1]!["prompt"]);
-        Assert.Null(entries[1]!["interval"]);
+        Assert.Equal(60, (long?)entries[1]!["interval"]);
         Assert.Equal(KitsuneCode.Core.Timestamps.Utc(h.Time.GetUtcNow() + TimeSpan.FromSeconds(60)), (string?)entries[1]!["due"]);
-        Assert.Equal(["check the logs", "look again"], restored.Schedule!.Select(e => e.Prompt));
+        Assert.Equal([("check the logs", FiveMinutes), ("look again", TimeSpan.FromSeconds(60))], restored.Schedule!.Select(e => (e.Prompt, e.Interval)));
         Assert.Empty(empty["schedule"]!.AsArray());
     }
 }
