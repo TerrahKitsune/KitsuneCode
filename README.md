@@ -22,7 +22,8 @@ unattended.
 
 ## Build
 
-You need the .NET 10 SDK (the version is pinned in [global.json](global.json)).
+You need the .NET 11 SDK or newer: [global.json](global.json) names the oldest that works and uses the newest
+installed. kc itself runs on .NET 10.
 
 ```powershell
 dotnet build KitsuneCode.sln -c Release
