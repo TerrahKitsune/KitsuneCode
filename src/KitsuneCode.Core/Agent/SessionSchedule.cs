@@ -17,6 +17,9 @@ public sealed class SessionSchedule(TimeProvider time, IEnumerable<ScheduleEntry
     private readonly List<ScheduleEntry> _entries = [.. entries];
     private readonly Lock _lock = new();
 
+    /// <summary>When the schedule was read: an entry due before then was due while no kc held the session.</summary>
+    public DateTimeOffset OpenedAt { get; } = time.GetUtcNow();
+
     public IReadOnlyList<ScheduleEntry> Entries
     {
         get

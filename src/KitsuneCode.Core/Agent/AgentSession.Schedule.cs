@@ -1,3 +1,5 @@
+using KitsuneCode.Core.Config;
+
 namespace KitsuneCode.Core.Agent;
 
 /// <content>
@@ -48,6 +50,39 @@ public sealed partial class AgentSession
         }
 
         return removed;
+    }
+
+    /// <summary>
+    /// Takes the entry that is due, for the front end to run with <see cref="RunScheduledAsync"/>; null when none is, or where the schedule does not tick.
+    /// An entry that came due while no kc held the session is run once, with a notice; the times it missed are not made up.
+    /// </summary>
+    public ScheduleEntry? TakeDue()
+    {
+        if (!CanSchedule || _schedule.TakeDue() is not { } entry)
+        {
+            return null;
+        }
+
+        if (entry.Due < _schedule.OpenedAt)
+        {
+            Notify($"overdue {entry.Summary} (was due {Timestamps.LocalShort(entry.Due.Value)}), running now");
+        }
+
+        SaveSchedule();
+        return entry;
+    }
+
+    /// <summary>Runs the turn of a scheduled entry, started by its synthetic message; on a session with a goal it is a turn of the goal loop.</summary>
+    public Task<RunResult> RunScheduledAsync(ScheduleEntry entry, CancellationToken cancellationToken, RunLimits? limits = null)
+    {
+        string text = ScheduledMessage.Text(entry);
+        string source = ScheduledMessage.SourceOf(entry);
+        if (Goal is not null)
+        {
+            return GoalRunAsync(text, images: null, startedNow: false, cancellationToken, limits, source);
+        }
+
+        return RunAsync(text, cancellationToken, synthetic: true, limits, source: source);
     }
 
     /// <summary>A run ended: every entry counts down again from now. Only where the schedule ticks.</summary>

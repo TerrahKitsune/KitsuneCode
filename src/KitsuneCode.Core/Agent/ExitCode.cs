@@ -15,5 +15,8 @@ public static class ExitCode
 
     /// <summary>The run ended because the context is full and compaction can't make room (finish reason <c>context</c>).</summary>
     public const int Context = 6;
+
+    /// <summary>A goal run ended because the model scheduled a wake-up (finish <c>scheduled</c>): the session goes on by itself when it fires.</summary>
+    public const int Scheduled = 7;
     public const int Cancelled = 130;
 }

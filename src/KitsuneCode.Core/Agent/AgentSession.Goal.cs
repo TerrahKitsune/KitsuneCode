@@ -55,7 +55,8 @@ public sealed partial class AgentSession
     /// Works towards the session's goal as one run: <paramref name="prompt"/> as a turn (a plain continue when null), then a review, and while the review says
     /// <c>incomplete</c> another turn that carries the goal and the reviewer's reason. It ends with one done event: <c>complete</c> or <c>impossible</c> (the goal is removed),
     /// the finish of a turn that cannot go on (<c>limit</c>, <c>context</c>, <c>error</c>, <c>cancelled</c>), <c>no answer</c> from the reviewer, or <c>paused</c> for a first turn
-    /// that used no tool. A goal that is not complete or impossible stays on the session. A turn that fails on the connection or the server is
+    /// that used no tool, or <c>scheduled</c> for a worker turn that left a wake-up pending (no review: the worker waits for something).
+    /// A goal that is not complete or impossible stays on the session. A turn that fails on the connection or the server is
     /// continued after a wait, as many times as it takes.
     /// </summary>
     /// <param name="prompt">The first turn's prompt, or null to continue the history as it is.</param>
@@ -63,7 +64,8 @@ public sealed partial class AgentSession
     /// <param name="startedNow">True when <c>/goal</c> started this: its first turn must use a tool, or something is wrong and the loop stops without a review.</param>
     /// <param name="cancellationToken">Stops the loop (Esc Esc).</param>
     /// <param name="limits">Limits that override the agent's own for each turn, as for <see cref="RunAsync"/>.</param>
-    public async Task<RunResult> GoalRunAsync(string? prompt, IReadOnlyList<ToolImage>? images, bool startedNow, CancellationToken cancellationToken, RunLimits? limits = null)
+    /// <param name="source">The source of a synthetic first prompt (a scheduled turn's); null for one the user sent.</param>
+    public async Task<RunResult> GoalRunAsync(string? prompt, IReadOnlyList<ToolImage>? images, bool startedNow, CancellationToken cancellationToken, RunLimits? limits = null, string? source = null)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var total = NoTotals;
@@ -77,7 +79,7 @@ public sealed partial class AgentSession
                 Notify($"goal: {Goal}");
             }
 
-            var turn = new GoalTurn(prompt, images, Synthetic: false, Source: null);
+            var turn = new GoalTurn(prompt, images, Synthetic: source is not null, source);
             bool mustUseTools = startedNow;
             while (Goal is { } goal)
             {
@@ -104,6 +106,14 @@ public sealed partial class AgentSession
                 }
 
                 mustUseTools = false;
+
+                // The worker waits for something (a build, a deploy): it is not finished, so there is nothing to review until the wake-up's turn.
+                if (_schedule.WakeUp is { } wakeUp)
+                {
+                    Notify($"goal waits for the wake-up: {wakeUp.Label}");
+                    return Done(new RunResult("scheduled", ExitCode.Scheduled, NoTotals));
+                }
+
                 if (await ReviewAndRecordAsync(goal, new Totals(), cancellationToken, waitOutFailures: true) is not { } review)
                 {
                     return Done(new RunResult("cancelled", ExitCode.Cancelled, NoTotals));

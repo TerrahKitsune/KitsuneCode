@@ -144,6 +144,7 @@ internal sealed partial class ChatWindow : Window
 
         ViewportChanged += (_, _) => FitStatusLine();
         StartChildrenLine();
+        StartScheduleTimer();
 
         _input.KeyDown += OnInputKey;
         _input.ContentChanged += (_, _) =>

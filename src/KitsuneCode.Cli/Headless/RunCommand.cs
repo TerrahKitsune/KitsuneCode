@@ -84,7 +84,7 @@ internal static class RunCommand
         using var store = new SqliteSessionStore(paths.Database);
         using var http = ProviderFactory.CreateHttpClient();
         var pending = options.Interactive ? new PendingInput() : null;
-        var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer(options.Elicitation), pending: pending, remoteAnswersOnly: pending is not null);
+        var services = SessionWiring.Services(config, store, http, new DenyingPermissionPrompt(), new FixedElicitationAnswer(options.Elicitation), pending: pending, remoteAnswersOnly: pending is not null, runsScheduledTurns: options.Interactive);
 
         AgentSession session;
         try

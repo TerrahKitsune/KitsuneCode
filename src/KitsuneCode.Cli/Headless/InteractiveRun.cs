@@ -10,8 +10,8 @@ namespace KitsuneCode.Cli.Headless;
 /// <summary>
 /// <c>kc run --cli-interactive</c>: headless, but alive between turns and controlled through the CLI. A turn starts with
 /// the first prompt on stdin, if any, or <c>kc send</c>; <c>kc cancel</c> stops only the turn; asks wait for
-/// <c>kc answer</c> (they are pending input, not denied); <c>kc end</c>, Ctrl+C, SIGTERM or the idle timeout end it
-/// with exit 0, and the session and its lock are released as for any run.
+/// <c>kc answer</c> (they are pending input, not denied); scheduled turns fire when due; <c>kc end</c>, Ctrl+C, SIGTERM or
+/// the idle timeout (which counts only while nothing is scheduled) end it with exit 0, and the session and its lock are released as for any run.
 /// </summary>
 internal sealed class InteractiveRun : IDisposable
 {
@@ -292,6 +292,23 @@ internal sealed class InteractiveRun : IDisposable
         }
     }
 
+    /// <summary>Starts the turn of a schedule entry that has come due, while no turn runs and no message waits to start one.</summary>
+    private void FireDue()
+    {
+        lock (_gate)
+        {
+            if (_closing || _turn is { IsCompleted: false } || _session.HasQueued)
+            {
+                return;
+            }
+
+            if (_session.TakeDue() is { } entry)
+            {
+                StartTurn(token => _session.RunScheduledAsync(entry, token, _limits));
+            }
+        }
+    }
+
     private string Cancel()
     {
         lock (_gate)
@@ -332,15 +349,27 @@ internal sealed class InteractiveRun : IDisposable
                     break;
                 }
             }
-            if (_idleTimeout is not { } limit || Running || _pending.List().Count > 0)
+            if (Running || _pending.List().Count > 0)
             {
                 continue;
             }
 
+            FireDue();
             DateTime since;
             lock (_gate)
             {
+                // A pending schedule keeps the run alive: the idle time counts from when it became empty, or from the last turn's end if that is later.
+                if (_session.Schedule.Count > 0)
+                {
+                    _idleSince = DateTime.UtcNow;
+                }
+
                 since = _idleSince;
+            }
+
+            if (_idleTimeout is not { } limit)
+            {
+                continue;
             }
 
             if (DateTime.UtcNow - since >= limit)

@@ -633,6 +633,28 @@ public class ChatWindowTests
     }
 
     [Fact]
+    public void The_window_fires_a_wake_up_that_comes_due_while_it_is_idle()
+    {
+        using var h = new SessionHarness { RunsScheduledTurns = true };
+        AgentSession? opened = null;
+        h.ToolBoxFactory = (_, session) =>
+        {
+            opened = session;
+            return new ToolBox(h.Tools);
+        };
+        h.Provider.Text("the build passed");
+        Drive(h, async (app, window) =>
+        {
+            await OnUi(app, () => opened!.ScheduleWakeUp(TimeSpan.FromSeconds(30), "check the build", "the build to finish"));
+            h.Time.Advance(TimeSpan.FromSeconds(30));
+            await Until(app, () => window.State == "Ready" && Answers(window) == 1, "the scheduled turn to run");
+
+            Assert.Contains("check the build", h.Provider.Requests.Single().Messages[^1].Text);
+            Assert.Empty(opened!.Schedule);
+        });
+    }
+
+    [Fact]
     public void Goal_alone_says_there_is_none_and_is_refused_with_text_while_a_run_is_going()
     {
         using var h = new SessionHarness();

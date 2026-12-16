@@ -17,7 +17,7 @@ namespace KitsuneCode.Cli;
 /// <summary>Builds the services a session runs on, the same for the full-screen view and headless mode.</summary>
 internal static class SessionWiring
 {
-    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles = false, IQuestionAsker? questions = null, PendingInput? pending = null, bool remoteAnswersOnly = false, IMcpSignIn? signIn = null)
+    public static SessionServices Services(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles = false, IQuestionAsker? questions = null, PendingInput? pending = null, bool remoteAnswersOnly = false, IMcpSignIn? signIn = null, bool runsScheduledTurns = false)
     {
         if (pending is not null)
         {
@@ -28,10 +28,10 @@ internal static class SessionWiring
         }
         var webClient = WebFetchTool.CreateHttpClient();
         ISearchProvider? searchProvider = config.App.Search is { ApiKey: { } key } ? new TavilySearchProvider(key, webClient) : null;
-        return Build(config, store, http, prompt, elicitation, generateTitles, webClient, searchProvider, questions, signIn);
+        return Build(config, store, http, prompt, elicitation, generateTitles, webClient, searchProvider, questions, signIn, runsScheduledTurns);
     }
 
-    private static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions, IMcpSignIn? signIn)
+    private static SessionServices Build(LoadedConfig config, ISessionStore store, HttpClient http, IPermissionPrompt prompt, IElicitationHandler elicitation, bool generateTitles, HttpClient webClient, ISearchProvider? searchProvider, IQuestionAsker? questions, IMcpSignIn? signIn, bool runsScheduledTurns)
     {
         SessionServices services = null!;
         services = new()
@@ -40,6 +40,7 @@ internal static class SessionWiring
         GenerateTitles = generateTitles && config.App.Titles == TitleMode.Generated,
         Elicitation = elicitation,
         McpSignIn = signIn,
+        RunsScheduledTurns = runsScheduledTurns,
         Store = store,
         Providers = new ProviderFactory(() => services.Config.App, http),
         ChildLauncher = new KcChildLauncher(),

@@ -23,7 +23,7 @@ public sealed class SessionController(AgentSession session) : IDisposable
         }
     }
 
-    /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="ContinueRun"/>, <see cref="CompactNow"/>, <see cref="ReviewNow"/> and <see cref="GoalNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
+    /// <summary>Applies a command. <see cref="SendMessage"/>, <see cref="RunScheduled"/>, <see cref="ContinueRun"/>, <see cref="CompactNow"/>, <see cref="ReviewNow"/> and <see cref="GoalNow"/> start a run, which is then <see cref="CurrentRun"/>.</summary>
     public void Execute(SessionCommand command)
     {
         switch (command)
@@ -31,6 +31,9 @@ public sealed class SessionController(AgentSession session) : IDisposable
             case SendMessage send:
                 // Off the caller's thread: a run starts with hooks and MCP connections that would block a UI.
                 Start(token => Session.RunTurnAsync(send.Text, send.Images, token));
+                return;
+            case RunScheduled scheduled:
+                Start(token => Session.RunScheduledAsync(scheduled.Entry, token));
                 return;
             case ContinueRun:
                 EnsureCanContinue(Session);
