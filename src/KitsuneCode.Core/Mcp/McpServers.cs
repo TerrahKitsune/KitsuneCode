@@ -11,6 +11,8 @@ namespace KitsuneCode.Core.Mcp;
 /// <summary>
 /// <c>Stopped</c>: it was running and has ended (a stdio server exited); the next call to one of its tools starts it again.
 /// <c>Disconnected</c>: the user took it down; it stays down until reconnected, and its tools stay offered.
+/// <c>NeedsSignIn</c>: an http server asked for a sign-in that could not be started or was not finished; a connect that may open the
+/// browser (a call or <c>/mcp</c> in the window) tries again.
 /// </summary>
 public enum McpServerState
 {
@@ -19,13 +21,21 @@ public enum McpServerState
     Connected,
     Failed,
     Stopped,
-    Disconnected
+    Disconnected,
+    NeedsSignIn
 }
 
 /// <summary>Answers an MCP server's elicitation (a form for the user).</summary>
 public interface IElicitationHandler
 {
     ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken);
+}
+
+/// <summary>Opens the browser for an MCP server's sign-in; kc catches the redirect itself. Only the window has one.</summary>
+public interface IMcpSignIn
+{
+    /// <returns>False when no browser can be opened for it now (a sub-agent's call): the call is told the user has to sign in in the window.</returns>
+    ValueTask<bool> OpenBrowserAsync(string server, Uri authorizationUri, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -53,6 +63,8 @@ public sealed class McpServers : IAsyncDisposable
     private readonly IElicitationHandler elicitation;
     private readonly FileLog log;
     private readonly McpToolCache cache;
+    private readonly McpOAuthStore oauth;
+    private readonly IMcpSignIn? signIn;
     private readonly string? scratchpad;
 
     /// <summary>Held while the set of servers or the names of their tools change, never across a wait.</summary>
@@ -65,13 +77,17 @@ public sealed class McpServers : IAsyncDisposable
 
     /// <param name="cacheDir">Where each server's last reported tool list is kept (<c>cache\mcp</c>); null keeps none.</param>
     /// <param name="scratchpad">The session's scratchpad, for <see cref="ScratchpadTag"/>; null when the session has none.</param>
-    public McpServers(McpConfig config, Func<string> workingFolder, IElicitationHandler elicitation, FileLog log, string? cacheDir = null, string? scratchpad = null)
+    /// <param name="oauthDir">Where the sign-ins of servers that ask for one are kept (<c>oauth\</c>); null keeps them for this session only.</param>
+    /// <param name="signIn">Opens the browser for a sign-in; null where none can be (headless).</param>
+    public McpServers(McpConfig config, Func<string> workingFolder, IElicitationHandler elicitation, FileLog log, string? cacheDir = null, string? scratchpad = null, string? oauthDir = null, IMcpSignIn? signIn = null)
     {
         this.workingFolder = workingFolder;
         this.elicitation = elicitation;
         this.log = log;
         this.scratchpad = scratchpad;
+        this.signIn = signIn;
         cache = new McpToolCache(cacheDir, log);
+        oauth = new McpOAuthStore(oauthDir, log);
         foreach (var (name, server) in config.Servers)
         {
             Add(new McpConnection(name, server));
@@ -98,10 +114,13 @@ public sealed class McpServers : IAsyncDisposable
     /// <summary>Tests connect a server in-process instead of starting it.</summary>
     internal Func<string, IClientTransport>? TransportFactory { get; set; }
 
+    /// <summary>How long a person has to sign in in the browser; tests shorten it.</summary>
+    internal TimeSpan SignInLimit { get; set; } = TimeSpan.FromMinutes(5);
+
     /// <summary>The start of a server's tool names: <c>mcp__&lt;alias&gt;__</c>.</summary>
     public static string ToolNamePrefix(string server) => $"{ToolPrefix}{McpToolDefinitions.Sanitized(server)}__";
 
-    public IReadOnlyList<McpServerStatus> Status() => [.. _servers.Values.Select(s => s.Status())];
+    public IReadOnlyList<McpServerStatus> Status() => [.. _servers.Values.Select(s => s.Status() with { SignedIn = IsSignedIn(s) })];
 
     /// <summary>The tools this session refuses for a server (its <c>disabledTools</c> as last applied); empty for an unknown server.</summary>
     public IReadOnlyList<string> DisabledTools(string name) => _servers.TryGetValue(name, out var server) ? server.Config.DisabledTools : [];
@@ -137,9 +156,16 @@ public sealed class McpServers : IAsyncDisposable
         {
             notice($"MCP server {server.Name} failed to start: {server.Error}");
         }
+
+        foreach (var server in unknown.Where(s => s.State == McpServerState.NeedsSignIn))
+        {
+            notice(server.Error!);
+        }
     }
 
-    public async Task<McpServerStatus> ReconnectAsync(string name, AgentConfig agent, CancellationToken cancellationToken)
+    /// <summary>Reconnects a server. Only with <paramref name="maySignIn"/> (<c>c</c> in <c>/mcp</c>) may a server that asks for a sign-in
+    /// open the browser; otherwise it ends in <see cref="McpServerState.NeedsSignIn"/>. A saved sign-in is used, and renewed, either way.</summary>
+    public async Task<McpServerStatus> ReconnectAsync(string name, AgentConfig agent, CancellationToken cancellationToken, bool maySignIn = false)
     {
         var server = Named(name);
         await server.Changing.WaitAsync(cancellationToken);
@@ -147,7 +173,7 @@ public sealed class McpServers : IAsyncDisposable
         {
             server.EnvRemove = agent.EnvRemove;
             await server.DisposeClientAsync();
-            await ConnectAsync(server, cancellationToken);
+            await ConnectAsync(server, maySignIn, cancellationToken);
         }
         finally
         {
@@ -172,6 +198,37 @@ public sealed class McpServers : IAsyncDisposable
         finally
         {
             server.Changing.Release();
+        }
+    }
+
+    /// <summary>
+    /// Signs out of a server: the server is disconnected, its saved sign-in is deleted, and its tokens are revoked where its authorization
+    /// server offers that. The file goes only once the connection is closed, so a refresh on it can't write it back. A revocation that
+    /// fails does not stop the sign out.
+    /// </summary>
+    public async Task SignOutAsync(string name, CancellationToken cancellationToken)
+    {
+        var server = Named(name);
+        McpOAuthFile? saved;
+        await server.Changing.WaitAsync(cancellationToken);
+        try
+        {
+            await server.DisposeClientAsync();
+            saved = oauth.Read(name, url: null);
+            oauth.Delete(name);
+            server.State = McpServerState.Disconnected;
+            server.Error = null;
+            log.Write($"mcp {server.Name}: signed out by the user");
+        }
+        finally
+        {
+            server.Changing.Release();
+        }
+
+        if (saved?.Tokens is { } tokens)
+        {
+            using var http = new HttpClient();
+            await McpOAuthRevocation.RevokeAsync(name, tokens, http, log, cancellationToken);
         }
     }
 
@@ -265,7 +322,7 @@ public sealed class McpServers : IAsyncDisposable
             await server.DisposeClientAsync();
             try
             {
-                await ConnectAsync(server, cancellationToken);
+                await ConnectAsync(server, maySignIn: true, cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -277,6 +334,13 @@ public sealed class McpServers : IAsyncDisposable
             {
                 log.Write($"mcp {server.Name}: started{again} for a call");
                 return null;
+            }
+
+            if (server.State == McpServerState.NeedsSignIn)
+            {
+                return server.SignInOutcome == McpSignInOutcome.NotFinished
+                    ? $"{tool} could not run: the user did not finish signing in to {server.Name}."
+                    : $"{tool} could not run: {server.Name} needs the user to sign in, which can only be done in the window (/mcp).";
             }
 
             string why = $"MCP server {server.Name} could not be started{again}: {server.Error}";
@@ -346,6 +410,9 @@ public sealed class McpServers : IAsyncDisposable
         return PermissionRules.Wildcard(end < 0 ? rest : rest[..end]).IsMatch(server);
     }
 
+    private bool IsSignedIn(McpConnection server) =>
+        server.Config.Type == McpTransport.Http && oauth.Read(server.Name, server.Config.Url)?.Tokens is not null;
+
     private McpConnection Named(string name) => _servers.TryGetValue(name, out var s) ? s : throw new ArgumentException($"No MCP server named {name}.");
 
     /// <summary>Whether <paramref name="server"/> is still one of the session's: not removed, and not replaced by another of its name.</summary>
@@ -398,7 +465,7 @@ public sealed class McpServers : IAsyncDisposable
             if (reconnect)
             {
                 await server.DisposeClientAsync();
-                await ConnectAsync(server, cancellationToken);
+                await ConnectAsync(server, maySignIn: false, cancellationToken);
             }
         }
         finally
@@ -414,7 +481,7 @@ public sealed class McpServers : IAsyncDisposable
         {
             if (server.State == McpServerState.NotStarted && IsCurrent(server))
             {
-                await ConnectAsync(server, cancellationToken);
+                await ConnectAsync(server, maySignIn: false, cancellationToken);
             }
         }
         finally
@@ -434,7 +501,7 @@ public sealed class McpServers : IAsyncDisposable
             }
 
             await server.DisposeClientAsync();
-            await ConnectAsync(server, cancellationToken);
+            await ConnectAsync(server, maySignIn: false, cancellationToken);
             log.Write($"mcp {server.Name}: connected again for the new working folder");
         }
         finally
@@ -443,11 +510,30 @@ public sealed class McpServers : IAsyncDisposable
         }
     }
 
-    /// <summary>Connects a server and asks for its tools. The caller holds the server's <see cref="McpConnection.Changing"/>.</summary>
-    private async Task ConnectAsync(McpConnection server, CancellationToken cancellationToken)
+    /// <summary>
+    /// Connects a server and asks for its tools. The caller holds the server's <see cref="McpConnection.Changing"/>. Only a connect that
+    /// <paramref name="maySignIn"/> opens the browser when an http server asks for a sign-in; it then has <see cref="SignInLimit"/>
+    /// for it instead of the connect timeout.
+    /// </summary>
+    private async Task ConnectAsync(McpConnection server, bool maySignIn, CancellationToken cancellationToken)
+    {
+        await ConnectOnceAsync(server, maySignIn, cancellationToken);
+        if (server.SignInOutcome == McpSignInOutcome.PortBusy)
+        {
+            // The client was registered for a port another program has now: it registers again with a free one.
+            oauth.Write(server.Name, new McpOAuthFile(server.Config.Url!, LoopbackRedirect.FreePort(), Tokens: null));
+            await ConnectOnceAsync(server, maySignIn, cancellationToken);
+        }
+    }
+
+    private async Task ConnectOnceAsync(McpConnection server, bool maySignIn, CancellationToken cancellationToken)
     {
         server.State = McpServerState.Connecting;
         server.Error = null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var connectLimit = TimeSpan.FromMilliseconds(Math.Min(server.Config.TimeoutMs, ConnectTimeoutMs));
+        var flow = new McpSignInFlow(server.Name, server.Config.Url ?? string.Empty, oauth, signIn, maySignIn, timeout, connectLimit, SignInLimit, log);
+        server.SignInFlow = flow;
         try
         {
             var options = new McpClientOptions
@@ -457,9 +543,8 @@ public sealed class McpServers : IAsyncDisposable
                     ElicitationHandler = (request, ct) => server.WhileAFormIsOpenAsync(() => elicitation.ElicitAsync(server.Name, request!, ct)),
                 },
             };
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Min(server.Config.TimeoutMs, ConnectTimeoutMs)));
-            var transport = TransportFactory?.Invoke(server.Name) ?? McpTransports.For(server, workingFolder(), scratchpad, log);
+            timeout.CancelAfter(connectLimit);
+            var transport = TransportFactory?.Invoke(server.Name) ?? McpTransports.For(server, workingFolder(), scratchpad, log, flow);
             server.Client = await McpClient.CreateAsync(transport, options, cancellationToken: timeout.Token);
             if (_disposed)
             {
@@ -476,10 +561,24 @@ public sealed class McpServers : IAsyncDisposable
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
+            await server.DisposeClientAsync();
+            if (flow.SigningIn)
+            {
+                flow.GaveUp();
+            }
+
+            if (flow.Outcome is McpSignInOutcome.NotHere or McpSignInOutcome.NotFinished)
+            {
+                server.State = McpServerState.NeedsSignIn;
+                server.Error = signIn is null
+                    ? $"{server.Name} needs a sign-in, which can only be done in a kc window (c on {server.Name} in /mcp)"
+                    : $"{server.Name} needs a sign-in: connect it in /mcp";
+                return;
+            }
+
             server.State = McpServerState.Failed;
             server.Error = e is OperationCanceledException ? $"no answer within {server.Config.TimeoutMs} ms" : e.Message;
             log.Write($"mcp {server.Name}: failed", e);
-            await server.DisposeClientAsync();
         }
         catch (OperationCanceledException)
         {
@@ -487,6 +586,10 @@ public sealed class McpServers : IAsyncDisposable
             server.State = McpServerState.NotStarted;
             await server.DisposeClientAsync();
             throw;
+        }
+        finally
+        {
+            flow.Close();
         }
     }
 

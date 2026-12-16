@@ -19,7 +19,7 @@ internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSess
 
     private const string AddRow = "+ Add a server";
 
-    private static readonly Dictionary<char, string> ServerKeys = new() { ['a'] = "add", ['r'] = "remove", ['c'] = "connect", ['d'] = "disconnect" };
+    private static readonly Dictionary<char, string> ServerKeys = new() { ['a'] = "add", ['r'] = "remove", ['c'] = "connect", ['d'] = "disconnect", ['s'] = "signout" };
     private static readonly Dictionary<char, string> ToolKeys = new() { ['e'] = "enable", ['d'] = "disable", ['c'] = "connect" };
 
     private readonly McpStore _store = new(paths, session.Log);
@@ -33,7 +33,7 @@ internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSess
         {
             var servers = Servers.Status().OrderBy(s => s.Name, StringComparer.Ordinal).ToList();
             var rows = servers.Select(Row).Append(AddRow).ToList();
-            var pick = Dialogs.Pick(app, "MCP servers", "Enter opens a server · a adds one · r removes · c connects or reconnects · d disconnects (this session only) · Esc closes", rows, ServerKeys, selected);
+            var pick = Dialogs.Pick(app, "MCP servers", "Enter opens a server · a adds one · r removes · c connects, reconnects or signs in · d disconnects (this session only) · s signs out · Esc closes", rows, ServerKeys, selected);
             if (pick is not var (action, index))
             {
                 return;
@@ -61,6 +61,9 @@ internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSess
                     break;
                 case "disconnect":
                     Disconnect(name);
+                    break;
+                case "signout":
+                    SignOut(servers[index]);
                     break;
                 default:
                     ServerMenu(name);
@@ -142,11 +145,12 @@ internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSess
     }
 
     private static string Row(McpServerStatus s) =>
-        $"{s.Name,-16} {(s.Transport == McpTransport.Http ? "http" : "stdio"),-6} {State(s.State),-13} {s.ToolCount,3} tools{(s.ToolsFromCache ? " (cached)" : string.Empty)}{(s.Error is null ? string.Empty : $"  {OneLine(s.Error)}")}";
+        $"{s.Name,-16} {(s.Transport == McpTransport.Http ? "http" : "stdio"),-6} {State(s.State),-13} {s.ToolCount,3} tools{(s.ToolsFromCache ? " (cached)" : string.Empty)}{(s.SignedIn ? " signed in" : string.Empty)}{(s.Error is null ? string.Empty : $"  {OneLine(s.Error)}")}";
 
     private static string State(McpServerState state) => state switch
     {
         McpServerState.NotStarted => "not started",
+        McpServerState.NeedsSignIn => "needs sign-in",
         _ => state.ToString().ToLowerInvariant(),
     };
 
@@ -275,7 +279,13 @@ internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSess
 
     private void Connect(string name)
     {
-        var (finished, result) = Dialogs.Wait(app, name, $"Connecting {name}… (Esc cancels)", ct => commands.Mcp("connect", name, ct));
+        string waiting = Servers.Status().FirstOrDefault(s => s.Name == name) switch
+        {
+            { State: McpServerState.NeedsSignIn } => $"Signing in to {name} in your browser… (Esc cancels)",
+            { Transport: McpTransport.Http } => $"Connecting {name}, or signing in in your browser… (Esc cancels)",
+            _ => $"Connecting {name}… (Esc cancels)",
+        };
+        var (finished, result) = Dialogs.Wait(app, name, waiting, ct => commands.Mcp("connect", name, ct, maySignIn: true));
         if (!finished || result is null)
         {
             say($"Connecting {name} was cancelled.");
@@ -283,7 +293,44 @@ internal sealed class McpDialogs(IApplication app, KitsunePaths paths, AgentSess
         }
         if (Servers.Status().FirstOrDefault(s => s.Name == name) is { State: not McpServerState.Connected } status)
         {
-            say($"{name} did not connect: {status.Error}");
+            say(status.State == McpServerState.NeedsSignIn ? $"{name}: the sign-in was not finished. c tries again." : $"{name} did not connect: {status.Error}");
+        }
+    }
+
+    /// <summary>Signs out of a server at once (signing in again undoes it); a server without a saved sign-in has nothing to sign out of.</summary>
+    private void SignOut(McpServerStatus server)
+    {
+        if (!server.SignedIn)
+        {
+            return;
+        }
+
+        var (finished, failure) = Dialogs.Wait(app, server.Name, $"Signing out of {server.Name}…", ct => SignOutAsync(server.Name, ct));
+        if (!finished)
+        {
+            say($"Signing out of {server.Name} was cancelled.");
+        }
+        else if (failure is not null)
+        {
+            say($"Signing out of {server.Name} failed: {failure}");
+        }
+        else
+        {
+            say($"Signed out of {server.Name}. c signs in again.");
+        }
+    }
+
+    /// <summary>Why the sign out failed (its saved sign-in could not be deleted), or null when it was done.</summary>
+    private async Task<string?> SignOutAsync(string name, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Servers.SignOutAsync(name, cancellationToken);
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
         }
     }
 

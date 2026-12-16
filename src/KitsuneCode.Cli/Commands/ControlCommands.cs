@@ -9,6 +9,7 @@ using KitsuneCode.Core.Agent;
 using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Processes;
 using KitsuneCode.Core.Storage;
 using KitsuneCode.Storage.Sqlite;
@@ -225,6 +226,14 @@ internal static class ControlCommands
         }
 
         stdout.WriteLine($"  last use: {Timestamps.Local(status.LastUsedAt)}");
+    }
+
+    /// <summary>One server in <c>kc mcp</c>'s plain output: name, transport, state, number of tools and the error of a failed one.</summary>
+    internal static string McpRow(McpServerStatus server)
+    {
+        string error = server.Error is null ? string.Empty : $"  {server.Error}";
+        string state = server.State == McpServerState.NeedsSignIn ? "needs sign-in" : McpServerJson.State(server.State);
+        return $"{server.Name}  {McpServerJson.ToJson(server)["transport"]}  {state}  {server.ToolCount} tools{error}";
     }
 
     private static string Id(Parsed parsed) => parsed.Positionals.Count > 0 ? parsed.Positionals[0] : throw new UsageException("a session id is needed.");
@@ -641,8 +650,7 @@ internal static class ControlCommands
 
         foreach (var s in servers)
         {
-            string error = s.Error is null ? string.Empty : $"  {s.Error}";
-            stdout.WriteLine(TerminalText.Clean($"{s.Name}  {McpServerJson.ToJson(s)["transport"]}  {McpServerJson.State(s.State)}  {s.ToolCount} tools{error}"));
+            stdout.WriteLine(TerminalText.Clean(McpRow(s)));
         }
 
         return ExitCode.Ok;

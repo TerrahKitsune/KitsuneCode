@@ -221,4 +221,11 @@ public sealed partial class AgentSession
         public ValueTask<ElicitResult> ElicitAsync(string server, ElicitRequestParams request, CancellationToken cancellationToken) =>
             subAgentsRunning() ? ValueTask.FromResult(new ElicitResult { Action = "decline" }) : inner.ElicitAsync(server, request, cancellationToken);
     }
+
+    /// <summary>While sub-agents or a review run, a sign-in would be one of theirs: no browser is opened, and the call is told to sign in in the window.</summary>
+    private sealed class SubAgentSignIn(IMcpSignIn inner, Func<bool> subAgentsRunning) : IMcpSignIn
+    {
+        public ValueTask<bool> OpenBrowserAsync(string server, Uri authorizationUri, CancellationToken cancellationToken) =>
+            subAgentsRunning() ? ValueTask.FromResult(false) : inner.OpenBrowserAsync(server, authorizationUri, cancellationToken);
+    }
 }

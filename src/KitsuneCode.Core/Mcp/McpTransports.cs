@@ -8,9 +8,9 @@ namespace KitsuneCode.Core.Mcp;
 /// <summary>How a server is reached, built from its settings: a process to start for <c>stdio</c>, a URL for <c>http</c>.</summary>
 internal static class McpTransports
 {
-    public static IClientTransport For(McpConnection server, string folder, string? scratchpad, FileLog log)
+    public static IClientTransport For(McpConnection server, string folder, string? scratchpad, FileLog log, McpSignInFlow signIn)
     {
-        return server.Config.Type == McpTransport.Http ? Http(server) : Stdio(server, folder, scratchpad, log);
+        return server.Config.Type == McpTransport.Http ? Http(server, signIn) : Stdio(server, folder, scratchpad, log);
     }
 
     /// <summary>Whether a server is started with the working folder in its arguments or environment, so a new folder needs a new start.</summary>
@@ -28,7 +28,7 @@ internal static class McpTransports
         return text.Replace(McpServers.FolderTag, folder, StringComparison.Ordinal).Replace(McpServers.ScratchpadTag, scratchpad, StringComparison.Ordinal);
     }
 
-    private static HttpClientTransport Http(McpConnection server)
+    private static HttpClientTransport Http(McpConnection server, McpSignInFlow signIn)
     {
         var settings = server.Config;
         string url = EnvReference.Expand(settings.Url!);
@@ -43,6 +43,7 @@ internal static class McpTransports
             Endpoint = endpoint,
             TransportMode = HttpTransportMode.StreamableHttp,
             AdditionalHeaders = settings.Headers.ToDictionary(h => h.Key, h => EnvReference.Expand(h.Value)),
+            OAuth = signIn.ClientOptions(),
         };
 
         return new HttpClientTransport(options, new HttpClient(new ContentLengthHandler()) { Timeout = Timeout.InfiniteTimeSpan }, ownsHttpClient: true);

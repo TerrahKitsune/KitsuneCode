@@ -1,8 +1,10 @@
 using System.Text.Json;
 using KitsuneCode.Cli.Ui;
 using KitsuneCode.Core.Agent;
+using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Tests.Agent;
+using KitsuneCode.Tests.Mcp;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
 using Terminal.Gui.Testing;
@@ -70,7 +72,6 @@ public class McpDialogsTests
         };
         var connecting = Task.Run(() => session.Mcp.ReconnectAsync("fake", session.Agent.Config, CancellationToken.None), TestContext.Current.CancellationToken);
         var said = new List<string>();
-        Exception? failure = null;
 
         using IApplication app = Application.Create();
         app.Init(null);
@@ -104,6 +105,84 @@ public class McpDialogsTests
                 Press(app, Key.Esc);
             }),
         ];
+        var failure = RunSteps(app, steps);
+        gate.Set();
+        await connecting;
+
+        if (failure is not null)
+        {
+            throw new Xunit.Sdk.XunitException("UI steps failed: " + failure);
+        }
+    }
+
+    [Fact]
+    public async Task A_server_needing_a_sign_in_is_listed_so_c_signs_in_and_s_signs_out_only_when_signed_in()
+    {
+        OnlyOn.Terminal();
+        await using var fake = new FakeOAuthServer();
+        using var h = new SessionHarness(paths => File.WriteAllText(paths.McpFile, $$"""{ "servers": { "secure": { "type": "http", "url": "{{fake.McpUrl}}" } } }"""))
+        {
+            McpSignIn = fake.Browser,
+        };
+        using var session = h.NewSession();
+        var wanting = JsonSerializer.Deserialize<AgentConfig>("""{ "name": "a", "tools": { "mcp__secure__*": "allow" } }""", ConfigLoader.JsonOptions)!;
+        await session.Mcp.EnsureConnectedAsync(wanting, _ => { }, TestContext.Current.CancellationToken);
+        string oauthFile = Path.Combine(h.Paths.OAuthDir, "secure.json");
+        var said = new List<string>();
+
+        using IApplication app = Application.Create();
+        app.Init(null);
+        var dialogs = new McpDialogs(app, h.Paths, session, new ConsoleCommands(session, () => false, (_, _) => Task.FromResult(string.Empty), null), said.Add, () => { });
+        (Func<bool> When, Action Then)[] steps =
+        [
+            (() => true, () => app.AddTimeout(TimeSpan.FromMilliseconds(1), () =>
+            {
+                dialogs.Menu();
+                return false;
+            })),
+            (() => Top(app)?.Title == "MCP servers" && Rows(app).Count > 0, () =>
+            {
+                Assert.Contains("needs sign-in", Rows(app)[0]);
+                Assert.DoesNotContain("signed in", Rows(app)[0]);
+
+                // Nothing to sign out of yet.
+                Press(app, new Key('s'));
+            }),
+            (() => Top(app)?.Title == "MCP servers", () =>
+            {
+                Assert.Empty(said);
+                Assert.Equal(McpServerState.NeedsSignIn, session.Mcp.Status().Single().State);
+                Press(app, new Key('c'));
+            }),
+            (() => Top(app)?.Title == "MCP servers" && Rows(app)[0].Contains("signed in"), () =>
+            {
+                Assert.Contains("connected", Rows(app)[0]);
+                Assert.Equal(1, fake.Browser.Opened);
+                Assert.True(File.Exists(oauthFile));
+                Press(app, new Key('s'));
+            }),
+            (() => Top(app)?.Title == "MCP servers" && said.Count > 0, () =>
+            {
+                Assert.Equal(["Signed out of secure. c signs in again."], said);
+                Assert.DoesNotContain("signed in", Rows(app)[0]);
+                Assert.Contains("disconnected", Rows(app)[0]);
+                Assert.False(File.Exists(oauthFile));
+                Assert.Equal(2, fake.Revoked.Count);
+                Press(app, Key.Esc);
+            }),
+        ];
+        var failure = RunSteps(app, steps);
+
+        if (failure is not null)
+        {
+            throw new Xunit.Sdk.XunitException("UI steps failed: " + failure);
+        }
+    }
+
+    /// <summary>Runs each step on the UI thread once its condition holds, then closes what is open; the first failure, or null.</summary>
+    private static Exception? RunSteps(IApplication app, (Func<bool> When, Action Then)[] steps)
+    {
+        Exception? failure = null;
         int next = 0, ticks = 0;
         app.AddTimeout(TimeSpan.FromMilliseconds(50), () =>
         {
@@ -142,13 +221,7 @@ public class McpDialogsTests
         });
         using var window = new Window();
         app.Run(window);
-        gate.Set();
-        await connecting;
-
-        if (failure is not null)
-        {
-            throw new Xunit.Sdk.XunitException("UI steps failed: " + failure);
-        }
+        return failure;
     }
 
     // A dialog the menu opens runs inside the call that delivered its keys, so the test runs as steps on the UI thread, as ChatWindowTests does.

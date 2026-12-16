@@ -4,7 +4,7 @@ using System.Text;
 
 namespace KitsuneCode.Core.Config;
 
-/// <summary>A pasted API key, written to a file only the current user can read: the Windows ACL for that user alone, mode 600 on Linux.</summary>
+/// <summary>A secret (a pasted API key, an MCP server's tokens) written to a file only the current user can read: the Windows ACL for that user alone, mode 600 on Linux.</summary>
 public static class KeyFile
 {
     public static void Write(string path, string key)
@@ -17,11 +17,12 @@ public static class KeyFile
             File.Delete(path);
         }
 
-        using var stream = Create(path);
+        using var stream = CreateOwnerOnly(path);
         stream.Write(new UTF8Encoding(false).GetBytes(key.Trim()));
     }
 
-    private static FileStream Create(string path)
+    /// <summary>Creates <paramref name="path"/>, which must not exist yet, readable and writable by the current user only.</summary>
+    internal static FileStream CreateOwnerOnly(string path)
     {
         if (OperatingSystem.IsWindows())
         {

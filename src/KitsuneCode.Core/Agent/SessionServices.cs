@@ -20,6 +20,9 @@ public sealed class SessionServices
     /// <summary>Answers MCP elicitations; headless declines.</summary>
     public IElicitationHandler Elicitation { get; init; } = new FixedElicitationAnswer("decline");
 
+    /// <summary>Opens the browser when an MCP server asks for a sign-in; only the window has one, so headless runs never sign in.</summary>
+    public IMcpSignIn? McpSignIn { get; init; }
+
     /// <summary>Whether this front end may make the title call (config <c>titles: generated</c>); headless never does.</summary>
     public bool GenerateTitles { get; init; }
 

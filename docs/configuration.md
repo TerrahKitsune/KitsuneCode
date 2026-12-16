@@ -12,6 +12,7 @@ Set the environment variable `KITSUNECODE_HOME` to use another folder.
 | `skills\` | Skills, for agents that list this folder | [agent-files.md](agent-files.md#skills) |
 | `sessions.db`, `logs\` | The sessions and their logs | |
 | `cache\mcp\` | The tools each MCP server reported last, so they stay offered while it is down | [mcp.json](#servers-that-are-down) |
+| `oauth\` | The sign-in of each MCP server that asked for one: its tokens, readable by you only | [mcp.json](#servers-that-ask-for-a-sign-in) |
 
 The first run creates what is missing and never overwrites a file.
 
@@ -132,6 +133,33 @@ to folders it is given can be pointed at both, for example chrome-devtools-mcp:
 After `/cd`, a connected server whose `args` or `env` use `{kc:folder}` is connected again, so it gets the new
 folder. `kc` does not offer MCP roots, which the MCP specification has deprecated.
 
+### Servers that ask for a sign-in
+
+An `http` server can require the MCP specification's sign-in (OAuth): it answers `kc`'s first request with a
+`401` that points to its authorization server. Such a server needs no key in `mcp.json`; its `headers` are still
+sent. `kc` registers itself with the authorization server, and you sign in once in the browser:
+
+- **When.** The first time the server is needed in the window: `c` on it in `/mcp`, or a call to one of its tools.
+  `kc` opens your browser and puts the link in the transcript (`<server>: sign in in your browser: <link>`), for
+  when the browser can't be opened. The call waits while you sign in, for up to 5 minutes; Esc Esc stops it. A
+  server whose tools `kc` has never seen offers none, so its first sign-in is always `c` in `/mcp`. `kc` opens only
+  an `https` sign-in link (or `http` on this machine); any other link is not opened, and the sign-in is not finished.
+- **Where the tokens go.** `oauth\<server>.json` in the config folder, readable by you only. It holds the tokens and
+  the client `kc` registered, never in `mcp.json`, the session database or the logs. Later sessions use it and renew
+  the token without the browser; sessions open at the same time share it. Changing the server's `url` makes `kc`
+  ask for a new sign-in.
+- **Signing out.** `s` on the server in `/mcp` deletes its `oauth` file, disconnects it and revokes the tokens where
+  the authorization server offers that. `c` signs in again.
+- **Where it can't be done.** A headless `kc run`, a sub-agent, the start of a server before a turn, `/mcp reconnect`
+  and `kc command <id> mcp reconnect|connect` (even sent to a window) never open a browser; a saved sign-in is
+  still used and renewed. The server is then `needs sign-in` (`needsSignIn` in `kc mcp --json`), before a turn the
+  transcript says `<server> needs a sign-in: connect it in /mcp` (in a headless run: `<server> needs a sign-in,
+  which can only be done in a kc window (c on <server> in /mcp)`), and a call to its tools returns the error under
+  [Servers that are down](#servers-that-are-down).
+- **Over SSH** the browser runs on another machine and can't reach the address `kc` listens on for the sign-in's
+  answer (`http://127.0.0.1:<port>/callback`), so sign in from a `kc` window on the machine itself; the saved sign-in
+  then works for every session there.
+
 ### Servers that are down
 
 The tools an agent offers depend only on its agent file and on the tools its servers reported, never on whether a
@@ -146,6 +174,10 @@ A call to a tool that can't run returns an error to the model rather than failin
 - a tool in `disabledTools`: `<tool> was disabled by the user; don't call it again this session.`
 - a tool of a server that is `off` for the agent: `<tool> is offline: the <server> server is off for this agent.`
   See [Tools and permissions](agent-files.md#tools-and-permissions).
+- a tool of a server that needs a sign-in, where none can be done (headless, a sub-agent): `<tool> could not run:
+  <server> needs the user to sign in, which can only be done in the window (/mcp).`
+- a tool of a server whose sign-in you cancelled at the authorization server or did not finish in time: `<tool>
+  could not run: the user did not finish signing in to <server>.` The next call starts a new sign-in.
 
 A server that failed to start or whose process ended is started again by the next call to one of its tools. A
 server that can't be started gives that call an error (`MCP server <server> could not be started: …`), and the call
@@ -163,10 +195,13 @@ in the transcript: `<server>: tool definitions changed; the prompt cache starts 
 
 ### `/mcp` in the window
 
-`/mcp` lists the servers with their state and number of tools (`(cached)` when the tools come from the cache). Enter
+`/mcp` lists the servers with their state and number of tools (`(cached)` when the tools come from the cache,
+`signed in` when the server has a saved [sign-in](#servers-that-ask-for-a-sign-in)). Enter
 opens a server's tools, where Enter shows the picked one in full (its description and parameters), and `e` and
-`d` enable and disable it (saved as `disabledTools`). In the list, `c` connects or reconnects a server, `d`
-disconnects it for this session only, `a` adds a server (its name, `stdio` or `http`, then the command line or the
+`d` enable and disable it (saved as `disabledTools`). In the list, `c` connects or reconnects a server, or signs in
+to one that is `needs sign-in`, `d` disconnects it for this session only, `s` signs out of a server at once (only
+one that is signed in), `a` adds a server (its name, `stdio` or `http`, then the command line or the
 URL) and `r` removes one. `env`, `headers` and `timeoutMs` are set
 in the file by hand. `/mcp` can't be opened while a turn runs, and like `/providers` it refuses to change an
-`mcp.jsonc`, or an `mcp.json` with comments. `/mcp reconnect <name>` reconnects a server without the menu.
+`mcp.jsonc`, or an `mcp.json` with comments. `/mcp reconnect <name>` reconnects a server without the menu, but never
+signs in.

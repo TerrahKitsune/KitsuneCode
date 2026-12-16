@@ -52,6 +52,12 @@ internal sealed class McpConnection(string name, McpServerConfig config)
 
     public McpClient? Client { get; set; }
 
+    /// <summary>The OAuth side of the last connect (an http server); null before any.</summary>
+    public McpSignInFlow? SignInFlow { get; set; }
+
+    /// <summary>Why the last connect did not get through a sign-in, if it didn't.</summary>
+    public McpSignInOutcome SignInOutcome => SignInFlow?.Outcome ?? McpSignInOutcome.None;
+
     /// <summary>The variables the agent that wants this server removes from its environment; a server started again gets the same.</summary>
     public IReadOnlyCollection<string> EnvRemove { get; set; } = [];
 

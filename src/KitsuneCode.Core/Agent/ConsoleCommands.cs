@@ -1,5 +1,6 @@
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Events;
+using KitsuneCode.Core.Mcp;
 
 namespace KitsuneCode.Core.Agent;
 
@@ -225,8 +226,9 @@ public sealed class ConsoleCommands(
     /// <summary>
     /// <c>connect</c> and <c>reconnect</c> (the same thing: the server's client is made again) and <c>disconnect</c>, for this session only. Replies once the
     /// server has answered; a server that did not connect is a result, not a refusal.
+    /// Only <paramref name="maySignIn"/> (<c>c</c> in <c>/mcp</c>) starts a sign-in; from anywhere else a server that needs one is told so.
     /// </summary>
-    public async Task<CommandResult> Mcp(string action, string server, CancellationToken cancellationToken)
+    public async Task<CommandResult> Mcp(string action, string server, CancellationToken cancellationToken, bool maySignIn = false)
     {
         const string Usage = "Usage: mcp connect|disconnect|reconnect <server>";
         if (server.Length == 0 || action is not ("connect" or "reconnect" or "disconnect"))
@@ -241,7 +243,12 @@ public sealed class ConsoleCommands(
             return Report("mcp", $"{action} {server}", new CommandResult($"{server} is disconnected for this session: its tools stay offered, and a call to one says it is offline."));
         }
 
-        var status = await session.Mcp.ReconnectAsync(server, session.Agent.Config, cancellationToken);
+        var status = await session.Mcp.ReconnectAsync(server, session.Agent.Config, cancellationToken, maySignIn);
+        if (status.State == McpServerState.NeedsSignIn)
+        {
+            return Report("mcp", $"{action} {server}", new CommandResult($"'{status.Name}' needs a sign-in, which can only be done in the window: c on '{status.Name}' in /mcp"));
+        }
+
         return Report("mcp", $"{action} {server}", new CommandResult($"{status.Name}: {status.State}{(status.Error is null ? $", {status.ToolCount} tools" : $" ({status.Error})")}"));
     }
 

@@ -56,6 +56,9 @@ internal sealed class SessionHarness : IDisposable
     /// <summary>Starts the children of the session tools; without one a session has no <see cref="AgentSession.Children"/>.</summary>
     public KitsuneCode.Core.Sessions.IChildLauncher? ChildLauncher { get; set; }
 
+    /// <summary>Stands in for the window's browser when an MCP server asks for a sign-in; null, as headless, signs in nowhere.</summary>
+    public KitsuneCode.Core.Mcp.IMcpSignIn? McpSignIn { get; set; }
+
     public string Dir => _dir.Path;
 
     /// <summary>Adds a model entry (<c>{ "id": … }</c>, no provider field) to the harness's llama provider file.</summary>
@@ -80,6 +83,7 @@ internal sealed class SessionHarness : IDisposable
         Providers = Provider,
         GenerateTitles = GenerateTitles,
         ChildLauncher = ChildLauncher,
+        McpSignIn = McpSignIn,
         Tools = ToolBoxFactory ?? ((_, _) => new ToolBox(Tools)),
         Delay = (delay, token) =>
         {

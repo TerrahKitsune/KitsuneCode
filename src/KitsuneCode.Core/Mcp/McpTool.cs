@@ -81,8 +81,9 @@ internal sealed class McpTool(McpServers owner, McpConnection server, McpReporte
                     return ToolResult.Error($"{Name} ended the MCP server {server.Name} (it exited during the call: {e.Message}). The call was not repeated; the server starts again on the next call.");
                 }
 
-                // An http server that refuses the connection or has lost the session never saw the call: reconnect and send it once more.
-                if (attempt == 1 && server.Config.Type == McpTransport.Http && NeverReachedTheServer(e))
+                // An http server that refuses the connection, has lost the session or wants a new sign-in never saw the call: reconnect
+                // (signing in again if need be) and send it once more.
+                if (attempt == 1 && server.Config.Type == McpTransport.Http && (NeverReachedTheServer(e) || server.SignInOutcome == McpSignInOutcome.NotHere))
                 {
                     if (await owner.StartForACallAsync(server, Name, cancellationToken, used) is { } why)
                     {

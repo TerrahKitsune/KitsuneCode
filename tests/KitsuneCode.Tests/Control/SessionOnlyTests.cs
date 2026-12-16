@@ -7,6 +7,7 @@ using KitsuneCode.Core.Conversation;
 using KitsuneCode.Core.Events;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Tests.Agent;
+using KitsuneCode.Tests.Mcp;
 
 namespace KitsuneCode.Tests.Control;
 
@@ -68,6 +69,23 @@ public class SessionOnlyTests
         Assert.Contains("no server", broken.Error);
         Assert.Equal(McpTransport.Stdio, broken.Transport);
         Assert.Equal(McpServerState.Disconnected, servers.Single(s => s.Name == "idle").State);
+    }
+
+    [Fact]
+    public async Task Mcp_reports_a_server_waiting_for_a_sign_in_as_needsSignIn_and_in_words_in_the_plain_output()
+    {
+        await using var fake = new FakeOAuthServer();
+        using var h = new SessionHarness(paths => File.WriteAllText(paths.McpFile, $$"""{ "servers": { "secure": { "type": "http", "url": "{{fake.McpUrl}}" } } }"""));
+        using var live = new LiveSession(h);
+        var commands = new ConsoleCommands(live.Session, () => false, (_, _) => Task.FromResult(ControlTarget.Started), null);
+        await commands.RunAsync("mcp", "connect secure", Token);
+
+        var secure = Assert.Single(await live.Control.McpServersAsync(live.Id, Token));
+
+        Assert.Equal(McpServerState.NeedsSignIn, secure.State);
+        Assert.Equal("needsSignIn", (string?)McpServerJson.ToJson(secure)["state"]);
+        Assert.Equal("secure  http  needs sign-in  0 tools  secure needs a sign-in, which can only be done in a kc window (c on secure in /mcp)", ControlCommands.McpRow(secure));
+        Assert.Equal(0, fake.Browser.Opened);
     }
 
     [Fact]

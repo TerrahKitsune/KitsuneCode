@@ -76,7 +76,8 @@ public sealed partial class AgentSession : IDisposable
         // The session waits in its subagent or review call while sub-agents or a reviewer run, so any elicitation then comes from one of
         // theirs: nobody can answer it.
         Elicitation = new SubAgentElicitation(services.Elicitation, () => SubAgentsRunning > 0);
-        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, Elicitation, Log, services.Config.Paths.McpCacheDir, services.Config.Paths.SessionScratchDir(info.Id))
+        var signIn = services.McpSignIn is { } window ? new SubAgentSignIn(window, () => SubAgentsRunning > 0) : null;
+        Mcp = new McpServers(services.Config.Mcp, () => WorkingFolder, Elicitation, Log, services.Config.Paths.McpCacheDir, services.Config.Paths.SessionScratchDir(info.Id), services.Config.Paths.OAuthDir, signIn)
         {
             Notice = Notify,
             Changed = RaiseChanged,

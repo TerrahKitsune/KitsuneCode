@@ -3,6 +3,7 @@ using KitsuneCode.Core.Config;
 using KitsuneCode.Core.Control;
 using KitsuneCode.Core.Mcp;
 using KitsuneCode.Core.Providers;
+using KitsuneCode.Tests.Mcp;
 
 namespace KitsuneCode.Tests.Agent;
 
@@ -254,6 +255,33 @@ public class ConsoleCommandsTests
         var disconnect = await commands.RunAsync("mcp", "disconnect fake", Token);
         Assert.StartsWith("fake is disconnected for this session", disconnect.Text);
         Assert.Equal(McpServerState.Disconnected, session.Mcp.Status().Single().State);
+    }
+
+    [Fact]
+    public async Task Mcp_reconnect_in_a_window_session_never_signs_in_but_uses_a_saved_sign_in()
+    {
+        await using var fake = new FakeOAuthServer();
+        using var h = new SessionHarness(paths => File.WriteAllText(paths.McpFile, $$"""{ "servers": { "secure": { "type": "http", "url": "{{fake.McpUrl}}" } } }"""))
+        {
+            McpSignIn = fake.Browser,
+        };
+        using var session = h.NewSession();
+        var commands = Commands(session);
+
+        var unsigned = await commands.RunAsync("mcp", "reconnect secure", Token);
+
+        Assert.Equal("'secure' needs a sign-in, which can only be done in the window: c on 'secure' in /mcp", unsigned.Text);
+        Assert.Equal(McpServerState.NeedsSignIn, session.Mcp.Status().Single().State);
+        Assert.Equal(0, fake.Browser.Opened);
+
+        await commands.Mcp("connect", "secure", Token, maySignIn: true);
+        fake.ExpireAccessTokens();
+        var signedIn = await commands.RunAsync("mcp", "connect secure", Token);
+
+        Assert.Equal(McpServerState.Connected, session.Mcp.Status().Single().State);
+        Assert.DoesNotContain("needs a sign-in", signedIn.Text, StringComparison.Ordinal);
+        Assert.Equal(1, fake.Browser.Opened);
+        Assert.Equal(1, fake.Refreshes);
     }
 
     /// <summary>The configuration of an agent with one skill; the skill files stay in <paramref name="skills"/>, which the test keeps alive.</summary>

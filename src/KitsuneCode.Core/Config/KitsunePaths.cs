@@ -21,6 +21,10 @@ public sealed class KitsunePaths(string root)
 
     /// <summary>The last tool list each MCP server reported, <c>&lt;alias&gt;.json</c>, so its tools stay offered while it is down.</summary>
     public string McpCacheDir => Path.Combine(Root, "cache", "mcp");
+
+    /// <summary>The sign-in of each MCP server that asked for one, <c>&lt;alias&gt;.json</c>: its tokens, readable by the current user only.</summary>
+    public string OAuthDir => Path.Combine(Root, "oauth");
+
     public string Database => Path.Combine(Root, "sessions.db");
 
     /// <summary>Whether this is the default folder, not one chosen with <c>KITSUNECODE_HOME</c>.</summary>

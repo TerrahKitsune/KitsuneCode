@@ -425,8 +425,12 @@ kc mcp <id> [--json]
 
 The MCP servers of a live session, one line each: name, transport (`stdio` or `http`), state, number of tools and the
 error of a failed server. The state is the running session's and is not stored, so a session that is not live is
-refused. With `--json`: `{"id", "servers": [{"name", "transport", "state", "toolCount", "error", "toolsFromCache"}]}`,
-where `state` is the state's name in lower camel case. To reconnect a server use `kc command <id> mcp reconnect <server>`.
+refused. A server that waits for a [sign-in](configuration.md#servers-that-ask-for-a-sign-in) is `needs sign-in`. With
+`--json`: `{"id", "servers": [{"name", "transport", "state", "toolCount", "error", "toolsFromCache"}]}`, where `state`
+is the state's name in lower camel case (`needsSignIn` for one waiting for a sign-in). To reconnect a server use
+`kc command <id> mcp reconnect <server>`. It never signs in, even sent to a window session: a saved sign-in is used,
+and a server that needs one answers `'<server>' needs a sign-in, which can only be done in the window: c on
+'<server>' in /mcp`.
 
 ## kc queue
 
