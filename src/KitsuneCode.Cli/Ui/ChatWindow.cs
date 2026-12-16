@@ -613,9 +613,13 @@ internal sealed partial class ChatWindow : Window
             {
                 Insert(text);
             }
-            else
+            else if (OperatingSystem.IsWindows())
             {
                 _ = PasteImageAsync();
+            }
+            else
+            {
+                Notice("kc can't read the clipboard here (no xclip, xsel or wl-paste?). Paste with the terminal's own paste: Ctrl+Shift+V.");
             }
         }
         else if (key == Key.V.WithAlt)
