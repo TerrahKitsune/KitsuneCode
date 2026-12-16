@@ -370,7 +370,7 @@ after the command name, so a title needs no quotes. After `--` everything is tex
 | `compact` | Compact the context now |
 | `review <text>` | Have a reviewer check the session's work against the text (see below) |
 | `goal [text]` | Work until a reviewer says the text holds (see below); without text, remove the goal |
-| `loop [interval prompt]` | Send the prompt once the interval has passed after every turn end (see below); without arguments, clear the schedule |
+| `loop [interval prompt]` | Send the prompt once the interval has passed, and again that long after each turn it starts (see below); without arguments, clear the schedule |
 | `agent <name>`, `model <provider/key>`, `effort <level>` | Switch agent, model or reasoning level, as `kc agent` and the others do |
 | `mcp connect|reconnect|disconnect <server>` | Connect or disconnect an MCP server for this session only |
 | `<skill> [text]` | The agent's skill of that name, then the text, as one message |
@@ -418,11 +418,12 @@ reviewed, and the wake-up's turn runs the loop again by itself: wait again), the
 continues the turn or runs the review again. `kc send` is accepted while the loop runs, also during a review. A child session refuses `goal`. Each round after the first starts with a synthetic user message (`source` `goal`) that carries the goal and
 the reviewer's reason, and each review comes as for `review`. The `done` totals are those of the turns, not of the reviews.
 
-`loop <interval> <prompt>` is `/loop` of the window (see [Scheduled turns](../README.md#scheduled-turns)): after every turn
-end, once the interval has passed, the session runs a turn on the prompt, started by a synthetic user message (`source`
-`loop`). The interval is a number of minutes or `30s`, `5m`, `1h`, from 1 minute to 24 hours; a value outside that is a
-refusal that names the range. It replaces the session's loop, saying which, and works while a turn runs (the countdown
-starts when that turn ends). `loop` alone clears the whole schedule, the loop and the model's wake-up (whose turns come with
+`loop <interval> <prompt>` is `/loop` of the window (see [Scheduled turns](../README.md#scheduled-turns)): once the
+interval has passed, and again that long after each turn it starts, the session runs a turn on the prompt, started by a
+synthetic user message (`source` `loop`). Other turns, such as a prompt sent meanwhile, do not move its due time; when it
+comes due during one, it runs as soon as that turn ends. The interval is a number of minutes or `30s`, `5m`, `1h`, from 1
+minute to 24 hours; a value outside that is a refusal that names the range. It replaces the session's loop, saying which,
+and works while a turn runs. `loop` alone clears the whole schedule, the loop and the model's wake-up (whose turns come with
 `source` `wakeup`), and prints what it removed. Only a session that stays open between turns ticks: the window or
 an interactive [`kc run`](#kc-run). A plain `kc run`, a child session and a session with a goal refuse `loop`, and a
 session with a loop refuses `goal` with text.

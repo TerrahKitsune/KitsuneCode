@@ -31,7 +31,7 @@ internal sealed partial class ChatWindow
         new("/compact", "compact now"),
         new("/review", "have a reviewer check the work against a text: /review <text>"),
         new("/goal", "work until a reviewer says a text holds: /goal <text>; alone removes the goal"),
-        new("/loop", "send a prompt again after every turn: /loop <interval> <prompt> (minutes, or 30s, 5m, 1h); alone clears the schedule"),
+        new("/loop", "send a prompt every interval after its own turn: /loop <interval> <prompt> (minutes, or 30s, 5m, 1h); alone clears the schedule"),
         new("/export", "export this session: /export [file]"),
         new("/expand", "expand all blocks"),
         new("/collapse", "collapse all blocks"),

@@ -3,14 +3,14 @@ using KitsuneCode.Core.Config;
 namespace KitsuneCode.Core.Agent;
 
 /// <summary>
-/// One prompt on a session's schedule: the model's wake-up (<c>wakeup</c>, one-off) or the user's loop (<c>loop</c>, repeating). Each run end counts
-/// <see cref="Interval"/> again from that moment.
+/// One prompt on a session's schedule: the model's wake-up (<c>wakeup</c>, one-off) or the user's loop (<c>loop</c>, repeating). Its due time is
+/// <see cref="Interval"/> after the end of the run that set the wake-up, or after <c>/loop</c> and then after the end of each run the loop started.
 /// </summary>
 /// <param name="Kind"><see cref="WakeUp"/> or <see cref="Loop"/>.</param>
 /// <param name="Prompt">The message the scheduled turn is started with.</param>
 /// <param name="Description">What a wake-up waits for ("the build to finish"); null for a loop.</param>
 /// <param name="Interval">A wake-up's delay or a loop's interval.</param>
-/// <param name="Due">When it fires; null for a loop that fired and waits for its run to end before it counts again.</param>
+/// <param name="Due">When it fires; null until the run it waits for ends: the run that set a wake-up, or the one a loop started.</param>
 public sealed record ScheduleEntry(string Kind, string Prompt, string? Description, TimeSpan Interval, DateTimeOffset? Due)
 {
     public const string WakeUp = "wakeup";

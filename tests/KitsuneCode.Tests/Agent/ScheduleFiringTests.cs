@@ -46,31 +46,36 @@ public class ScheduleFiringTests
     }
 
     [Fact]
-    public async Task A_loop_fires_after_every_run_end_and_says_it_is_the_users_loop()
+    public async Task A_loop_re_arms_only_from_the_end_of_its_own_turn_and_says_it_is_the_users_loop()
     {
         using var h = new SessionHarness { RunsScheduledTurns = true };
         using var session = h.NewSession();
         session.SetLoop(OneMinute, "check the logs");
-        h.Provider.Text("logs fine").Text("logs still fine");
+        h.Provider.Text("logs fine").Text("hello").Text("logs still fine");
 
-        for (int round = 0; round < 2; round++)
-        {
-            Assert.Null(session.TakeDue());
-            h.Time.Advance(OneMinute);
-            var entry = session.TakeDue()!;
-            Assert.Null(session.TakeDue());
-            await session.RunScheduledAsync(entry, Token);
-            Assert.Equal(h.Time.GetUtcNow() + OneMinute, Assert.Single(session.Schedule).Due);
-        }
+        h.Time.Advance(OneMinute);
+        var entry = session.TakeDue()!;
+        Assert.Null(session.TakeDue());
+        await session.RunScheduledAsync(entry, Token);
+        var due = h.Time.GetUtcNow() + OneMinute;
+        Assert.Equal(due, Assert.Single(session.Schedule).Due);
+
+        h.Time.Advance(TimeSpan.FromSeconds(30));
+        await session.RunAsync("something else", Token);
+        Assert.Equal(due, session.NextDue);
+
+        h.Time.Advance(TimeSpan.FromSeconds(30));
+        await session.RunScheduledAsync(session.TakeDue()!, Token);
+        Assert.Equal(h.Time.GetUtcNow() + OneMinute, session.NextDue);
 
         var messages = session.Messages.Where(m => m.Source == ScheduledMessage.LoopSource).ToList();
         Assert.Equal(2, messages.Count);
-        Assert.StartsWith("This comes from the user's /loop, which sends it every 1m after a turn ends.", messages[0].Text);
+        Assert.StartsWith("This comes from the user's /loop, which sends it again 1m after this turn ends.", messages[0].Text);
         Assert.Contains(h.Sink.Of<UserMessage>(), m => m.Source == ScheduledMessage.LoopSource && m.Synthetic);
     }
 
     [Fact]
-    public async Task Nothing_comes_due_during_a_run_the_countdown_starts_at_its_end()
+    public async Task An_entry_that_comes_due_during_a_user_turn_fires_right_after_it_without_the_overdue_notice()
     {
         using var h = new SessionHarness { RunsScheduledTurns = true };
         using var session = h.NewSession();
@@ -84,8 +89,27 @@ public class ScheduleFiringTests
         gate.SetResult();
         await run;
 
-        Assert.Null(session.TakeDue());
-        Assert.Equal(h.Time.GetUtcNow() + OneMinute, session.NextDue);
+        Assert.Equal("check the logs", session.TakeDue()!.Prompt);
+        Assert.DoesNotContain(h.Sink.Of<Notice>(), n => n.Message.StartsWith("overdue", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_wake_up_set_during_a_turn_counts_from_the_end_of_that_turn()
+    {
+        using var h = new SessionHarness { RunsScheduledTurns = true };
+        using var session = h.NewSession();
+        var gate = new TaskCompletionSource();
+        h.Provider.Paused("starting the build", gate.Task, " done");
+
+        var run = session.RunAsync("build it", Token);
+        await Wait.UntilAsync(() => h.Provider.Requests.Count == 1, Token);
+        session.ScheduleWakeUp(TimeSpan.FromSeconds(30), "check the build", "the build to finish");
+        h.Time.Advance(TimeSpan.FromMinutes(5));
+        Assert.Null(session.NextDue);
+        gate.SetResult();
+        await run;
+
+        Assert.Equal(h.Time.GetUtcNow() + TimeSpan.FromSeconds(30), session.NextDue);
     }
 
     [Fact]

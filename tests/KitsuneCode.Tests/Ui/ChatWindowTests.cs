@@ -664,7 +664,7 @@ public class ChatWindowTests
             await Type(app, "/loop 1m say the time");
             await Until(app, () => window.State == "loop: say the time · 1:00", "the countdown");
             Assert.Contains("  next: ", window.Title);
-            Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString() == "Loop: \"say the time\" 1m after every turn ends.");
+            Assert.Contains(window.Transcript.Blocks, b => b.Body.ToString() == "Loop: \"say the time\" in 1m, then 1m after each turn it starts.");
 
             h.Time.Advance(TimeSpan.FromMinutes(1));
             await Until(app, () => Answers(window) == 1 && window.State == "loop: say the time · 1:00", "the loop's turn and the next countdown");

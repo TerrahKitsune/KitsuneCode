@@ -8,7 +8,7 @@ using KitsuneCode.Core.Tools.BuiltIn;
 
 namespace KitsuneCode.Tests.Agent;
 
-/// <summary>The schedule as session state: its rules, arming at the end of every run, saving with the session, <c>/clear</c> and who may schedule.</summary>
+/// <summary>The schedule as session state: its rules, due times fixed once set, saving with the session, <c>/clear</c> and who may schedule.</summary>
 public class ScheduleStateTests
 {
     private static readonly TimeSpan FiveMinutes = TimeSpan.FromMinutes(5);
@@ -25,6 +25,8 @@ public class ScheduleStateTests
         Assert.Null(schedule.SetWakeUp(TimeSpan.FromSeconds(60), "look again", "the build"));
         var replaced = schedule.SetWakeUp(TimeSpan.FromSeconds(30), "look now", "the deploy");
         schedule.SetLoop(FiveMinutes, "check the logs");
+        Assert.Null(schedule.WakeUp!.Due);
+        schedule.ArmPending();
 
         Assert.Equal("the build", replaced!.Description);
         Assert.Equal("the deploy", schedule.WakeUp!.Description);
@@ -40,6 +42,7 @@ public class ScheduleStateTests
         var schedule = new SessionSchedule(time, []);
         schedule.SetWakeUp(TimeSpan.FromSeconds(10), "look", "the build");
         schedule.SetLoop(TimeSpan.FromMinutes(1), "check");
+        schedule.ArmPending();
 
         Assert.Null(schedule.TakeDue());
         time.Advance(TimeSpan.FromSeconds(10));
@@ -52,8 +55,13 @@ public class ScheduleStateTests
         Assert.Null(schedule.TakeDue());
         Assert.Null(schedule.NextDue);
 
-        schedule.ArmAll();
+        time.Advance(TimeSpan.FromSeconds(20));
+        schedule.ArmPending();
         Assert.Equal(time.GetUtcNow() + TimeSpan.FromMinutes(1), schedule.Loop.Due);
+
+        time.Advance(TimeSpan.FromSeconds(20));
+        schedule.ArmPending();
+        Assert.Equal(time.GetUtcNow() + TimeSpan.FromSeconds(40), schedule.Loop.Due);
     }
 
     [Theory]
@@ -97,28 +105,29 @@ public class ScheduleStateTests
 
     // ---- on the session
     [Fact]
-    public async Task Every_run_end_counts_the_schedule_again_from_that_moment()
+    public async Task A_user_turn_moves_no_due_time()
     {
         using var h = new SessionHarness { RunsScheduledTurns = true };
         using var session = h.NewSession();
+        var set = h.Time.GetUtcNow();
         session.SetLoop(FiveMinutes, "check the logs");
-        session.ScheduleWakeUp(TimeSpan.FromSeconds(60), "look again", "the build");
+        session.ScheduleWakeUp(TimeSpan.FromSeconds(600), "look again", "the build");
         h.Time.Advance(TimeSpan.FromMinutes(3));
         h.Provider.Text("hello");
 
         await session.RunAsync("hi", Token);
 
-        var now = h.Time.GetUtcNow();
-        Assert.Equal(now + FiveMinutes, session.Schedule.Single(e => !e.IsWakeUp).Due);
-        Assert.Equal(now + TimeSpan.FromSeconds(60), session.Schedule.Single(e => e.IsWakeUp).Due);
-        Assert.Equal(now + TimeSpan.FromSeconds(60), session.NextDue);
+        Assert.Equal(set + FiveMinutes, session.Schedule.Single(e => !e.IsWakeUp).Due);
+        Assert.Equal(set + TimeSpan.FromSeconds(600), session.Schedule.Single(e => e.IsWakeUp).Due);
+        Assert.Equal(set + FiveMinutes, session.NextDue);
     }
 
     [Fact]
-    public async Task A_user_turn_keeps_a_pending_wake_up_and_counts_it_from_the_end_of_that_turn()
+    public async Task A_user_turn_while_a_wake_up_waits_leaves_its_due_time_unchanged()
     {
         using var h = new SessionHarness { RunsScheduledTurns = true };
         using var session = h.NewSession();
+        var set = h.Time.GetUtcNow();
         session.ScheduleWakeUp(TimeSpan.FromSeconds(30), "look again", "the build");
         h.Time.Advance(TimeSpan.FromSeconds(20));
         h.Provider.Text("hello");
@@ -127,7 +136,7 @@ public class ScheduleStateTests
 
         var wakeUp = Assert.Single(session.Schedule);
         Assert.Equal("the build", wakeUp.Description);
-        Assert.Equal(h.Time.GetUtcNow() + TimeSpan.FromSeconds(30), wakeUp.Due);
+        Assert.Equal(set + TimeSpan.FromSeconds(30), wakeUp.Due);
     }
 
     [Fact]

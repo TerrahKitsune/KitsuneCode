@@ -119,7 +119,7 @@ Type a prompt and press Enter. Typing `/` lists the commands; the ones you will 
 | `/continue` | Carry on a turn that stopped (a dropped connection, a crash) without typing "continue" |
 | `/review <text>` | Have a reviewer check whether the work in the session meets the text, and show its verdict and reason (see [Reviewing the work](#reviewing-the-work)) |
 | `/goal <text>` | Work until a reviewer says the text holds, over as many turns as it takes (see [Working towards a goal](#working-towards-a-goal)); `/goal` alone removes the goal |
-| `/loop <interval> <prompt>` | Send the prompt again after every turn, once the interval has passed (see [Scheduled turns](#scheduled-turns)); `/loop` alone clears the schedule |
+| `/loop <interval> <prompt>` | Send the prompt once the interval has passed, and again that long after each turn it starts (see [Scheduled turns](#scheduled-turns)); `/loop` alone clears the schedule |
 | `/cd` | Change the session's working folder |
 | `/exit`, `/quit` | Quit |
 
@@ -159,18 +159,18 @@ any turn. A child session (one another session started) has no goal. A goal is s
 
 A session can run a turn later by itself, as if a prompt had been sent:
 
-- **`/loop <interval> <prompt>`**: every time a turn ends, `<prompt>` is sent once `<interval>` has passed, until you stop
-  it. The interval is a number of minutes (`/loop 5 check the logs`) or `30s`, `5m`, `1h`, from 1 minute to 24 hours. A
-  session has one loop: a new `/loop` replaces it and says what it replaced.
+- **`/loop <interval> <prompt>`**: `<prompt>` is sent once `<interval>` has passed, and again `<interval>` after each turn it
+  starts, until you stop it. The interval is a number of minutes (`/loop 5 check the logs`) or `30s`, `5m`, `1h`, from 1
+  minute to 24 hours. A session has one loop: a new `/loop` replaces it and says what it replaced.
 - **The model's wake-up**: an agent that lists the [`wakeup` tool](docs/agent-files.md#tools-and-permissions) can ask to be
   woken some seconds after its turn ends ("check the build in 10 minutes"), with a prompt for itself and a description of
   what it waits for. It fires once; the model has one wake-up at a time, and a new one replaces it.
 
-Every countdown starts when a turn ends, so nothing fires while a turn runs, and any turn end starts it again: a prompt
-you send does not cancel a loop or a wake-up, it only moves it to the end of that turn. The turn starts with a marked user
-message (`⏰ loop: check the logs`, `⏰ wake-up: the build to finish`; source `loop` or `wakeup`) that says where it came
-from. While the window is idle with something scheduled, the status line counts down ("waiting for the build to finish ·
-4:12", "loop: check the logs · 2:30") and the title line shows the next time ("next: 15:05").
+A due time stays where it was set: a prompt you send meanwhile neither moves nor cancels a loop or a wake-up. Something
+that comes due while a turn runs fires as soon as that turn ends. The scheduled turn starts with a marked user message
+(`⏰ loop: check the logs`, `⏰ wake-up: the build to finish`; source `loop` or `wakeup`) that says where it came from.
+While the window is idle with something scheduled, the status line counts down ("waiting for the build to finish · 4:12",
+"loop: check the logs · 2:30") and the title line shows the next time ("next: 15:05").
 
 The schedule belongs to the session and is saved with it, but it only counts down while a kc holds the session open: the
 window (for the session it shows) or `kc run --cli-interactive`. Reopened later, a session whose entry came due meanwhile

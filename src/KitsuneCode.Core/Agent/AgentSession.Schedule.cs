@@ -4,7 +4,8 @@ namespace KitsuneCode.Core.Agent;
 
 /// <content>
 /// The schedule: prompts the session runs later, the model's wake-up and the user's loop. It is session state, saved on the session's row with
-/// each entry's due time, and counts down from the end of every run; the front end that keeps the session open fires what comes due.
+/// each entry's due time. A due time is fixed once set, so a run the user starts meanwhile neither moves nor cancels it; the front end that
+/// keeps the session open fires what comes due.
 /// </content>
 public sealed partial class AgentSession
 {
@@ -34,16 +35,21 @@ public sealed partial class AgentSession
         return (next, left > TimeSpan.Zero ? left : TimeSpan.Zero);
     }
 
-    /// <summary>The model's wake-up: <paramref name="prompt"/> is sent <paramref name="delay"/> after the run ends. Replaces a pending one, which is returned.</summary>
+    /// <summary>The model's wake-up: <paramref name="prompt"/> is sent <paramref name="delay"/> after the run that sets it ends, or from now outside a run. Replaces a pending one, which is returned.</summary>
     public ScheduleEntry? ScheduleWakeUp(TimeSpan delay, string prompt, string description)
     {
         RequireCanSchedule();
         var replaced = _schedule.SetWakeUp(delay, prompt, description);
+        if (!Working)
+        {
+            _schedule.ArmPending();
+        }
+
         SaveSchedule();
         return replaced;
     }
 
-    /// <summary>The user's loop: <paramref name="prompt"/> is sent <paramref name="interval"/> after every run end. Replaces the loop there was, which is returned.</summary>
+    /// <summary>The user's loop: <paramref name="prompt"/> is sent <paramref name="interval"/> from now, and again that long after each run it starts ends. Replaces the loop there was, which is returned.</summary>
     public ScheduleEntry? SetLoop(TimeSpan interval, string prompt)
     {
         RequireCanSchedule();
@@ -97,7 +103,7 @@ public sealed partial class AgentSession
         return RunAsync(text, cancellationToken, synthetic: true, limits, source: source);
     }
 
-    /// <summary>A run ended: every entry counts down again from now. Only where the schedule ticks.</summary>
+    /// <summary>A run ended: the entries that waited for it get their due time. Only where the schedule ticks.</summary>
     private void ArmSchedule()
     {
         if (!CanSchedule || _schedule.IsEmpty)
@@ -105,7 +111,7 @@ public sealed partial class AgentSession
             return;
         }
 
-        _schedule.ArmAll();
+        _schedule.ArmPending();
         SaveSchedule();
     }
 

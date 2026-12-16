@@ -15,7 +15,7 @@ public sealed class WakeUpTool(AgentSession session) : ITool
 
     public string Description =>
         """
-        Schedules a turn for yourself: delay seconds after this turn ends, you get prompt as a new message and carry on from there. Use it to come back to something that takes time (a build, a deploy, a job) instead of waiting in a tool call. It fires once; to keep checking, call it again in the turn it starts. You have one wake-up at a time: a new call replaces the one pending. A message from the user does not cancel it.
+        Schedules a turn for yourself: delay seconds after this turn ends, you get prompt as a new message and carry on from there. Use it to come back to something that takes time (a build, a deploy, a job) instead of waiting in a tool call. It fires once; to keep checking, call it again in the turn it starts. You have one wake-up at a time: a new call replaces the one pending. A message from the user neither cancels nor delays it.
         """;
 
     public JsonElement Parameters { get; } = ToolArgs.Schema("""

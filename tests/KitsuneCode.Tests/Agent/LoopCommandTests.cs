@@ -45,8 +45,8 @@ public class LoopCommandTests
         var first = await commands.RunAsync("/loop", "5 check the logs", Token);
         var second = await commands.RunAsync("loop", "1h look at the queue", Token);
 
-        Assert.Equal("Loop: \"check the logs\" 5m after every turn ends.", first.Text);
-        Assert.Equal("Loop: \"look at the queue\" 1h after every turn ends. It replaces the loop every 5m: check the logs.", second.Text);
+        Assert.Equal("Loop: \"check the logs\" in 5m, then 5m after each turn it starts.", first.Text);
+        Assert.Equal("Loop: \"look at the queue\" in 1h, then 1h after each turn it starts. It replaces the loop every 5m: check the logs.", second.Text);
         var loop = Assert.Single(session.Schedule);
         Assert.Equal(("look at the queue", TimeSpan.FromHours(1)), (loop.Prompt, loop.Interval));
         Assert.Equal(("loop", "1h look at the queue"), (h.Sink.Of<CommandRan>().Last().Name, h.Sink.Of<CommandRan>().Last().Argument));

@@ -248,8 +248,9 @@ public sealed class ConsoleCommands(
     }
 
     /// <summary>
-    /// With an interval and a prompt: sets the session's loop, which sends the prompt that long after every turn end, replacing the loop there was. Alone: clears the
-    /// whole schedule, the loop and the model's wake-up, and lists what it removed. Both work during a turn; a loop counts from that turn's end.
+    /// With an interval and a prompt: sets the session's loop, which sends the prompt that long from now and again that long after each turn it
+    /// starts, replacing the loop there was. Alone: clears the whole schedule, the loop and the model's wake-up, and lists what it removed. Both work
+    /// during a turn; a loop that comes due during one runs when it ends.
     /// </summary>
     public CommandResult Loop(string argument)
     {
@@ -273,7 +274,8 @@ public sealed class ConsoleCommands(
         }
 
         var replaced = session.SetLoop(interval, words[1]);
-        string text = $"Loop: \"{words[1]}\" {Duration.Format(interval)} after every turn ends.";
+        string every = Duration.Format(interval);
+        string text = $"Loop: \"{words[1]}\" in {every}, then {every} after each turn it starts.";
         if (replaced is not null)
         {
             text += $" It replaces the {replaced.Summary}.";

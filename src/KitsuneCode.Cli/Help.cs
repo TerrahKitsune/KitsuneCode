@@ -285,8 +285,8 @@ internal static class Help
                                        incomplete, impossible or no answer, with a reason (a user message, source review, in the conversation)
               goal [text]              work until a reviewer says the text holds, as one run of worker turns and reviews (complete or impossible
                                        ends it, the goal is then removed); alone it removes the goal (works during a turn)
-              loop [interval prompt]   send the prompt that long after every turn end (minutes, or 30s, 5m, 1h; 1m to 24h),
-                                       replacing the loop; alone it clears the schedule (works during a turn)
+              loop [interval prompt]   send the prompt that long from now, then after each turn it starts (minutes, or 30s,
+                                       5m, 1h; 1m to 24h), replacing the loop; alone it clears the schedule (works during a turn)
               agent <name>             switch agent
               model <provider/key>     switch model
               effort <level>           set the reasoning level

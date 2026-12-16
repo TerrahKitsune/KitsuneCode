@@ -111,7 +111,8 @@ to the model**, so a tool that is missing behaves like one on `deny`. `/agent` e
   A child session, a sub-agent and the reviewer itself are never offered `review`, so reviews do not nest.
 - **`wakeup` is opt-in** in the same way: add `"wakeup": "allow"` to an agent's `tools`. It takes `delay` (seconds,
   10 to 86400), `prompt` (the message the model gets when it wakes) and `description` (what it waits for, which kc
-  shows). The countdown starts when the turn ends, and the wake-up then runs as a turn of its own (see
+  shows). The countdown starts when the turn that called it ends, and turns in between (a prompt the user sends) do not
+  move it; the wake-up then runs as a turn of its own (see
   [Scheduled turns](../README.md#scheduled-turns)). The model has one wake-up at a time: a new call replaces the pending
   one, and a delay out of range is an error result. It fires once; to keep checking, the model calls it again in the
   turn it starts. It is offered only where scheduled turns fire, the window and `kc run --cli-interactive`; a plain

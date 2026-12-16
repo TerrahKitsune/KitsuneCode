@@ -3,8 +3,9 @@ using KitsuneCode.Core.Config;
 namespace KitsuneCode.Core.Agent;
 
 /// <summary>
-/// The prompts a session runs later: at most one wake-up the model set and one loop the user set. Every countdown starts at the end of a run
-/// (<see cref="ArmAll"/>), so nothing comes due while a run goes on; a wake-up leaves the schedule when it fires, a loop stays.
+/// The prompts a session runs later: at most one wake-up the model set and one loop the user set. A due time is fixed once set: a wake-up is armed
+/// at the end of the run that set it, a loop when it is set and again at the end of each run it started (<see cref="ArmPending"/>); other runs
+/// leave due times alone. A wake-up leaves the schedule when it fires, a loop stays.
 /// Safe to use from several threads.
 /// </summary>
 public sealed class SessionSchedule
@@ -23,7 +24,7 @@ public sealed class SessionSchedule
         _time = time;
         OpenedAt = time.GetUtcNow();
 
-        // A loop saved with no due time fired in a run that never ended (kc stopped during it): it is due when the schedule is read.
+        // An entry saved with no due time waited for a run that never ended (kc stopped during it): it is due when the schedule is read.
         _entries = [.. entries.Select(e => e.Due is null ? e with { Due = OpenedAt } : e)];
     }
 
@@ -95,11 +96,11 @@ public sealed class SessionSchedule
         return entries.Where(e => e.Due is not null).OrderBy(e => e.Due).FirstOrDefault();
     }
 
-    /// <summary>Sets the wake-up, due <paramref name="delay"/> from now; returns the one it replaced, or null.</summary>
+    /// <summary>Sets the wake-up, armed by the next <see cref="ArmPending"/> (the end of the run that set it); returns the one it replaced, or null.</summary>
     public ScheduleEntry? SetWakeUp(TimeSpan delay, string prompt, string description)
     {
         CheckWakeUpDelay(delay);
-        return Set(new ScheduleEntry(ScheduleEntry.WakeUp, prompt, description, delay, _time.GetUtcNow() + delay));
+        return Set(new ScheduleEntry(ScheduleEntry.WakeUp, prompt, description, delay, Due: null));
     }
 
     /// <summary>Sets the loop, due <paramref name="interval"/> from now; returns the one it replaced, or null.</summary>
@@ -109,15 +110,18 @@ public sealed class SessionSchedule
         return Set(new ScheduleEntry(ScheduleEntry.Loop, prompt, null, interval, _time.GetUtcNow() + interval));
     }
 
-    /// <summary>A run ended: every entry counts its interval again from now.</summary>
-    public void ArmAll()
+    /// <summary>A run ended: an entry with no due time (a wake-up set in that run, a loop that started it) is due its interval from now.</summary>
+    public void ArmPending()
     {
         var now = _time.GetUtcNow();
         lock (_lock)
         {
             for (int i = 0; i < _entries.Count; i++)
             {
-                _entries[i] = _entries[i] with { Due = now + _entries[i].Interval };
+                if (_entries[i].Due is null)
+                {
+                    _entries[i] = _entries[i] with { Due = now + _entries[i].Interval };
+                }
             }
         }
     }

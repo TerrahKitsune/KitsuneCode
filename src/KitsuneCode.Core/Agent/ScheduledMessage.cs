@@ -22,7 +22,7 @@ public static class ScheduledMessage
             {entry.Prompt}
             """
         : $"""
-            This comes from the user's /loop, which sends it every {Duration.Format(entry.Interval)} after a turn ends.
+            This comes from the user's /loop, which sends it again {Duration.Format(entry.Interval)} after this turn ends.
 
             {entry.Prompt}
             """;
