@@ -73,7 +73,7 @@ Only `name` is required.
 | `skills` | None | Skill folders; see [Skills](#skills) |
 | `hooks` | None | External commands run on events; see [Hooks](#hooks) |
 | `limits` | None | Run limits; see [Limits](#limits) |
-| `repeatLimit` | `3` | Identical tool calls in a row before the next is refused. `0` turns the guard off |
+| `repeatLimit` | `3` | Identical tool calls in a row before the next is refused. A [scheduled turn](../README.md#scheduled-turns) starts the count over. `0` turns the guard off |
 | `textRepeatLimit` | `3` | How many times in a row a reply may say the same passage before it is stopped as a loop; see [Limits](#limits). `0` turns the guard off |
 | `output.maxLines`, `output.maxBytes` | `2000`, `51200` | Where a tool's output is cut for the model. The full output is saved in the session's log folder |
 | `compaction` | | See [Compaction](#compaction) |

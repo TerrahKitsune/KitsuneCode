@@ -90,9 +90,10 @@ public sealed partial class AgentSession
         return entry;
     }
 
-    /// <summary>Runs the turn of a scheduled entry, started by its synthetic message; on a session with a goal it is a turn of the goal loop.</summary>
+    /// <summary>Runs the turn of a scheduled entry, started by its synthetic message; on a session with a goal it is a turn of the goal loop. The repeat guard starts over: the same call once per scheduled turn is not a model caught in a loop.</summary>
     public Task<RunResult> RunScheduledAsync(ScheduleEntry entry, CancellationToken cancellationToken, RunLimits? limits = null)
     {
+        Permissions.ResetRepeats();
         string text = ScheduledMessage.Text(entry);
         string source = ScheduledMessage.SourceOf(entry);
         if (Goal is not null)

@@ -29,7 +29,7 @@ public sealed class SessionPermissions(SessionPermissions? parent = null)
         }
     }
 
-    /// <summary>Starts the repeat guard over, as if the last call had not been made (the user allowed a repeated call).</summary>
+    /// <summary>Starts the repeat guard over, as if the last call had not been made (the user allowed a repeated call, or a scheduled turn starts).</summary>
     public void ResetRepeats()
     {
         lock (_repeatGate)

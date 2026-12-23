@@ -135,6 +135,32 @@ public class RepeatGuardTests
         Assert.Equal(5, calls.Count);
     }
 
+    [Fact]
+    public async Task A_scheduled_turn_starts_the_guard_over_and_still_catches_a_loop_within_the_turn()
+    {
+        using var h = Unattended();
+        h.RunsScheduledTurns = true;
+        h.ToolBoxFactory = (profile, session) => new GatedToolBox(profile.Config, BuiltInTools.Create(profile.Config, ShellDetector.Detect(), new Core.Tools.BuiltIn.FileReadTracker()), session.Permissions, new DenyingPermissionPrompt());
+        using var session = h.NewSession("rep");
+        session.SetLoop(TimeSpan.FromMinutes(1), "check in");
+
+        for (int turn = 0; turn < 5; turn++)
+        {
+            h.Provider.ToolCall("glob", """{"pattern":"*"}""", $"turn-{turn}").Text("nothing to do");
+            Assert.Equal("stop", (await RunDueAsync(h, session)).Finish);
+        }
+
+        Assert.DoesNotContain(session.Messages.SelectMany(m => m.ToolCalls), c => c.Status == KitsuneCode.Core.Conversation.ToolStatus.Denied);
+
+        for (int i = 0; i < 5; i++)
+        {
+            h.Provider.ToolCall("glob", """{"pattern":"*"}""", $"call-{i}");
+        }
+
+        Assert.Equal("limit", (await RunDueAsync(h, session)).Finish);
+        Assert.Equal("repeatLimit", Assert.Single(h.Sink.Of<LimitHit>()).Limit);
+    }
+
     // ---- pending input
     [Fact]
     public async Task A_repeated_call_is_listed_with_its_mark_and_count_and_always_is_refused_for_it()
@@ -215,6 +241,12 @@ public class RepeatGuardTests
     // ---- the agent loop
     private static SessionHarness Unattended() => new(paths =>
         File.WriteAllText(Path.Combine(paths.AgentsDir, "rep.json"), """{ "name": "rep", "systemPrompt": "s", "tools": { "glob": "allow" }, "repeatLimit": 3, "environment": false }"""));
+
+    private static Task<RunResult> RunDueAsync(SessionHarness h, AgentSession session)
+    {
+        h.Time.Advance(TimeSpan.FromMinutes(1));
+        return session.RunScheduledAsync(session.TakeDue()!, TestContext.Current.CancellationToken);
+    }
 
     private static PendingInfo Repeated(string pattern) => new(
         "p1",
